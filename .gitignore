@@ -1,0 +1,13 @@
+node_modules/
+**/node_modules/
+
+# Runtime / local state
+control-plane/data/
+*.log
+npm-debug.log*
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+Thumbs.db

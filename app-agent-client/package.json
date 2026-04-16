@@ -1,0 +1,9 @@
+{
+  "name": "app-agent-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local agent-service client for app register/heartbeat/unregister (localhost only).",
+  "main": "src/index.js",
+  "license": "MIT"
+}
+

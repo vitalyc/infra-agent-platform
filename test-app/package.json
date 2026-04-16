@@ -1,0 +1,12 @@
+{
+  "name": "infra-agent-platform-test-app",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/index.js",
+  "type": "commonjs",
+  "license": "MIT",
+  "scripts": {
+    "start": "node src/index.js"
+  }
+}
+
