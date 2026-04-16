@@ -2,6 +2,7 @@ const http = require("http");
 const https = require("https");
 const os = require("os");
 const { InMemoryInventoryStore } = require("./store");
+const { LogUploader } = require("./logUploader");
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -116,6 +117,29 @@ async function main() {
   let controlToken = null;
   let lastPushStatus = { enabled: Boolean(controlPlaneBaseUrl), enrolled: false, last_error: null, last_push_at: null };
 
+  const logBucket = (process.env.LOG_UPLOAD_S3_BUCKET || "").trim() || null;
+  const logRegion = (process.env.LOG_UPLOAD_S3_REGION || process.env.AWS_REGION || "us-east-1").trim();
+  const logPrefix = (process.env.LOG_UPLOAD_S3_PREFIX || "infra-agent-logs").replace(/^\/+|\/+$/g, "");
+  const logIntervalMs = Number(process.env.LOG_UPLOAD_INTERVAL_MS || 60_000);
+  const logMaxBytes = Number(process.env.LOG_UPLOAD_MAX_BYTES || 15 * 1024 * 1024);
+
+  const logUploader = new LogUploader({
+    store,
+    agentId,
+    bucket: logBucket,
+    region: logRegion,
+    prefix: logPrefix,
+    intervalMs: logIntervalMs,
+    maxUploadBytes: logMaxBytes,
+  });
+  let logUploadTimer = null;
+  if (logUploader.enabled()) {
+    logUploadTimer = setInterval(() => {
+      logUploader.tick().catch(() => {});
+    }, logIntervalMs);
+    logUploader.tick().catch(() => {});
+  }
+
   async function ensureEnrolled() {
     if (!controlPlaneBaseUrl) return;
     if (controlToken) return;
@@ -204,6 +228,18 @@ async function main() {
           status: lastPushStatus,
         });
       }
+      if (method === "GET" && pathname === "/v1/debug/log-upload") {
+        return sendJson(res, 200, {
+          enabled: logUploader.enabled(),
+          bucket: logBucket,
+          prefix: logPrefix,
+          region: logRegion,
+          interval_ms: logIntervalMs,
+          max_upload_bytes: logMaxBytes,
+          last_run: logUploader.lastRun,
+          last_error: logUploader.lastError,
+        });
+      }
 
       // Only allow POST with JSON for the app endpoints.
       if (method !== "POST") {
@@ -262,11 +298,13 @@ async function main() {
   process.on("SIGINT", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });
   process.on("SIGTERM", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });
 }

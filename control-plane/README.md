@@ -11,6 +11,7 @@ Minimal server for integration testing:
 - `PUT /api/v1/agents/{agent_id}/tags` (set host tags)
 - `PUT /api/v1/agents/{agent_id}/services/tags` (set tags for a service instance)
 - `PUT /api/v1/agents/{agent_id}/services/metadata` (set product/client grouping + external links)
+- `GET /api/v1/agents/{agent_id}/services/logs` (read log snapshot from S3: full file or tail; requires S3 env on control-plane)
 - `GET /api/v1/tags/hosts` (hosts with tags and services)
 
 ## Run
@@ -50,6 +51,22 @@ Persistence behavior:
 - control-plane loads state from `CONTROL_PLANE_STATE_FILE` at startup
 - state is flushed periodically by `CONTROL_PLANE_STATE_FLUSH_MS`
 - host tags, service tags, product/client grouping, and links survive restart
+
+## Logs in S3 (optional)
+
+Set the same bucket/prefix as on `agent-service` (`LOG_UPLOAD_S3_*`):
+
+- `CONTROL_PLANE_LOGS_S3_BUCKET` — if unset, `GET .../services/logs` returns `503 logs_s3_not_configured`
+- `CONTROL_PLANE_LOGS_S3_REGION` or `AWS_REGION`
+- `CONTROL_PLANE_LOGS_S3_PREFIX` (default `infra-agent-logs`)
+
+Example (tail, plain text):
+
+`GET /api/v1/agents/{agent_id}/services/logs?service_type=RenderBox&instance_key=C%3A%5CRBJobber&file=app.log&mode=tail&lines=200&max_bytes=1048576`
+
+- `mode=full` — whole object up to `max_bytes` (from start); if larger, returns the last `max_bytes` with `X-Log-Truncated: true`
+- `mode=tail` — reads a trailing window of at most `max_bytes`, then returns the last `lines` lines
+- `format=json` — JSON body with `content` field instead of raw text
 
 ## Check hosts view
 

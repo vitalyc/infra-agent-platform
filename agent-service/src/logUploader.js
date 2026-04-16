@@ -1,0 +1,139 @@
+const fs = require("fs");
+const fsp = require("fs").promises;
+const path = require("path");
+const fg = require("fast-glob");
+const { S3Client, PutObjectCommand } = require("@aws-sdk/client-s3");
+const { buildLogObjectKey } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js"));
+
+async function expandLogTargets(logTargets) {
+  const files = new Set();
+  if (!Array.isArray(logTargets)) return [];
+  for (const t of logTargets) {
+    if (!t || t.kind !== "file_glob" || !t.value) continue;
+    const pattern = String(t.value).replace(/\\/g, "/");
+    const paths = await fg(pattern, { absolute: true, onlyFiles: true, unique: true, followSymbolicLinks: false });
+    for (const p of paths) files.add(p);
+  }
+  return Array.from(files);
+}
+
+async function readTailBytes(absPath, maxBytes) {
+  const st = await fsp.stat(absPath);
+  const size = st.size;
+  const start = size > maxBytes ? size - maxBytes : 0;
+  const len = size - start;
+  const fd = await fsp.open(absPath, "r");
+  try {
+    const buf = Buffer.alloc(len);
+    await fd.read(buf, 0, len, start);
+    return { buf, truncated: start > 0, size, mtimeMs: st.mtimeMs };
+  } finally {
+    await fd.close();
+  }
+}
+
+class LogUploader {
+  constructor(opts) {
+    this.store = opts.store;
+    this.agentId = opts.agentId;
+    this.bucket = opts.bucket || null;
+    this.region = opts.region || process.env.AWS_REGION || "us-east-1";
+    this.prefix = opts.prefix || "infra-agent-logs";
+    this.intervalMs = opts.intervalMs;
+    this.maxUploadBytes = opts.maxUploadBytes;
+    this.client = this.bucket ? new S3Client({ region: this.region }) : null;
+    /** @type {Map<string, { size: number, mtimeMs: number }>} */
+    this.lastUploaded = new Map();
+    this.lastRun = null;
+    this.lastError = null;
+  }
+
+  enabled() {
+    return Boolean(this.client && this.bucket);
+  }
+
+  async uploadOneFile(serviceType, instanceKey, absPath) {
+    const basename = path.basename(absPath);
+    const key = buildLogObjectKey({
+      prefix: this.prefix,
+      agentId: this.agentId,
+      serviceType,
+      instanceKey,
+      fileBasename: basename,
+    });
+    const { buf, truncated, size, mtimeMs } = await readTailBytes(absPath, this.maxUploadBytes);
+    const cacheKey = absPath;
+    const prev = this.lastUploaded.get(cacheKey);
+    if (prev && prev.size === size && prev.mtimeMs === mtimeMs) {
+      return { skipped: true, key, basename };
+    }
+
+    const body = buf;
+    const cmd = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+      Body: body,
+      ContentType: "text/plain; charset=utf-8",
+      Metadata: {
+        "agent-id": String(this.agentId),
+        "service-type": String(serviceType),
+        "source-path": absPath.slice(0, 1024),
+        "original-size": String(size),
+        "upload-truncated": truncated ? "true" : "false",
+        "uploaded-at": new Date().toISOString(),
+      },
+    });
+    await this.client.send(cmd);
+    this.lastUploaded.set(cacheKey, { size, mtimeMs });
+    return { skipped: false, key, basename, bytes: body.length, truncated, size };
+  }
+
+  async tick() {
+    if (!this.enabled()) return;
+    const now = Date.now();
+    const started = Date.now();
+    const snap = this.store.getInventorySnapshot(now);
+    const results = { ok: 0, skipped: 0, errors: [] };
+    for (const row of snap) {
+      const meta = row.meta || {};
+      const serviceType = row.service_type;
+      const instanceKey = row.instance_key;
+      let paths = [];
+      try {
+        paths = await expandLogTargets(meta.log_targets);
+      } catch (e) {
+        results.errors.push({ service_type: serviceType, instance_key: instanceKey, phase: "glob", message: e && e.message ? e.message : String(e) });
+        continue;
+      }
+      for (const absPath of paths) {
+        try {
+          await fsp.access(absPath, fs.constants.R_OK);
+        } catch {
+          continue;
+        }
+        try {
+          const r = await this.uploadOneFile(serviceType, instanceKey, absPath);
+          if (r.skipped) results.skipped += 1;
+          else results.ok += 1;
+        } catch (e) {
+          results.errors.push({
+            service_type: serviceType,
+            instance_key: instanceKey,
+            file: absPath,
+            message: e && e.message ? e.message : String(e),
+          });
+        }
+      }
+    }
+    this.lastRun = {
+      at: new Date().toISOString(),
+      ms: Date.now() - started,
+      uploaded: results.ok,
+      skipped: results.skipped,
+      errors: results.errors.slice(0, 20),
+    };
+    this.lastError = results.errors.length ? results.errors[0].message : null;
+  }
+}
+
+module.exports = { LogUploader, expandLogTargets };

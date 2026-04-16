@@ -2,6 +2,8 @@ const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { S3Client, GetObjectCommand, HeadObjectCommand } = require("@aws-sdk/client-s3");
+const { buildLogObjectKey } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js"));
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -169,7 +171,7 @@ class Store {
         install_root: s.install_root || null,
         config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
         config_files: Array.isArray(s.config_files) ? s.config_files : [],
-        log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
+        log_targets: Array.isArray(s.log_targets) ? s.log_targets : (Array.isArray(prev.log_targets) ? prev.log_targets : []),
         // service heartbeat from control-plane perspective
         first_seen_at: prev.first_seen_at || nowIso,
         last_seen_at: nowIso,
@@ -284,6 +286,7 @@ class Store {
           tags: s.tags && typeof s.tags === "object" ? s.tags : {},
           group: s.group && typeof s.group === "object" ? s.group : {},
           links: Array.isArray(s.links) ? s.links : [],
+          log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
           status: s.status || "unknown",
           heartbeat: s.last_seen_at || null,
         });
@@ -353,6 +356,16 @@ class Store {
       updated_at: rec.updated_at,
     };
   }
+
+  getServiceInstance(agentId, serviceType, instanceKey) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return null;
+    const target = this._serviceKey(serviceType, instanceKey);
+    for (const s of rec.service_instances || []) {
+      if (this._serviceKey(s.service_type, s.instance_key) === target) return s;
+    }
+    return null;
+  }
 }
 
 async function main() {
@@ -367,6 +380,39 @@ async function main() {
 
   const store = new Store({ deadTimeoutMs, cleanupTimeoutMs, stateFile, flushIntervalMs: stateFlushMs });
   store.loadFromDisk();
+
+  const logsBucket = (process.env.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
+  const logsRegion = (process.env.CONTROL_PLANE_LOGS_S3_REGION || process.env.AWS_REGION || "us-east-1").trim();
+  const logsPrefix = (process.env.CONTROL_PLANE_LOGS_S3_PREFIX || "infra-agent-logs").replace(/^\/+|\/+$/g, "");
+
+  let logsS3Client = null;
+  if (logsBucket) {
+    logsS3Client = new S3Client({ region: logsRegion });
+  }
+
+  async function streamToBuffer(stream) {
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  }
+
+  function tailLinesFromBuffer(buf, lineCount) {
+    const s = buf.toString("utf8");
+    const lines = s.split(/\r?\n/);
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length <= lineCount) return lines.join("\n");
+    return lines.slice(-lineCount).join("\n");
+  }
+
+  function respondLogPayload(res, fmt, payload, textBody) {
+    if (fmt === "json") return sendJson(res, 200, payload);
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    if (payload.s3_key) res.setHeader("X-Log-S3-Key", payload.s3_key);
+    if (typeof payload.truncated_bytes === "boolean") res.setHeader("X-Log-Truncated", payload.truncated_bytes ? "true" : "false");
+    if (payload.lines != null) res.setHeader("X-Log-Preview-Lines", String(payload.lines));
+    res.end(textBody);
+  }
 
   function buildUiHtml() {
     const uiBuild = "2026-04-16-ui-smooth-refresh-v1";
@@ -969,6 +1015,166 @@ async function main() {
           },
         );
         return sendJson(res, 200, result);
+      }
+
+      const logsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/logs$/);
+      if (method === "GET" && logsMatch) {
+        const token = getBearerToken(req);
+        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
+
+        const agentId = decodeURIComponent(logsMatch[1]);
+        const q = url.searchParams;
+        const serviceType = q.get("service_type") || "";
+        const instanceKey = q.get("instance_key") || "";
+        let file = q.get("file") || "";
+        const mode = (q.get("mode") || "tail").toLowerCase();
+        const lines = Math.min(5000, Math.max(1, Number(q.get("lines") || 200)));
+        const maxBytes = Math.min(50 * 1024 * 1024, Math.max(4096, Number(q.get("max_bytes") || 1048576)));
+        const fmt = (q.get("format") || "text").toLowerCase();
+
+        if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
+        file = path.basename(file.trim());
+        if (!file || file === "." || file === "..") return sendJson(res, 400, { error: "file_required" });
+
+        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
+        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+
+        const key = buildLogObjectKey({
+          prefix: logsPrefix,
+          agentId,
+          serviceType,
+          instanceKey,
+          fileBasename: file,
+        });
+
+        try {
+          let head;
+          try {
+            head = await logsS3Client.send(new HeadObjectCommand({ Bucket: logsBucket, Key: key }));
+          } catch (he) {
+            const sc = he && he.$metadata && he.$metadata.httpStatusCode;
+            if (sc === 404) {
+              return sendJson(res, 404, {
+                error: "log_not_in_s3",
+                key,
+                hint: "Ensure agent-service LOG_UPLOAD_S3_* matches control-plane CONTROL_PLANE_LOGS_S3_* and the log file basename is correct",
+              });
+            }
+            throw he;
+          }
+          const totalSize = Number(head.ContentLength || 0);
+
+          if (mode === "full") {
+            if (totalSize <= maxBytes) {
+              const obj = await logsS3Client.send(new GetObjectCommand({ Bucket: logsBucket, Key: key }));
+              const buf = await streamToBuffer(obj.Body);
+              const text = buf.toString("utf8");
+              respondLogPayload(
+                res,
+                fmt,
+                {
+                  agent_id: agentId,
+                  service_type: serviceType,
+                  instance_key: instanceKey,
+                  file,
+                  mode: "full",
+                  s3_key: key,
+                  truncated_bytes: false,
+                  content_length: totalSize,
+                  returned_bytes: buf.length,
+                  content: text,
+                },
+                text,
+              );
+              return;
+            }
+            const start = totalSize - maxBytes;
+            const rng = await logsS3Client.send(
+              new GetObjectCommand({
+                Bucket: logsBucket,
+                Key: key,
+                Range: `bytes=${start}-${totalSize - 1}`,
+              }),
+            );
+            const buf = await streamToBuffer(rng.Body);
+            const text = buf.toString("utf8");
+            respondLogPayload(
+              res,
+              fmt,
+              {
+                agent_id: agentId,
+                service_type: serviceType,
+                instance_key: instanceKey,
+                file,
+                mode: "full",
+                s3_key: key,
+                truncated_bytes: true,
+                content_length: totalSize,
+                returned_bytes: buf.length,
+                content: text,
+              },
+              text,
+            );
+            return;
+          }
+
+          if (mode === "tail") {
+            if (totalSize === 0) {
+              respondLogPayload(
+                res,
+                fmt,
+                {
+                  agent_id: agentId,
+                  service_type: serviceType,
+                  instance_key: instanceKey,
+                  file,
+                  mode: "tail",
+                  s3_key: key,
+                  lines,
+                  content_length: 0,
+                  content: "",
+                },
+                "",
+              );
+              return;
+            }
+            const win = Math.min(totalSize, maxBytes);
+            const start = totalSize - win;
+            const rng = await logsS3Client.send(
+              new GetObjectCommand({
+                Bucket: logsBucket,
+                Key: key,
+                Range: `bytes=${start}-${totalSize - 1}`,
+              }),
+            );
+            const buf = await streamToBuffer(rng.Body);
+            const text = tailLinesFromBuffer(buf, lines);
+            respondLogPayload(
+              res,
+              fmt,
+              {
+                agent_id: agentId,
+                service_type: serviceType,
+                instance_key: instanceKey,
+                file,
+                mode: "tail",
+                s3_key: key,
+                lines,
+                window_bytes: win,
+                content_length: totalSize,
+                content: text,
+              },
+              text,
+            );
+            return;
+          }
+
+          return sendJson(res, 400, { error: "invalid_mode", allowed: ["full", "tail"] });
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          return sendJson(res, 500, { error: "s3_read_failed", message: msg, key });
+        }
       }
 
       if (method === "GET" && (pathname === "/" || pathname === "/ui")) {
