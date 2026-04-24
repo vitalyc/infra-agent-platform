@@ -8,6 +8,7 @@
     "start": "node src/server.js"
   },
   "dependencies": {
+    "@tgitech/config": "file:../../tgitech-backend-kit/packages/config",
     "@aws-sdk/client-s3": "^3.678.0"
   },
   "license": "MIT"

@@ -15,7 +15,7 @@ The platform supports:
 
 ## Repository Layout
 
-- `app-agent-client/`
+- `@tgitech/app-agent-client` — published from the `tgitech-backend-kit` monorepo (`packages/app-agent-client`)
 - `agent-service/`
 - `agent-ui/`
 - `control-plane/`
@@ -38,7 +38,7 @@ The agent owns:
 
 ### Application model
 
-Each managed application includes `app-agent-client`.
+Each managed application includes `@tgitech/app-agent-client`.
 
 Applications periodically report to the local agent:
 
@@ -66,9 +66,9 @@ The control plane is the source of truth for:
 
 ## Main Components
 
-### 1. `app-agent-client`
+### 1. `@tgitech/app-agent-client`
 
-A shared package embedded in each application.
+A shared package embedded in each application (maintained in `tgitech-backend-kit`).
 
 Responsibilities:
 

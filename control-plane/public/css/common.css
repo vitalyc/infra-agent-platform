@@ -1,0 +1,35 @@
+body {
+  font-family: Segoe UI, Arial, sans-serif;
+  margin: 20px;
+  color: #1a1a1a;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.muted {
+  color: #666;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.badge.live {
+  background: #e8f7ec;
+  color: #147a2e;
+}
+
+.badge.missing {
+  background: #fff4e5;
+  color: #9a6700;
+}
+
+.badge.dead {
+  background: #fdecec;
+  color: #b42318;
+}

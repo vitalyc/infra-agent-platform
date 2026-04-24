@@ -41,6 +41,7 @@ class LogUploader {
     this.prefix = opts.prefix || "infra-agent-logs";
     this.intervalMs = opts.intervalMs;
     this.maxUploadBytes = opts.maxUploadBytes;
+    this.verbose = Boolean(opts.verbose);
     this.client = this.bucket ? new S3Client({ region: this.region }) : null;
     /** @type {Map<string, { size: number, mtimeMs: number }>} */
     this.lastUploaded = new Map();
@@ -85,6 +86,10 @@ class LogUploader {
     });
     await this.client.send(cmd);
     this.lastUploaded.set(cacheKey, { size, mtimeMs });
+    if (this.verbose) {
+      // eslint-disable-next-line no-console
+      console.log(`[log-upload] PutObject ok s3://${this.bucket}/${key} bytes=${body.length} src_size=${size} truncated=${truncated}`);
+    }
     return { skipped: false, key, basename, bytes: body.length, truncated, size };
   }
 
@@ -93,46 +98,107 @@ class LogUploader {
     const now = Date.now();
     const started = Date.now();
     const snap = this.store.getInventorySnapshot(now);
-    const results = { ok: 0, skipped: 0, errors: [] };
+    const results = { ok: 0, skipped: 0, unreadable: 0, errors: [] };
+    if (snap.length === 0) {
+      // eslint-disable-next-line no-console
+      console.log("[log-upload] tick: inventory empty (no registered apps) — nothing to upload");
+      this.lastRun = {
+        at: new Date().toISOString(),
+        ms: Date.now() - started,
+        uploaded: 0,
+        skipped: 0,
+        errors: [],
+      };
+      this.lastError = null;
+      return;
+    }
     for (const row of snap) {
       const meta = row.meta || {};
       const serviceType = row.service_type;
       const instanceKey = row.instance_key;
+      const targets = meta.log_targets;
+      if (!Array.isArray(targets) || !targets.length) {
+        if (this.verbose) {
+          // eslint-disable-next-line no-console
+          console.log(`[log-upload] ${serviceType} (${instanceKey}): no log_targets in registration payload`);
+        }
+        continue;
+      }
       let paths = [];
       try {
-        paths = await expandLogTargets(meta.log_targets);
+        paths = await expandLogTargets(targets);
+        if (this.verbose) {
+          // eslint-disable-next-line no-console
+          console.log(`[log-upload] ${serviceType} (${instanceKey}): glob -> ${paths.length} file(s)`, paths);
+        } else if (paths.length === 0) {
+          // eslint-disable-next-line no-console
+          console.log(
+            `[log-upload] ${serviceType} (${instanceKey}): log_targets matched 0 files (patterns: ${targets
+              .filter((t) => t && t.kind === "file_glob")
+              .map((t) => t.value)
+              .join(", ")})`,
+          );
+        }
       } catch (e) {
-        results.errors.push({ service_type: serviceType, instance_key: instanceKey, phase: "glob", message: e && e.message ? e.message : String(e) });
+        const msg = e && e.message ? e.message : String(e);
+        results.errors.push({ service_type: serviceType, instance_key: instanceKey, phase: "glob", message: msg });
+        // eslint-disable-next-line no-console
+        console.warn(`[log-upload] ${serviceType} (${instanceKey}): glob error: ${msg}`);
         continue;
       }
       for (const absPath of paths) {
         try {
           await fsp.access(absPath, fs.constants.R_OK);
         } catch {
+          results.unreadable += 1;
+          if (this.verbose) {
+            // eslint-disable-next-line no-console
+            console.log(`[log-upload] skip unreadable: ${absPath}`);
+          }
           continue;
         }
         try {
           const r = await this.uploadOneFile(serviceType, instanceKey, absPath);
-          if (r.skipped) results.skipped += 1;
-          else results.ok += 1;
+          if (r.skipped) {
+            results.skipped += 1;
+            if (this.verbose) {
+              // eslint-disable-next-line no-console
+              console.log(`[log-upload] skip unchanged: ${r.basename} (${absPath})`);
+            }
+          } else {
+            results.ok += 1;
+            if (!this.verbose) {
+              // eslint-disable-next-line no-console
+              console.log(`[log-upload] uploaded ${r.basename} -> s3://${this.bucket}/${r.key} (${r.bytes} bytes)`);
+            }
+          }
         } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
           results.errors.push({
             service_type: serviceType,
             instance_key: instanceKey,
             file: absPath,
-            message: e && e.message ? e.message : String(e),
+            message: msg,
           });
+          // eslint-disable-next-line no-console
+          console.warn(`[log-upload] PutObject failed ${absPath}: ${msg}`);
         }
       }
     }
+    const ms = Date.now() - started;
     this.lastRun = {
       at: new Date().toISOString(),
-      ms: Date.now() - started,
+      ms,
       uploaded: results.ok,
       skipped: results.skipped,
+      unreadable: results.unreadable,
       errors: results.errors.slice(0, 20),
     };
     this.lastError = results.errors.length ? results.errors[0].message : null;
+    // eslint-disable-next-line no-console
+    console.log(
+      `[log-upload] tick done: instances=${snap.length} uploaded=${results.ok} skipped_unchanged=${results.skipped} unreadable=${results.unreadable} errors=${results.errors.length} ${ms}ms`,
+    );
   }
 }
 

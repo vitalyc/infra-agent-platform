@@ -12,25 +12,23 @@ Minimal server for integration testing:
 - `PUT /api/v1/agents/{agent_id}/services/tags` (set tags for a service instance)
 - `PUT /api/v1/agents/{agent_id}/services/metadata` (set product/client grouping + external links)
 - `GET /api/v1/agents/{agent_id}/services/logs` (read log snapshot from S3: full file or tail; requires S3 env on control-plane)
+- `GET /api/v1/agents/{agent_id}/services/log-files` (list log object basenames under the service prefix in S3)
+- `GET /ui/log-viewer` (standalone log viewer page; opened from main UI **Logs** button)
 - `GET /api/v1/tags/hosts` (hosts with tags and services)
 
 ## Run
 
 ```powershell
 cd C:\work\infra-agent-platform\control-plane
-$env:CONTROL_PLANE_PORT="8090"
-$env:CONTROL_PLANE_DEBUG_TOKEN="debug-token"
-$env:CONTROL_PLANE_UI_TOKEN="debug-token"
-$env:CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS="90000"
-$env:CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS="600000"
-$env:CONTROL_PLANE_STATE_FILE="C:\work\infra-agent-platform\control-plane\data\state.json"
-$env:CONTROL_PLANE_STATE_FLUSH_MS="5000"
+# Edit .env (or set ENV_FILE to another file), then:
 node .\src\server.js
 ```
 
 Open UI:
 
 - [http://127.0.0.1:8090/ui](http://127.0.0.1:8090/ui)
+- Log viewer (new tab): **Logs** on Services / Environment rows, or [http://127.0.0.1:8090/ui/log-viewer?agent_id=Host1&service_type=RenderBox&instance_key=...](http://127.0.0.1:8090/ui/log-viewer) (query params required)
+- Health/config trace: [http://127.0.0.1:8090/health](http://127.0.0.1:8090/health)
 
 UI features:
 

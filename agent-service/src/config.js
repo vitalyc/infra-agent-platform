@@ -1,0 +1,35 @@
+const path = require("node:path");
+const loadDotenv = require("@tgitech/config/dotenv");
+const { loadConfig, t } = require("@tgitech/config");
+
+const dotenvInfo = loadDotenv({
+  paths: [process.env.ENV_FILE, path.join(process.cwd(), ".env")],
+});
+
+module.exports = loadConfig(process.env, {
+  AGENT_LOCAL_PORT: t.int().default(42873),
+  AGENT_LOCAL_BIND: t.string().default("127.0.0.1"),
+  AGENT_LOCAL_TOKEN: t.string().secret(),
+  LEASE_SECONDS_DEFAULT: t.int().default(120),
+  NEXT_HEARTBEAT_SECONDS_DEFAULT: t.int().default(30),
+  INVENTORY_CLEANUP_MS: t.int().default(10 * 1000),
+
+  CONTROL_PLANE_BASE_URL: t.string().optional(),
+  CONTROL_PLANE_TIMEOUT_MS: t.int().default(3000),
+  CONTROL_PLANE_PUSH_MS: t.int().default(5000),
+  AGENT_ID: t.string().optional(),
+
+  LOG_UPLOAD_S3_BUCKET: t.string().optional(),
+  LOG_UPLOAD_S3_REGION: t.string().default("us-east-1"),
+  LOG_UPLOAD_S3_PREFIX: t.string().default("infra-agent-logs"),
+  LOG_UPLOAD_INTERVAL_MS: t.int().default(60_000),
+  LOG_UPLOAD_MAX_BYTES: t.int().default(15 * 1024 * 1024),
+  LOG_UPLOAD_VERBOSE: t.bool().default(false),
+
+  CONTROL_PLANE_LOGS_S3_BUCKET: t.string().optional(),
+  AWS_REGION: t.string().default("us-east-1"),
+}, {
+  trimStrings: true,
+  sources: dotenvInfo.sources,
+  trace: true,
+});

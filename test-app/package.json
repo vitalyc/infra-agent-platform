@@ -7,6 +7,9 @@
   "license": "MIT",
   "scripts": {
     "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@tgitech/app-agent-client": "file:../../tgitech-backend-kit/packages/app-agent-client"
   }
 }
 

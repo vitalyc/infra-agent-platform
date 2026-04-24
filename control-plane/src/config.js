@@ -1,0 +1,27 @@
+const path = require("node:path");
+const loadDotenv = require("@tgitech/config/dotenv");
+const { loadConfig, t } = require("@tgitech/config");
+
+const dotenvInfo = loadDotenv({
+  paths: [process.env.ENV_FILE, path.join(process.cwd(), ".env")],
+});
+
+module.exports = loadConfig(process.env, {
+  CONTROL_PLANE_BIND: t.string().default("127.0.0.1"),
+  CONTROL_PLANE_PORT: t.int().default(8090),
+  CONTROL_PLANE_DEBUG_TOKEN: t.string().default("debug-token").secret(),
+  CONTROL_PLANE_UI_TOKEN: t.string().optional().secret(),
+  CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS: t.int().default(90 * 1000),
+  CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS: t.int().default(10 * 60 * 1000),
+  CONTROL_PLANE_STATE_FILE: t.string().default(path.join(process.cwd(), "data", "control-plane-state.json")),
+  CONTROL_PLANE_STATE_FLUSH_MS: t.int().default(5000),
+
+  CONTROL_PLANE_LOGS_S3_BUCKET: t.string().optional(),
+  CONTROL_PLANE_LOGS_S3_REGION: t.string().default("us-east-1"),
+  CONTROL_PLANE_LOGS_S3_PREFIX: t.string().default("infra-agent-logs"),
+  AWS_REGION: t.string().default("us-east-1"),
+}, {
+  trimStrings: true,
+  sources: dotenvInfo.sources,
+  trace: true,
+});

@@ -3,6 +3,7 @@ const https = require("https");
 const os = require("os");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
+const config = require("./config");
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -86,28 +87,28 @@ function requestJson(method, urlString, token, body, timeoutMs) {
 }
 
 async function main() {
-  const port = Number(process.env.AGENT_LOCAL_PORT || 42873);
-  const host = process.env.AGENT_LOCAL_BIND || "127.0.0.1";
+  const port = config.AGENT_LOCAL_PORT;
+  const host = config.AGENT_LOCAL_BIND;
 
-  const token = process.env.AGENT_LOCAL_TOKEN;
+  const token = config.AGENT_LOCAL_TOKEN;
   if (!token) {
     // Agent should not start without local auth token.
     // In production, fail-fast to avoid accidentally exposing the endpoint.
     throw new Error("agent-service: AGENT_LOCAL_TOKEN env var is required");
   }
 
-  const leaseSecondsDefault = Number(process.env.LEASE_SECONDS_DEFAULT || 120);
-  const nextHeartbeatSecondsDefault = Number(process.env.NEXT_HEARTBEAT_SECONDS_DEFAULT || 30);
+  const leaseSecondsDefault = config.LEASE_SECONDS_DEFAULT;
+  const nextHeartbeatSecondsDefault = config.NEXT_HEARTBEAT_SECONDS_DEFAULT;
 
   const store = new InMemoryInventoryStore({
     leaseSecondsDefault,
     nextHeartbeatSecondsDefault,
   });
 
-  const controlPlaneBaseUrl = (process.env.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
-  const controlPlaneTimeoutMs = Number(process.env.CONTROL_PLANE_TIMEOUT_MS || 3000);
-  const controlPlanePushMs = Number(process.env.CONTROL_PLANE_PUSH_MS || 5000);
-  const agentId = process.env.AGENT_ID || os.hostname();
+  const controlPlaneBaseUrl = String(config.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
+  const controlPlaneTimeoutMs = config.CONTROL_PLANE_TIMEOUT_MS;
+  const controlPlanePushMs = config.CONTROL_PLANE_PUSH_MS;
+  const agentId = config.AGENT_ID || os.hostname();
   const hostFacts = {
     hostname: os.hostname(),
     os: process.platform,
@@ -117,11 +118,25 @@ async function main() {
   let controlToken = null;
   let lastPushStatus = { enabled: Boolean(controlPlaneBaseUrl), enrolled: false, last_error: null, last_push_at: null };
 
-  const logBucket = (process.env.LOG_UPLOAD_S3_BUCKET || "").trim() || null;
-  const logRegion = (process.env.LOG_UPLOAD_S3_REGION || process.env.AWS_REGION || "us-east-1").trim();
-  const logPrefix = (process.env.LOG_UPLOAD_S3_PREFIX || "infra-agent-logs").replace(/^\/+|\/+$/g, "");
-  const logIntervalMs = Number(process.env.LOG_UPLOAD_INTERVAL_MS || 60_000);
-  const logMaxBytes = Number(process.env.LOG_UPLOAD_MAX_BYTES || 15 * 1024 * 1024);
+  const logBucketRaw = config.LOG_UPLOAD_S3_BUCKET;
+  const logBucket = (logBucketRaw || "").trim() || null;
+  const logRegion = (config.LOG_UPLOAD_S3_REGION || config.AWS_REGION || "us-east-1").trim();
+  const logPrefix = config.LOG_UPLOAD_S3_PREFIX.replace(/^\/+|\/+$/g, "");
+  const logIntervalMs = config.LOG_UPLOAD_INTERVAL_MS;
+  const logMaxBytes = config.LOG_UPLOAD_MAX_BYTES;
+  const logVerbose = config.LOG_UPLOAD_VERBOSE;
+
+  if (!logBucket && String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim()) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      "[log-upload] LOG_UPLOAD_S3_BUCKET is not set, but CONTROL_PLANE_LOGS_S3_BUCKET is. " +
+        "The agent reads only LOG_UPLOAD_* (same bucket/prefix as control-plane). Set LOG_UPLOAD_S3_BUCKET.",
+    );
+  }
+  // eslint-disable-next-line no-console
+  console.log(
+    `[log-upload] configured: bucket=${logBucket || "(none — uploads disabled)"} region=${logRegion} prefix=${logPrefix} interval_ms=${logIntervalMs} max_bytes=${logMaxBytes} verbose=${logVerbose}`,
+  );
 
   const logUploader = new LogUploader({
     store,
@@ -131,13 +146,25 @@ async function main() {
     prefix: logPrefix,
     intervalMs: logIntervalMs,
     maxUploadBytes: logMaxBytes,
+    verbose: logVerbose,
   });
   let logUploadTimer = null;
   if (logUploader.enabled()) {
+    // eslint-disable-next-line no-console
+    console.log(`[log-upload] started: first tick now, then every ${logIntervalMs}ms`);
     logUploadTimer = setInterval(() => {
-      logUploader.tick().catch(() => {});
+      logUploader.tick().catch((err) => {
+        // eslint-disable-next-line no-console
+        console.error("[log-upload] tick failed:", err && err.message ? err.message : err);
+      });
     }, logIntervalMs);
-    logUploader.tick().catch(() => {});
+    logUploader.tick().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error("[log-upload] initial tick failed:", err && err.message ? err.message : err);
+    });
+  } else {
+    // eslint-disable-next-line no-console
+    console.warn("[log-upload] disabled (set LOG_UPLOAD_S3_BUCKET to enable S3 uploads)");
   }
 
   async function ensureEnrolled() {
@@ -210,6 +237,19 @@ async function main() {
         }
       })();
 
+      if (method === "GET" && pathname === "/health") {
+        return sendJson(res, 200, {
+          status: "ok",
+          service: "agent-service",
+          uptime: { seconds: process.uptime() },
+          time: new Date().toISOString(),
+          config: {
+            safe: config.safe(),
+            trace: config.trace(),
+          },
+        });
+      }
+
       // All local endpoints require auth; apply it before routing.
       const bearer = getBearerToken(req);
       if (!bearer || bearer !== token) {
@@ -280,7 +320,7 @@ async function main() {
   });
 
   // Clean up periodically to avoid stale entries.
-  const cleanupMs = Number(process.env.INVENTORY_CLEANUP_MS || 10 * 1000);
+  const cleanupMs = config.INVENTORY_CLEANUP_MS;
   const cleanupTimer = setInterval(() => store.cleanupExpired(Date.now()), cleanupMs);
   const pushTimer = setInterval(() => {
     pushInventoryTick().catch(() => {});
@@ -293,6 +333,10 @@ async function main() {
     console.log(`agent-service listening on http://${host}:${port} (loopback only)`);
     // eslint-disable-next-line no-console
     console.log(`agent-service pid=${process.pid}`);
+    // eslint-disable-next-line no-console
+    console.log(`[config] safe=${JSON.stringify(config.safe())}`);
+    // eslint-disable-next-line no-console
+    console.log(`[config] trace=${JSON.stringify(config.trace())}`);
   });
 
   process.on("SIGINT", () => {

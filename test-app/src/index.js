@@ -1,15 +1,4 @@
-const path = require("path");
-
-// For this MVP test app we import the local package by relative path
-// to avoid monorepo tooling dependencies.
-const { createAgentClient } = require(path.join(
-  __dirname,
-  "..",
-  "..",
-  "app-agent-client",
-  "src",
-  "index.js",
-));
+const { createAgentClient } = require("@tgitech/app-agent-client");
 
 function getArg(name, defaultValue) {
   const prefix = `--${name}=`;

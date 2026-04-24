@@ -1,6 +1,13 @@
 # test-app (MVP)
 
-Simple application that uses `app-agent-client` to `register` and send periodic `heartbeat` to the local `agent-service`.
+Simple application that uses `@tgitech/app-agent-client` to `register` and send periodic `heartbeat` to the local `agent-service`.
+
+Install the dependency once from the repo root (`file:` path points at `tgitech-backend-kit`):
+
+```powershell
+cd C:\work\infra-agent-platform\test-app
+npm install
+```
 
 ## Prerequisites
 

@@ -1,0 +1,603 @@
+const tokenInput = document.getElementById("token");
+const saveBtn = document.getElementById("saveToken");
+const refreshBtn = document.getElementById("refresh");
+const status = document.getElementById("status");
+const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
+const views = Array.from(document.querySelectorAll(".view"));
+const envFilters = document.getElementById("envFilters");
+const envAllBtn = document.getElementById("envAllBtn");
+const tokenKey = "control-plane-ui-token";
+const envFilterKey = "control-plane-env-filter";
+
+tokenInput.value = localStorage.getItem(tokenKey) || "";
+
+let hostsTable = null;
+let servicesTable = null;
+let envTable = null;
+let currentToken = "";
+let selectedEnvironments = new Set(JSON.parse(localStorage.getItem(envFilterKey) || "[]"));
+let lastEnvFilterSig = "";
+let lastUiSnapshot = "";
+let editModal = null;
+let editHost = "";
+let editServiceType = "";
+let editInstanceKey = "";
+
+const editProductInput = document.getElementById("editProduct");
+const editClientInput = document.getElementById("editClient");
+const linksTableBody = document.getElementById("linksTableBody");
+const addLinkRowBtn = document.getElementById("addLinkRowBtn");
+const saveServiceMetaBtn = document.getElementById("saveServiceMetaBtn");
+
+function setStatus(text, cls) {
+  status.textContent = text;
+  status.className = "small " + (cls || "muted");
+}
+
+function esc(v) {
+  return String(v == null ? "" : v)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function badge(v) {
+  const cls = v || "dead";
+  return "<span class='badge " + esc(cls) + "'>" + esc(cls) + "</span>";
+}
+
+function formatTags(tags) {
+  if (!tags || typeof tags !== "object") return "-";
+  const entries = Object.entries(tags);
+  return entries.length ? entries.map(([k, v]) => esc(k + "=" + v)).join(", ") : "-";
+}
+
+function formatLinks(links) {
+  if (!Array.isArray(links) || !links.length) return "-";
+  return links
+    .map(
+      (lnk) =>
+        "<a href='" +
+        esc(lnk.url || "#") +
+        "' target='_blank' rel='noopener noreferrer'>" +
+        esc(lnk.label || lnk.url || "link") +
+        "</a>",
+    )
+    .join(", ");
+}
+
+function toSafeLinksArray(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((lnk) => ({
+      label: lnk && lnk.label != null ? String(lnk.label) : "",
+      url: lnk && lnk.url != null ? String(lnk.url) : "",
+    }))
+    .filter((lnk) => lnk.label || lnk.url);
+}
+
+function resolveEnv(serviceRow, hostTags) {
+  const svcEnv = serviceRow && serviceRow.tags && serviceRow.tags.environment ? String(serviceRow.tags.environment) : "";
+  const hostEnv = hostTags && hostTags.environment ? String(hostTags.environment) : "";
+  return svcEnv || hostEnv || "unassigned";
+}
+
+function envAllowed(env) {
+  if (selectedEnvironments.size === 0) return true;
+  return selectedEnvironments.has(String(env || "unassigned"));
+}
+
+function persistEnvFilter() {
+  localStorage.setItem(envFilterKey, JSON.stringify(Array.from(selectedEnvironments)));
+}
+
+function syncEnvFilterUi() {
+  const showAll = selectedEnvironments.size === 0;
+  envAllBtn.classList.toggle("active", showAll);
+  Array.from(document.querySelectorAll(".env-filter-btn")).forEach((btn) => {
+    const v = btn.getAttribute("data-env") || "";
+    btn.classList.toggle("active", !showAll && selectedEnvironments.has(v));
+  });
+}
+
+function onEnvChipClick(envVal) {
+  const v = envVal || "";
+  if (!v) return;
+  if (selectedEnvironments.has(v)) selectedEnvironments.delete(v);
+  else selectedEnvironments.add(v);
+  persistEnvFilter();
+  syncEnvFilterUi();
+  lastUiSnapshot = "";
+  load({ silent: true });
+}
+
+function bindEnvFilterButtons() {
+  envFilters.querySelectorAll(".env-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => onEnvChipClick(btn.getAttribute("data-env") || ""));
+  });
+}
+
+function buildEnvFilterOptions(envRows) {
+  const envSet = new Set((envRows || []).map((r) => String(r.environment || "unassigned")));
+  const sig = Array.from(envSet).sort().join("\n");
+  const current = new Set(selectedEnvironments);
+  const pruned = new Set();
+  for (const v of current) {
+    if (envSet.has(v)) pruned.add(v);
+  }
+  selectedEnvironments = pruned;
+  if (selectedEnvironments.size === 0) persistEnvFilter();
+  syncEnvFilterUi();
+  if (sig === lastEnvFilterSig) return;
+  lastEnvFilterSig = sig;
+  envFilters.innerHTML = Array.from(envSet)
+    .sort()
+    .map((env) => "<button type='button' class='env-toggle env-filter-btn' data-env='" + esc(env) + "'>" + esc(env) + "</button>")
+    .join("");
+  syncEnvFilterUi();
+  bindEnvFilterButtons();
+}
+
+function upsertHostsTable(hosts) {
+  const rows = (hosts || [])
+    .filter((h) => {
+      const services = Array.isArray(h.services) ? h.services : [];
+      return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
+    })
+    .map((h) => {
+      const servicesHtml = (h.services || [])
+        .map(
+          (s) =>
+            "<div>" +
+            esc(s.service_type) +
+            "(" +
+            esc(s.instance_key) +
+            ") pid=" +
+            esc(s.pid == null ? "-" : s.pid) +
+            " " +
+            badge(s.status) +
+            " <span class='small'>hb: " +
+            esc(s.last_seen_at || "-") +
+            " tags: " +
+            formatTags(s.tags) +
+            "</span></div>",
+        )
+        .join("");
+      const counters = h.status_counters || {};
+      const active = (counters.live || 0) + (counters.missing || 0);
+      const total = h.service_count || 0;
+      return {
+        host: h.agent_id || "-",
+        tags: formatTags(h.tags),
+        services: servicesHtml || "-",
+        status: "live: " + (counters.live || 0) + ", missing: " + (counters.missing || 0) + ", dead: " + (counters.dead || 0),
+        count: active + "/" + total,
+        last_seen: h.last_seen_at || "-",
+      };
+    });
+
+  if (!hostsTable) {
+    hostsTable = $("#hostsTable").DataTable({
+      data: rows,
+      columns: [{ data: "host" }, { data: "tags" }, { data: "services" }, { data: "status" }, { data: "count" }, { data: "last_seen" }],
+      order: [[0, "asc"]],
+      pageLength: 25,
+      deferRender: true,
+    });
+  } else {
+    hostsTable.clear();
+    hostsTable.rows.add(rows);
+    hostsTable.draw(false);
+  }
+}
+
+function upsertServicesTable(services) {
+  const rows = (services || [])
+    .filter((s) => envAllowed(resolveEnv(s, s.host_tags || {})))
+    .map((s) => ({
+      service: (s.service || "unknown") + "(" + (s.instance_key || "?") + ")",
+      host: s.host || "-",
+      pid: s.pid == null ? "-" : String(s.pid),
+      tags: formatTags(s.tags),
+      groups: "product=" + ((s.group && s.group.product) || "-") + ", client=" + ((s.group && s.group.client) || "-"),
+      links: formatLinks(s.links),
+      status: badge(s.status || "unknown"),
+      heartbeat: s.heartbeat || "-",
+      logs:
+        "<button type='button' class='btn btn-xs btn-sm btn-outline-dark open-log-viewer' data-host='" +
+        esc(s.host || "") +
+        "' data-service='" +
+        esc(s.service || "") +
+        "' data-key='" +
+        esc(s.instance_key || "") +
+        "'>Logs</button>",
+      edit:
+        "<button class='btn btn-xs btn-sm btn-outline-primary edit-service' data-host='" +
+        esc(s.host || "") +
+        "' data-service='" +
+        esc(s.service || "") +
+        "' data-key='" +
+        esc(s.instance_key || "") +
+        "' data-product='" +
+        esc((s.group && s.group.product) || "") +
+        "' data-client='" +
+        esc((s.group && s.group.client) || "") +
+        "' data-links='" +
+        esc(JSON.stringify(toSafeLinksArray(s.links || []))) +
+        "'>Edit</button>",
+      delete:
+        String(s.status || "").toLowerCase() === "dead"
+          ? "<button class='btn btn-xs btn-sm btn-outline-danger delete-service' data-host='" +
+            esc(s.host || "") +
+            "' data-service='" +
+            esc(s.service || "") +
+            "' data-key='" +
+            esc(s.instance_key || "") +
+            "'>Delete</button>"
+          : "-",
+    }));
+
+  if (!servicesTable) {
+    servicesTable = $("#servicesTable").DataTable({
+      data: rows,
+      columns: [
+        { data: "service" },
+        { data: "host" },
+        { data: "pid" },
+        { data: "tags" },
+        { data: "groups" },
+        { data: "links" },
+        { data: "status" },
+        { data: "heartbeat" },
+        { data: "logs" },
+        { data: "edit" },
+        { data: "delete" },
+      ],
+      order: [[0, "asc"]],
+      pageLength: 25,
+      deferRender: true,
+    });
+  } else {
+    servicesTable.clear();
+    servicesTable.rows.add(rows);
+    servicesTable.draw(false);
+  }
+}
+
+function upsertEnvTable(rowsIn) {
+  const rows = (rowsIn || [])
+    .filter((s) => envAllowed(s.environment || "unassigned"))
+    .map((s) => ({
+      environment: s.environment || "unassigned",
+      service: (s.service || "unknown") + "(" + (s.instance_key || "?") + ")",
+      host: s.host || "-",
+      pid: s.pid == null ? "-" : String(s.pid),
+      tags: formatTags(s.tags),
+      groups: "product=" + ((s.group && s.group.product) || "-") + ", client=" + ((s.group && s.group.client) || "-"),
+      links: formatLinks(s.links),
+      status: badge(s.status || "unknown"),
+      heartbeat: s.heartbeat || "-",
+      logs:
+        "<button type='button' class='btn btn-xs btn-sm btn-outline-dark open-log-viewer' data-host='" +
+        esc(s.host || "") +
+        "' data-service='" +
+        esc(s.service || "") +
+        "' data-key='" +
+        esc(s.instance_key || "") +
+        "'>Logs</button>",
+      edit:
+        "<button class='btn btn-xs btn-sm btn-outline-primary edit-service' data-host='" +
+        esc(s.host || "") +
+        "' data-service='" +
+        esc(s.service || "") +
+        "' data-key='" +
+        esc(s.instance_key || "") +
+        "' data-product='" +
+        esc((s.group && s.group.product) || "") +
+        "' data-client='" +
+        esc((s.group && s.group.client) || "") +
+        "' data-links='" +
+        esc(JSON.stringify(toSafeLinksArray(s.links || []))) +
+        "'>Edit</button>",
+      delete:
+        String(s.status || "").toLowerCase() === "dead"
+          ? "<button class='btn btn-xs btn-sm btn-outline-danger delete-service' data-host='" +
+            esc(s.host || "") +
+            "' data-service='" +
+            esc(s.service || "") +
+            "' data-key='" +
+            esc(s.instance_key || "") +
+            "'>Delete</button>"
+          : "-",
+    }));
+
+  if (!envTable) {
+    envTable = $("#envTable").DataTable({
+      data: rows,
+      columns: [
+        { data: "environment" },
+        { data: "service" },
+        { data: "host" },
+        { data: "pid" },
+        { data: "tags" },
+        { data: "groups" },
+        { data: "links" },
+        { data: "status" },
+        { data: "heartbeat" },
+        { data: "logs" },
+        { data: "edit" },
+        { data: "delete" },
+      ],
+      order: [
+        [0, "asc"],
+        [1, "asc"],
+      ],
+      pageLength: 25,
+      deferRender: true,
+    });
+  } else {
+    envTable.clear();
+    envTable.rows.add(rows);
+    envTable.draw(false);
+  }
+}
+
+function ensureEditModal() {
+  if (editModal) return editModal;
+  const el = document.getElementById("editServiceModal");
+  if (!el) return null;
+  editModal = new bootstrap.Modal(el);
+  return editModal;
+}
+
+function renderLinkRows(links) {
+  linksTableBody.innerHTML = "";
+  const arr = Array.isArray(links) && links.length ? links : [{ label: "", url: "" }];
+  arr.forEach((lnk) => {
+    const tr = document.createElement("tr");
+    tr.className = "align-middle";
+    tr.innerHTML =
+      "<td><input type='text' class='form-control form-control-sm link-label' value='" +
+      esc(lnk.label || "") +
+      "' placeholder='UI, Logs, Metrics' /></td>" +
+      "<td><input type='text' class='form-control form-control-sm link-url' value='" +
+      esc(lnk.url || "") +
+      "' placeholder='https://...'/></td>" +
+      "<td class='text-end'><button type='button' class='btn btn-sm btn-outline-danger remove-link-row'>&times;</button></td>";
+    linksTableBody.appendChild(tr);
+  });
+}
+
+function collectLinksFromForm() {
+  const rows = Array.from(linksTableBody.querySelectorAll("tr"));
+  const result = [];
+  rows.forEach((tr) => {
+    const label = (tr.querySelector(".link-label") || {}).value || "";
+    const url = (tr.querySelector(".link-url") || {}).value || "";
+    if (label || url) result.push({ label, url });
+  });
+  return result;
+}
+
+let editModalWired = false;
+function wireEditModalOnce() {
+  if (editModalWired || !addLinkRowBtn || !saveServiceMetaBtn) return;
+  editModalWired = true;
+  addLinkRowBtn.addEventListener("click", () => {
+    const current = collectLinksFromForm();
+    current.push({ label: "", url: "" });
+    renderLinkRows(current);
+  });
+  linksTableBody.addEventListener("click", (e) => {
+    const t = e.target;
+    if (t && t.classList && t.classList.contains("remove-link-row")) {
+      const tr = t.closest("tr");
+      if (tr) tr.remove();
+    }
+  });
+  saveServiceMetaBtn.addEventListener("click", async () => {
+    const modal = ensureEditModal();
+    if (!modal) return;
+    const product = editProductInput.value.trim();
+    const client = editClientInput.value.trim();
+    const links = collectLinksFromForm();
+    try {
+      const res = await fetch("/api/v1/agents/" + encodeURIComponent(editHost) + "/services/metadata", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + currentToken,
+        },
+        body: JSON.stringify({
+          service_type: editServiceType,
+          instance_key: editInstanceKey,
+          group: { product, client },
+          links,
+        }),
+      });
+      if (!res.ok) {
+        setStatus("Edit failed: HTTP " + res.status, "err");
+        return;
+      }
+      modal.hide();
+      setStatus("Service metadata updated", "ok");
+      await load({ silent: true });
+    } catch (e) {
+      setStatus("Edit failed: " + (e && e.message ? e.message : e), "err");
+    }
+  });
+}
+
+function openEditServiceModal(opts) {
+  const modal = ensureEditModal();
+  if (!modal) return;
+  editHost = opts.host || "";
+  editServiceType = opts.serviceType || "";
+  editInstanceKey = opts.instanceKey || "";
+  if (editProductInput) editProductInput.value = opts.product || "";
+  if (editClientInput) editClientInput.value = opts.client || "";
+  renderLinkRows(toSafeLinksArray(opts.links || []));
+  document.getElementById("editServiceModalLabel").textContent =
+    "Edit groups & links - " + (editServiceType || "?") + " (" + (editInstanceKey || "?") + ")";
+  wireEditModalOnce();
+  modal.show();
+}
+
+async function load(opts) {
+  const silent = !!(opts && opts.silent);
+  const token = tokenInput.value.trim();
+  if (!token) return setStatus("Set token first", "err");
+  currentToken = token;
+  try {
+    if (!silent) setStatus("Loading...", "muted");
+    const headers = { Authorization: "Bearer " + token };
+    const [hostsRes, servicesRes, envRes] = await Promise.all([
+      fetch("/api/v1/hosts/summary", { headers }),
+      fetch("/api/v1/services/list", { headers }),
+      fetch("/api/v1/environments/list", { headers }),
+    ]);
+    if (!hostsRes.ok || !servicesRes.ok || !envRes.ok) {
+      return setStatus("Request failed: HTTP " + [hostsRes.status, servicesRes.status, envRes.status].join(","), "err");
+    }
+    const hostsData = await hostsRes.json();
+    const servicesData = await servicesRes.json();
+    const envData = await envRes.json();
+    buildEnvFilterOptions(envData.services || []);
+    const hostsAll = hostsData.hosts || [];
+    const servicesAll = servicesData.services || [];
+    const envAllRows = envData.services || [];
+    const snapshot = JSON.stringify({
+      hosts: hostsAll,
+      services: servicesAll,
+      env: envAllRows,
+      filter: Array.from(selectedEnvironments).sort(),
+    });
+    if (silent && snapshot === lastUiSnapshot) return;
+    lastUiSnapshot = snapshot;
+    upsertHostsTable(hostsAll);
+    upsertServicesTable(servicesAll);
+    upsertEnvTable(envAllRows);
+
+    const hostRows = (hostsAll || []).filter((h) => {
+      const services = Array.isArray(h.services) ? h.services : [];
+      return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
+    }).length;
+    const svcRows = (servicesAll || []).filter((s) => envAllowed(resolveEnv(s, s.host_tags || {}))).length;
+    const envRows = (envAllRows || []).filter((s) => envAllowed(s.environment || "unassigned")).length;
+    const filterNote = selectedEnvironments.size ? " | env filter: " + Array.from(selectedEnvironments).join(", ") : "";
+    setStatus(
+      "Updated at " +
+        new Date().toLocaleTimeString() +
+        " | rows: hosts " +
+        hostRows +
+        ", services " +
+        svcRows +
+        ", env " +
+        envRows +
+        filterNote,
+      "ok",
+    );
+  } catch (e) {
+    setStatus("Request error: " + (e && e.message ? e.message : e), "err");
+  }
+}
+
+saveBtn.addEventListener("click", () => {
+  localStorage.setItem(tokenKey, tokenInput.value.trim());
+  setStatus("Token saved", "ok");
+});
+
+envAllBtn.addEventListener("click", () => {
+  selectedEnvironments = new Set();
+  persistEnvFilter();
+  syncEnvFilterUi();
+  lastUiSnapshot = "";
+  load({ silent: true });
+});
+
+refreshBtn.addEventListener("click", load);
+
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLElement)) return;
+
+  if (t.classList.contains("open-log-viewer")) {
+    const host = t.getAttribute("data-host") || "";
+    const service = t.getAttribute("data-service") || "";
+    const key = t.getAttribute("data-key") || "";
+    const u = new URL("/ui/log-viewer", window.location.origin);
+    u.searchParams.set("agent_id", host);
+    u.searchParams.set("service_type", service);
+    u.searchParams.set("instance_key", key);
+    window.open(u.toString(), "_blank", "noopener");
+    return;
+  }
+
+  if (t.classList.contains("edit-service")) {
+    const host = t.getAttribute("data-host") || "";
+    const service = t.getAttribute("data-service") || "";
+    const key = t.getAttribute("data-key") || "";
+    const product = t.getAttribute("data-product") || "";
+    const client = t.getAttribute("data-client") || "";
+    let links = [];
+    const rawLinks = t.getAttribute("data-links") || "[]";
+    try {
+      links = JSON.parse(rawLinks);
+    } catch (_) {
+      links = [];
+    }
+    openEditServiceModal({ host, serviceType: service, instanceKey: key, product, client, links });
+    return;
+  }
+
+  if (t.classList.contains("delete-service")) {
+    const host = t.getAttribute("data-host") || "";
+    const service = t.getAttribute("data-service") || "";
+    const key = t.getAttribute("data-key") || "";
+    const msg = "Delete dead service entry " + service + "(" + key + ") from host " + host + "?";
+    if (!window.confirm(msg)) return;
+    fetch(
+      "/api/v1/agents/" +
+        encodeURIComponent(host) +
+        "/services?service_type=" +
+        encodeURIComponent(service) +
+        "&instance_key=" +
+        encodeURIComponent(key),
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer " + currentToken },
+      },
+    )
+      .then(async (res) => {
+        if (!res.ok) {
+          let err = {};
+          try {
+            err = await res.json();
+          } catch (_) {
+            err = {};
+          }
+          throw new Error((err && (err.error || err.message)) || ("HTTP " + res.status));
+        }
+        setStatus("Deleted dead service entry", "ok");
+        lastUiSnapshot = "";
+        return load({ silent: true });
+      })
+      .catch((err) => {
+        setStatus("Delete failed: " + (err && err.message ? err.message : err), "err");
+      });
+  }
+});
+
+tabButtons.forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const target = btn.getAttribute("data-view");
+    tabButtons.forEach((b) => b.classList.toggle("active", b === btn));
+    views.forEach((v) => v.classList.toggle("active", v.id === target));
+  }),
+);
+
+wireEditModalOnce();
+load();
+setInterval(() => {
+  load({ silent: true });
+}, 5000);

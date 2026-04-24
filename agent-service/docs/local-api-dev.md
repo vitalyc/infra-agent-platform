@@ -6,6 +6,8 @@ The `agent-service` exposes a loopback-only HTTP API for applications.
 
 - `AGENT_LOCAL_TOKEN`: shared local bearer token (required)
 
+`agent-service` now loads env from `.env` automatically (or `ENV_FILE` if provided). A ready-to-edit `.env` is included in `agent-service/.env`.
+
 Optional:
 
 - `AGENT_LOCAL_BIND` (default `127.0.0.1`)
@@ -27,6 +29,9 @@ When `LOG_UPLOAD_S3_BUCKET` is set, the agent periodically uploads files matched
 - `LOG_UPLOAD_S3_PREFIX` (default `infra-agent-logs`) — must match `CONTROL_PLANE_LOGS_S3_PREFIX` on the control-plane
 - `LOG_UPLOAD_INTERVAL_MS` (default `60000`)
 - `LOG_UPLOAD_MAX_BYTES` (default `15728640`) — per file, only the last N bytes are read and uploaded (large logs stay bounded)
+- `LOG_UPLOAD_VERBOSE` (`1` or `true`) — extra `console.log` per glob/upload/skip
+
+Startup logs: `[log-upload] configured: ...` and either `started` or `disabled`. If you set `CONTROL_PLANE_LOGS_S3_BUCKET` but not `LOG_UPLOAD_S3_BUCKET`, a warning explains the mistake.
 
 Object key layout is shared with the control-plane via `lib/logs-s3.js`.
 
@@ -38,6 +43,7 @@ Object key layout is shared with the control-plane via `lib/logs-s3.js`.
 - `GET  http://127.0.0.1:42873/v1/debug/inventory` (dev only; guarded by the same token)
 - `GET  http://127.0.0.1:42873/v1/debug/control-plane` (dev only; guarded by the same token)
 - `GET  http://127.0.0.1:42873/v1/debug/log-upload` (last S3 upload tick summary)
+- `GET  http://127.0.0.1:42873/health` (includes `config.safe` and `config.trace`)
 
 Auth:
 
