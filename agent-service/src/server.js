@@ -29,13 +29,6 @@ function sendJson(res, status, obj) {
   res.end(payload);
 }
 
-function getBearerToken(req) {
-  const auth = req.headers["authorization"];
-  if (!auth) return null;
-  const m = String(auth).match(/^Bearer\s+(.+)$/i);
-  return m ? m[1] : null;
-}
-
 function requestJson(method, urlString, token, body, timeoutMs) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlString);
@@ -90,13 +83,6 @@ async function main() {
   const port = config.AGENT_LOCAL_PORT;
   const host = config.AGENT_LOCAL_BIND;
 
-  const token = config.AGENT_LOCAL_TOKEN;
-  if (!token) {
-    // Agent should not start without local auth token.
-    // In production, fail-fast to avoid accidentally exposing the endpoint.
-    throw new Error("agent-service: AGENT_LOCAL_TOKEN env var is required");
-  }
-
   const leaseSecondsDefault = config.LEASE_SECONDS_DEFAULT;
   const nextHeartbeatSecondsDefault = config.NEXT_HEARTBEAT_SECONDS_DEFAULT;
 
@@ -106,6 +92,12 @@ async function main() {
   });
 
   const controlPlaneBaseUrl = String(config.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
+  const controlPlaneBootstrapToken = String(config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN || "").trim() || null;
+  if (controlPlaneBaseUrl && !controlPlaneBootstrapToken) {
+    throw new Error(
+      "agent-service: CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN is required when CONTROL_PLANE_BASE_URL is configured",
+    );
+  }
   const controlPlaneTimeoutMs = config.CONTROL_PLANE_TIMEOUT_MS;
   const controlPlanePushMs = config.CONTROL_PLANE_PUSH_MS;
   const agentId = config.AGENT_ID || os.hostname();
@@ -173,7 +165,7 @@ async function main() {
     const resp = await requestJson(
       "POST",
       `${controlPlaneBaseUrl}/api/v1/agents/enroll`,
-      null,
+      controlPlaneBootstrapToken,
       {
         agent_id: agentId,
         host_facts: hostFacts,
@@ -202,7 +194,7 @@ async function main() {
         last_started_at: x.meta && x.meta.started_at ? x.meta.started_at : null,
       }));
 
-      await requestJson(
+      const hbResp = await requestJson(
         "POST",
         `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/heartbeat`,
         controlToken,
@@ -213,6 +205,9 @@ async function main() {
         },
         controlPlaneTimeoutMs,
       );
+      if (hbResp && hbResp.control_token) {
+        controlToken = hbResp.control_token;
+      }
       lastPushStatus.last_push_at = new Date().toISOString();
       lastPushStatus.last_error = null;
     } catch (e) {
@@ -248,12 +243,6 @@ async function main() {
             trace: config.trace(),
           },
         });
-      }
-
-      // All local endpoints require auth; apply it before routing.
-      const bearer = getBearerToken(req);
-      if (!bearer || bearer !== token) {
-        return sendJson(res, 401, { error: "unauthorized" });
       }
 
       // Debug endpoint

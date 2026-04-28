@@ -13,8 +13,20 @@ Minimal server for integration testing:
 - `PUT /api/v1/agents/{agent_id}/services/metadata` (set product/client grouping + external links)
 - `GET /api/v1/agents/{agent_id}/services/logs` (read log snapshot from S3: full file or tail; requires S3 env on control-plane)
 - `GET /api/v1/agents/{agent_id}/services/log-files` (list log object basenames under the service prefix in S3)
-- `GET /ui/log-viewer` (standalone log viewer page; opened from main UI **Logs** button)
+- `GET /log-viewer` (standalone log viewer page; opened from main UI **Logs** button)
 - `GET /api/v1/tags/hosts` (hosts with tags and services)
+
+Agent API auth notes:
+
+- `POST /api/v1/agents/enroll` requires `Authorization: Bearer <CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN>`
+- `POST /api/v1/agents/{agent_id}/heartbeat` requires an agent `control_token` from enroll
+- `control_token` is short-lived and rotates before expiry; agent should replace it when returned in heartbeat response
+
+UI auth notes:
+
+- If `COGNITO_POOL_ID` and `COGNITO_CLIENT_ID` are set, UI/API auth uses Cognito cookies (`/auth/login`, `/auth/me`, `/auth/refresh`, `/auth/logout`).
+- UI/API access requires membership in `COGNITO_ADMIN_GROUP` (default `ADMIN`).
+- If Cognito env vars are not set, legacy bearer-token auth remains available via `CONTROL_PLANE_UI_TOKEN` / `CONTROL_PLANE_DEBUG_TOKEN`.
 
 ## Run
 
@@ -26,9 +38,21 @@ node .\src\server.js
 
 Open UI:
 
-- [http://127.0.0.1:8090/ui](http://127.0.0.1:8090/ui)
-- Log viewer (new tab): **Logs** on Services / Environment rows, or [http://127.0.0.1:8090/ui/log-viewer?agent_id=Host1&service_type=RenderBox&instance_key=...](http://127.0.0.1:8090/ui/log-viewer) (query params required)
+- [http://127.0.0.1:8090/](http://127.0.0.1:8090/)
+- Log viewer (new tab): **Logs** on Services / Environment rows, or [http://127.0.0.1:8090/log-viewer?agent_id=Host1&service_type=RenderBox&instance_key=...](http://127.0.0.1:8090/log-viewer) (query params required)
 - Health/config trace: [http://127.0.0.1:8090/health](http://127.0.0.1:8090/health)
+
+Key env vars:
+
+- `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` (required; enroll auth shared with agent-service)
+- `CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS` (default `900`)
+- `CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS` (default `120`)
+- `AWS_REGION` (for Cognito + S3 integrations)
+- `COGNITO_POOL_ID` (optional; enables Cognito UI auth when set with client ID)
+- `COGNITO_CLIENT_ID` (optional; enables Cognito UI auth when set with pool ID)
+- `COGNITO_CLIENT_SECRET` (optional; only if your Cognito app client uses a secret)
+- `COGNITO_ADMIN_GROUP` (default `ADMIN`)
+- `COGNITO_COOKIE_SECURE` (default `false`; set `true` behind HTTPS)
 
 UI features:
 

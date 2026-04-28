@@ -25,16 +25,11 @@ async function main() {
   if (role) serviceTags.role = role;
   if (nameTag) serviceTags.name = nameTag;
 
-  const token = process.env.AGENT_LOCAL_TOKEN;
-  if (!token) {
-    // eslint-disable-next-line no-console
-    console.error("Missing env var: AGENT_LOCAL_TOKEN");
-    process.exit(2);
-  }
+  const token = process.env.AGENT_LOCAL_TOKEN || "";
 
   const client = createAgentClient({
     baseUrl: "http://127.0.0.1:42873",
-    token,
+    token: token || undefined,
     serviceType,
     instanceKey,
     heartbeatIntervalMs,

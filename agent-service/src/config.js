@@ -9,12 +9,12 @@ const dotenvInfo = loadDotenv({
 module.exports = loadConfig(process.env, {
   AGENT_LOCAL_PORT: t.int().default(42873),
   AGENT_LOCAL_BIND: t.string().default("127.0.0.1"),
-  AGENT_LOCAL_TOKEN: t.string().secret(),
   LEASE_SECONDS_DEFAULT: t.int().default(120),
   NEXT_HEARTBEAT_SECONDS_DEFAULT: t.int().default(30),
   INVENTORY_CLEANUP_MS: t.int().default(10 * 1000),
 
   CONTROL_PLANE_BASE_URL: t.string().optional(),
+  CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().optional().secret(),
   CONTROL_PLANE_TIMEOUT_MS: t.int().default(3000),
   CONTROL_PLANE_PUSH_MS: t.int().default(5000),
   AGENT_ID: t.string().optional(),

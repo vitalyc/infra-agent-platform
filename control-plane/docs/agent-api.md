@@ -14,8 +14,13 @@ Base URL (example):
 
 Common Headers:
 
-- `Authorization: Bearer {AGENT_CONTROL_TOKEN}`
+- `Authorization: Bearer {TOKEN}`
 - `Content-Type: application/json`
+
+Token usage:
+
+- enroll uses bootstrap token: `TOKEN = CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN`
+- heartbeat uses agent control token: `TOKEN = control_token` returned by enroll/heartbeat
 
 ## 1) Enrollment
 
@@ -43,6 +48,7 @@ Response `200`:
 {
   "agent_id": "A1B2...",
   "control_token": "eyJhbGciOi...",
+  "control_token_expires_at": "2026-04-24T10:12:31.000Z",
   "lease_seconds": 300,
   "server_time": "2026-04-09T10:12:31.000Z"
 }
@@ -85,7 +91,9 @@ Response `200`:
 ```json
 {
   "lease_seconds": 300,
-  "next_heartbeat_in_seconds": 60
+  "next_heartbeat_in_seconds": 60,
+  "control_token": "optional-rotated-token",
+  "control_token_expires_at": "optional-iso-time"
 }
 ```
 
@@ -93,6 +101,7 @@ Notes:
 
 - `service_instances` is a snapshot from the agent.
 - agent can omit fields in subsequent heartbeats; server uses last known values.
+- if `control_token` is returned by heartbeat, the agent must replace its current token before the next call.
 
 ## 3) Pull Assignments (Jobs + Template Assignments)
 

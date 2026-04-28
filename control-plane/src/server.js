@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { S3Client, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command } = require("@aws-sdk/client-s3");
+const { createAuthFacade } = require("@tgitech/cognito-auth");
 const { buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require(path.join(
   __dirname,
   "..",
@@ -60,6 +61,42 @@ function getBearerToken(req) {
   return m ? m[1] : null;
 }
 
+function parseCookies(req) {
+  const raw = req.headers && req.headers.cookie ? String(req.headers.cookie) : "";
+  const out = {};
+  if (!raw) return out;
+  const parts = raw.split(";");
+  for (const p of parts) {
+    const idx = p.indexOf("=");
+    if (idx <= 0) continue;
+    const key = p.slice(0, idx).trim();
+    const val = p.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function appendSetCookie(res, cookieValue) {
+  const existing = res.getHeader("Set-Cookie");
+  if (!existing) {
+    res.setHeader("Set-Cookie", [cookieValue]);
+    return;
+  }
+  const arr = Array.isArray(existing) ? existing : [String(existing)];
+  arr.push(cookieValue);
+  res.setHeader("Set-Cookie", arr);
+}
+
+function cookieLine(name, value, opts) {
+  const secure = opts && opts.secure ? "; Secure" : "";
+  const maxAge = opts && typeof opts.maxAge === "number" ? `; Max-Age=${Math.max(0, Math.floor(opts.maxAge))}` : "";
+  return `${name}=${encodeURIComponent(value || "")}; Path=/; HttpOnly; SameSite=Lax${secure}${maxAge}`;
+}
+
 function randomToken() {
   return crypto.randomBytes(24).toString("hex");
 }
@@ -72,7 +109,9 @@ class Store {
     this.stateFile = o.stateFile || null;
     this.flushIntervalMs = Number(o.flushIntervalMs || 5000);
     this.agents = new Map(); // agent_id -> agent record
-    this.tokens = new Map(); // token -> agent_id
+    this.controlTokenTtlSeconds = Math.max(30, Number(o.controlTokenTtlSeconds || 900));
+    this.controlTokenRotateBeforeSeconds = Math.max(5, Number(o.controlTokenRotateBeforeSeconds || 120));
+    this.tokens = new Map(); // token -> { agent_id, expires_at }
     this.dirty = false;
   }
 
@@ -98,9 +137,31 @@ class Store {
       rec.tags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
       rec.service_instances = Array.isArray(rec.service_instances) ? rec.service_instances : [];
       this.agents.set(rec.agent_id, rec);
-      if (rec.control_token) this.tokens.set(rec.control_token, rec.agent_id);
+      if (rec.control_token) {
+        const expiresAt = rec.control_token_expires_at || null;
+        this.tokens.set(rec.control_token, {
+          agent_id: rec.agent_id,
+          expires_at: expiresAt,
+        });
+      }
     }
     this.dirty = false;
+  }
+
+  issueControlToken(agentId) {
+    const token = randomToken();
+    const nowMs = Date.now();
+    const expiresAt = new Date(nowMs + this.controlTokenTtlSeconds * 1000).toISOString();
+    const rec = this.agents.get(agentId);
+    if (!rec) throw new Error("unknown_agent");
+
+    if (rec.control_token) this.tokens.delete(rec.control_token);
+    rec.control_token = token;
+    rec.control_token_expires_at = expiresAt;
+    rec.updated_at = new Date(nowMs).toISOString();
+    this.tokens.set(token, { agent_id: agentId, expires_at: expiresAt });
+    this.markDirty();
+    return { control_token: token, control_token_expires_at: expiresAt };
   }
 
   flushToDisk() {
@@ -124,10 +185,10 @@ class Store {
 
     let rec = this.agents.get(agentId);
     if (!rec) {
-      const token = randomToken();
       rec = {
         agent_id: agentId,
-        control_token: token,
+        control_token: null,
+        control_token_expires_at: null,
         created_at: new Date().toISOString(),
         host_facts: payload.host_facts || {},
         tags: {},
@@ -136,30 +197,50 @@ class Store {
         service_instances: [],
       };
       this.agents.set(agentId, rec);
-      this.tokens.set(token, agentId);
       this.markDirty();
     } else {
       rec.host_facts = payload.host_facts || rec.host_facts;
       rec.public_key_fingerprint = payload.public_key_fingerprint || rec.public_key_fingerprint;
       this.markDirty();
     }
+    const tokenData = this.issueControlToken(agentId);
 
     return {
       agent_id: rec.agent_id,
-      control_token: rec.control_token,
+      control_token: tokenData.control_token,
+      control_token_expires_at: tokenData.control_token_expires_at,
       lease_seconds: 300,
       server_time: new Date().toISOString(),
     };
   }
 
-  getAgentIdByToken(token) {
-    return this.tokens.get(token) || null;
+  validateControlToken(token, expectedAgentId) {
+    if (!token) return { ok: false, reason: "missing" };
+    const meta = this.tokens.get(token);
+    if (!meta) return { ok: false, reason: "unknown" };
+    if (!meta.agent_id || meta.agent_id !== expectedAgentId) return { ok: false, reason: "agent_mismatch" };
+    if (meta.expires_at) {
+      const expMs = Date.parse(meta.expires_at);
+      if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+        this.tokens.delete(token);
+        const rec = this.agents.get(meta.agent_id);
+        if (rec && rec.control_token === token) {
+          rec.control_token = null;
+          rec.control_token_expires_at = null;
+          rec.updated_at = new Date().toISOString();
+          this.markDirty();
+        }
+        return { ok: false, reason: "expired" };
+      }
+    }
+    return { ok: true, agent_id: meta.agent_id, expires_at: meta.expires_at || null };
   }
 
-  heartbeat(agentIdPath, payload, tokenAgentId) {
+  heartbeat(agentIdPath, payload, token) {
     const agentId = payload && payload.agent_id;
     if (!agentIdPath || !agentId || agentId !== agentIdPath) throw new Error("invalid_request");
-    if (!tokenAgentId || tokenAgentId !== agentIdPath) throw new Error("unauthorized");
+    const tokenCheck = this.validateControlToken(token, agentIdPath);
+    if (!tokenCheck.ok) throw new Error("unauthorized");
 
     const rec = this.agents.get(agentIdPath);
     if (!rec) throw new Error("unknown_agent");
@@ -218,10 +299,20 @@ class Store {
     rec.updated_at = rec.last_seen_at;
     this.markDirty();
 
-    return {
+    const heartbeatResponse = {
       lease_seconds: 300,
       next_heartbeat_in_seconds: 30,
     };
+    if (tokenCheck.expires_at) {
+      const expMs = Date.parse(tokenCheck.expires_at);
+      const rotateBeforeMs = this.controlTokenRotateBeforeSeconds * 1000;
+      if (!Number.isNaN(expMs) && expMs - nowMs <= rotateBeforeMs) {
+        const rotated = this.issueControlToken(agentIdPath);
+        heartbeatResponse.control_token = rotated.control_token;
+        heartbeatResponse.control_token_expires_at = rotated.control_token_expires_at;
+      }
+    }
+    return heartbeatResponse;
   }
 
   getHostsView() {
@@ -399,12 +490,111 @@ async function main() {
   const port = config.CONTROL_PLANE_PORT;
   const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN;
   const uiToken = config.CONTROL_PLANE_UI_TOKEN || debugToken;
+  const bootstrapToken = config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN;
+  const controlTokenTtlSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS;
+  const controlTokenRotateBeforeSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS;
   const deadTimeoutMs = config.CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS;
   const cleanupTimeoutMs = config.CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS;
   const stateFile = config.CONTROL_PLANE_STATE_FILE;
   const stateFlushMs = config.CONTROL_PLANE_STATE_FLUSH_MS;
+  const cognitoPoolId = String(config.COGNITO_POOL_ID || "").trim();
+  const cognitoClientId = String(config.COGNITO_CLIENT_ID || "").trim();
+  const cognitoClientSecret = String(config.COGNITO_CLIENT_SECRET || "").trim() || undefined;
+  const cognitoAdminGroup = String(config.COGNITO_ADMIN_GROUP || "ADMIN").trim().toUpperCase();
+  const cognitoCookieSecure = Boolean(config.COGNITO_COOKIE_SECURE);
+  const cognitoEnabled = Boolean(cognitoPoolId && cognitoClientId);
+  const authFacade = cognitoEnabled
+    ? createAuthFacade({
+      provider: "cognito",
+      region: config.AWS_REGION,
+      defaultUserPoolId: cognitoPoolId,
+      clientId: cognitoClientId,
+      clientSecret: cognitoClientSecret,
+    })
+    : null;
 
-  const store = new Store({ deadTimeoutMs, cleanupTimeoutMs, stateFile, flushIntervalMs: stateFlushMs });
+  async function verifyCognito(req, res) {
+    if (!authFacade) return false;
+    req.cookies = parseCookies(req);
+    const expressRes = {
+      status(code) {
+        res.statusCode = Number(code) || 500;
+        return this;
+      },
+      json(obj) {
+        if (res.writableEnded) return this;
+        sendJson(res, res.statusCode || 200, obj || {});
+        return this;
+      },
+      send(payload) {
+        if (res.writableEnded) return this;
+        const data = payload == null ? "" : String(payload);
+        res.statusCode = res.statusCode || 200;
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.setHeader("Content-Length", Buffer.byteLength(data));
+        res.end(data);
+        return this;
+      },
+      redirect(location) {
+        if (res.writableEnded) return this;
+        res.statusCode = res.statusCode && res.statusCode >= 300 && res.statusCode < 400 ? res.statusCode : 302;
+        res.setHeader("Location", String(location || "/"));
+        res.end();
+        return this;
+      },
+    };
+    return new Promise((resolve) => {
+      authFacade.verifyToken(req, expressRes, () => {
+        try {
+          const claims = (req.auth && req.auth.claims) || {};
+          const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
+          // eslint-disable-next-line no-console
+          console.log(
+            `[auth] verify ok sub=${claims.sub || "-"} username=${claims.username || claims["cognito:username"] || "-"} email=${claims.email || "-"} groups=${JSON.stringify(groups)}`,
+          );
+        } catch {}
+        resolve(true);
+      });
+      if (res.writableEnded) resolve(false);
+    });
+  }
+
+  function requireAdminGroup(req, res) {
+    const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
+    const normalized = groups.map((g) => String(g).toUpperCase());
+    // eslint-disable-next-line no-console
+    console.log(
+      `[auth] group check required=${cognitoAdminGroup} token_groups=${JSON.stringify(groups)} normalized=${JSON.stringify(normalized)}`,
+    );
+    if (!normalized.includes(cognitoAdminGroup)) {
+      sendJson(res, 403, { error: "forbidden" });
+      return false;
+    }
+    return true;
+  }
+
+  async function authorizeUiRequest(req, res) {
+    if (cognitoEnabled) {
+      const ok = await verifyCognito(req, res);
+      if (!ok) return false;
+      return requireAdminGroup(req, res);
+    }
+    const token = getBearerToken(req);
+    if (token !== debugToken && token !== uiToken) {
+      sendJson(res, 401, { error: "unauthorized" });
+      return false;
+    }
+    return true;
+  }
+
+  const store = new Store({
+    deadTimeoutMs,
+    cleanupTimeoutMs,
+    stateFile,
+    flushIntervalMs: stateFlushMs,
+    controlTokenTtlSeconds,
+    controlTokenRotateBeforeSeconds,
+  });
   store.loadFromDisk();
 
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
@@ -467,14 +657,84 @@ async function main() {
           service: "control-plane",
           uptime: { seconds: process.uptime() },
           time: new Date().toISOString(),
-          config: {
-            safe: config.safe(),
-            trace: config.trace(),
-          },
+          // config: {
+          //   safe: config.safe(),
+          //   trace: config.trace(),
+          // },
+        });
+      }
+
+      if (cognitoEnabled && method === "POST" && pathname === "/auth/login") {
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const username = String(payload.username || "").trim();
+        const password = String(payload.password || "");
+        if (!username || !password) return sendJson(res, 400, { ok: false, error: "username_and_password_required" });
+        try {
+          const tokens = await authFacade.login({ username, password });
+          appendSetCookie(res, cookieLine("accessToken", tokens.accessToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          appendSetCookie(res, cookieLine("idToken", tokens.idToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          appendSetCookie(res, cookieLine("refreshToken", tokens.refreshToken || "", { secure: cognitoCookieSecure, maxAge: 30 * 24 * 3600 }));
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 401, { ok: false, error: e && e.message ? e.message : "login_failed" });
+        }
+      }
+
+      if (cognitoEnabled && method === "POST" && pathname === "/auth/refresh") {
+        req.cookies = parseCookies(req);
+        const refreshToken = req.cookies.refreshToken || null;
+        if (!refreshToken) return sendJson(res, 401, { ok: false, error: "missing_refresh_token" });
+        try {
+          const tokens = await authFacade.refresh({ refreshToken });
+          appendSetCookie(res, cookieLine("accessToken", tokens.accessToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          appendSetCookie(res, cookieLine("idToken", tokens.idToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 401, { ok: false, error: e && e.message ? e.message : "refresh_failed" });
+        }
+      }
+
+      if (cognitoEnabled && method === "POST" && pathname === "/auth/logout") {
+        appendSetCookie(res, cookieLine("accessToken", "", { secure: cognitoCookieSecure, maxAge: 0 }));
+        appendSetCookie(res, cookieLine("idToken", "", { secure: cognitoCookieSecure, maxAge: 0 }));
+        appendSetCookie(res, cookieLine("refreshToken", "", { secure: cognitoCookieSecure, maxAge: 0 }));
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (cognitoEnabled && method === "GET" && pathname === "/auth/me") {
+        const ok = await verifyCognito(req, res);
+        if (!ok) return;
+        if (!requireAdminGroup(req, res)) return;
+        const claims = (req.auth && req.auth.claims) || {};
+        const accessToken = (req.cookies && req.cookies.accessToken) || getBearerToken(req) || null;
+        let userAttrs = {};
+        try {
+          if (!claims.preferred_username && !claims.name && !claims.email) {
+            userAttrs = await authFacade.getUserAttributes(accessToken);
+          }
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.warn("[auth] cognito GetUser fallback failed:", e && e.message ? e.message : e);
+        }
+        const profile = authFacade.buildUserProfile({
+          claims,
+          attributes: userAttrs,
+          groups: Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [],
+        });
+        // eslint-disable-next-line no-console
+        console.log(
+          `[auth] /auth/me user sub=${claims.sub || "-"} username=${profile.username || "-"} preferred_username=${profile.preferred_username || "-"} name=${profile.name || "-"} email=${profile.email || "-"} display_name=${profile.display_name} groups=${JSON.stringify(profile.groups || [])}`,
+        );
+        return sendJson(res, 200, {
+          ok: true,
+          user: profile,
         });
       }
 
       if (method === "POST" && pathname === "/api/v1/agents/enroll") {
+        const token = getBearerToken(req);
+        if (token !== bootstrapToken) return sendJson(res, 401, { error: "unauthorized" });
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.enroll(payload);
@@ -484,10 +744,9 @@ async function main() {
       const hbMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/heartbeat$/);
       if (method === "POST" && hbMatch) {
         const token = getBearerToken(req);
-        const tokenAgentId = store.getAgentIdByToken(token);
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.heartbeat(hbMatch[1], payload, tokenAgentId);
+        const result = store.heartbeat(hbMatch[1], payload, token);
         return sendJson(res, 200, result);
       }
 
@@ -498,15 +757,13 @@ async function main() {
       }
 
       if (method === "GET" && pathname === "/api/v1/hosts/summary") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getHostsSummary(), server_time: new Date().toISOString() });
       }
 
       const tagSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/tags$/);
       if (method === "PUT" && tagSetMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.setAgentTags(tagSetMatch[1], payload.tags || {});
@@ -514,25 +771,21 @@ async function main() {
       }
 
       if (method === "GET" && pathname === "/api/v1/tags/hosts") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getHostsSummary(), server_time: new Date().toISOString() });
       }
       if (method === "GET" && pathname === "/api/v1/services/list") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { services: store.getServicesList(), server_time: new Date().toISOString() });
       }
       if (method === "GET" && pathname === "/api/v1/environments/list") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { services: store.getEnvironmentServicesList(), server_time: new Date().toISOString() });
       }
 
       const serviceTagSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/tags$/);
       if (method === "PUT" && serviceTagSetMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.setServiceTags(
@@ -546,8 +799,7 @@ async function main() {
 
       const serviceMetaSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/metadata$/);
       if (method === "PUT" && serviceMetaSetMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.setServiceMetadata(
@@ -564,8 +816,7 @@ async function main() {
 
       const serviceDeleteMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services$/);
       if (method === "DELETE" && serviceDeleteMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const serviceType = url.searchParams.get("service_type") || "";
         const instanceKey = url.searchParams.get("instance_key") || "";
         if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
@@ -575,8 +826,7 @@ async function main() {
 
       const logFilesMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/log-files$/);
       if (method === "GET" && logFilesMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
 
         const agentId = decodeURIComponent(logFilesMatch[1]);
@@ -673,8 +923,7 @@ async function main() {
 
       const logsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/logs$/);
       if (method === "GET" && logsMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
 
         const agentId = decodeURIComponent(logsMatch[1]);
@@ -858,15 +1107,19 @@ async function main() {
         }
       }
 
-      if (method === "GET" && pathname === "/ui/log-viewer") {
+      if (method === "GET" && pathname === "/log-viewer") {
         return servePublicFile(res, "log-viewer.html");
+      }
+
+      if (method === "GET" && pathname === "/login") {
+        return servePublicFile(res, "login.html");
       }
 
       if (method === "GET" && pathname.startsWith("/public/")) {
         return servePublicFile(res, pathname.slice("/public/".length));
       }
 
-      if (method === "GET" && (pathname === "/" || pathname === "/ui")) {
+      if (method === "GET" && pathname === "/") {
         return servePublicFile(res, "index.html");
       }
 
@@ -884,14 +1137,9 @@ async function main() {
   });
 
   server.listen(port, host, () => {
-    // eslint-disable-next-line no-console
     console.log(`control-plane listening on http://${host}:${port}`);
-    // eslint-disable-next-line no-console
     console.log(`control-plane state file: ${stateFile}`);
-    // eslint-disable-next-line no-console
-    console.log(`[config] safe=${JSON.stringify(config.safe())}`);
-    // eslint-disable-next-line no-console
-    console.log(`[config] trace=${JSON.stringify(config.trace())}`);
+    console.table(config.trace());
   });
 
   const flushTimer = setInterval(() => {

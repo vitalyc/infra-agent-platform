@@ -4,7 +4,7 @@ The `agent-service` exposes a loopback-only HTTP API for applications.
 
 ## Required environment
 
-- `AGENT_LOCAL_TOKEN`: shared local bearer token (required)
+- None for local app registration endpoints when bound to loopback (`127.0.0.1` by default).
 
 `agent-service` now loads env from `.env` automatically (or `ENV_FILE` if provided). A ready-to-edit `.env` is included in `agent-service/.env`.
 
@@ -16,6 +16,7 @@ Optional:
 - `NEXT_HEARTBEAT_SECONDS_DEFAULT` (default `30`)
 - `INVENTORY_CLEANUP_MS` (default `10000`)
 - `CONTROL_PLANE_BASE_URL` (example `http://127.0.0.1:8090`)
+- `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` (must match `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` on control-plane for enroll)
 - `CONTROL_PLANE_TIMEOUT_MS` (default `3000`)
 - `CONTROL_PLANE_PUSH_MS` (default `5000`)
 - `AGENT_ID` (default host name)
@@ -40,14 +41,10 @@ Object key layout is shared with the control-plane via `lib/logs-s3.js`.
 - `POST http://127.0.0.1:42873/v1/app/register`
 - `POST http://127.0.0.1:42873/v1/app/heartbeat`
 - `POST http://127.0.0.1:42873/v1/app/unregister`
-- `GET  http://127.0.0.1:42873/v1/debug/inventory` (dev only; guarded by the same token)
-- `GET  http://127.0.0.1:42873/v1/debug/control-plane` (dev only; guarded by the same token)
+- `GET  http://127.0.0.1:42873/v1/debug/inventory` (dev only)
+- `GET  http://127.0.0.1:42873/v1/debug/control-plane` (dev only)
 - `GET  http://127.0.0.1:42873/v1/debug/log-upload` (last S3 upload tick summary)
 - `GET  http://127.0.0.1:42873/health` (includes `config.safe` and `config.trace`)
-
-Auth:
-
-- header `Authorization: Bearer <AGENT_LOCAL_TOKEN>`
 
 ## Logs
 

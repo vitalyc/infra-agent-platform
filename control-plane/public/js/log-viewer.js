@@ -1,5 +1,4 @@
 (function () {
-  const tokenKey = "control-plane-ui-token";
   const qp = new URLSearchParams(location.search);
   const agentId = qp.get("agent_id") || "";
   const serviceType = qp.get("service_type") || "";
@@ -30,10 +29,6 @@
   let loadingFileName = "";
   let splitter = null;
 
-  function authHeaders() {
-    return { Authorization: "Bearer " + (localStorage.getItem(tokenKey) || "") };
-  }
-
   function normalizePathLike(v) {
     return String(v || "")
       .trim()
@@ -51,7 +46,7 @@
 
   async function enrichContextLabel() {
     try {
-      const res = await fetch("/api/v1/services/list", { headers: authHeaders() });
+      const res = await fetch("/api/v1/services/list", { credentials: "include" });
       if (!res.ok) return;
       let payload = {};
       try {
@@ -207,7 +202,7 @@
   async function downloadLogFile(fileName) {
     showErr("");
     const url = buildLogsUrl(fileName, "full", 5000, "text");
-    const res = await fetch(url, { headers: authHeaders() });
+    const res = await fetch(url, { credentials: "include" });
     if (!res.ok) {
       let errMsg = "HTTP " + res.status;
       try {
@@ -242,7 +237,7 @@
       encodeURIComponent(agentId) +
       "/services/log-files?" +
       new URLSearchParams({ service_type: serviceType, instance_key: instanceKey });
-    const res = await fetch(url, { headers: authHeaders() });
+    const res = await fetch(url, { credentials: "include" });
     let j = {};
     try {
       j = await res.json();
@@ -339,7 +334,7 @@
       const mode = document.getElementById("modeSel").value || "tail";
       const lines = document.getElementById("linesInp").value || "200";
       const url = buildLogsUrl(selectedFile, mode, lines, "json");
-      const res = await fetch(url, { headers: authHeaders() });
+      const res = await fetch(url, { credentials: "include" });
       let j = {};
       try {
         j = await res.json();

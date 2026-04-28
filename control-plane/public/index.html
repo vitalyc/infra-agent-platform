@@ -10,15 +10,21 @@
   <link rel="stylesheet" href="/public/css/ui.css" />
 </head>
 <body>
-  <h1>Control Plane MVP</h1>
-  <p class="muted">Hosts / Services / Environments</p>
-  <p class="small muted">UI build: 2026-04-24-static-public-v1</p>
-  <div class="bar">
-    <label for="token">UI token:</label>
-    <input id="token" type="password" placeholder="Enter CONTROL_PLANE_UI_TOKEN" />
-    <button id="saveToken">Save token</button>
-    <button id="refresh">Refresh</button>
-    <span id="status" class="small muted"></span>
+  <div class="top-row">
+    <h1>Control Plane MVP</h1>
+    <div class="top-right">
+      <span id="status" class="small muted"></span>
+      <details class="account-menu">
+        <summary id="accountSummary">
+          <span id="accountAvatar" class="account-avatar">A</span>
+          <span id="accountName">Account</span>
+        </summary>
+        <div class="account-panel">
+          <div id="userInfo" class="small muted"></div>
+          <button id="logoutBtn">Logout</button>
+        </div>
+      </details>
+    </div>
   </div>
   <div class="tabs">
     <div class="tabs-left">

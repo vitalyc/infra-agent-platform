@@ -1,20 +1,18 @@
-const tokenInput = document.getElementById("token");
-const saveBtn = document.getElementById("saveToken");
-const refreshBtn = document.getElementById("refresh");
+const logoutBtn = document.getElementById("logoutBtn");
+const userInfo = document.getElementById("userInfo");
+const accountSummary = document.getElementById("accountSummary");
+const accountName = document.getElementById("accountName");
+const accountAvatar = document.getElementById("accountAvatar");
 const status = document.getElementById("status");
 const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
 const views = Array.from(document.querySelectorAll(".view"));
 const envFilters = document.getElementById("envFilters");
 const envAllBtn = document.getElementById("envAllBtn");
-const tokenKey = "control-plane-ui-token";
 const envFilterKey = "control-plane-env-filter";
-
-tokenInput.value = localStorage.getItem(tokenKey) || "";
 
 let hostsTable = null;
 let servicesTable = null;
 let envTable = null;
-let currentToken = "";
 let selectedEnvironments = new Set(JSON.parse(localStorage.getItem(envFilterKey) || "[]"));
 let lastEnvFilterSig = "";
 let lastUiSnapshot = "";
@@ -32,6 +30,36 @@ const saveServiceMetaBtn = document.getElementById("saveServiceMetaBtn");
 function setStatus(text, cls) {
   status.textContent = text;
   status.className = "small " + (cls || "muted");
+}
+
+function looksLikeUuid(v) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v || ""));
+}
+
+function getInitials(name) {
+  const s = String(name || "").trim();
+  if (!s) return "U";
+  if (s.includes("@")) return s[0].toUpperCase();
+  const parts = s.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+function setUserInfo(user) {
+  if (!userInfo) return;
+  if (!user) {
+    userInfo.textContent = "";
+    if (accountName) accountName.textContent = "Account";
+    if (accountAvatar) accountAvatar.textContent = "A";
+    return;
+  }
+  const rawUsername = user.username || "";
+  const email = user.email || "";
+  const displayName = user.display_name || (email && looksLikeUuid(rawUsername) ? email : (rawUsername || email || "unknown"));
+  const groups = Array.isArray(user.groups) ? user.groups.join(", ") : "";
+  userInfo.textContent = groups ? `Signed in as ${displayName} (${groups})` : `Signed in as ${displayName}`;
+  if (accountName) accountName.textContent = displayName;
+  if (accountAvatar) accountAvatar.textContent = getInitials(displayName);
 }
 
 function esc(v) {
@@ -406,8 +434,8 @@ function wireEditModalOnce() {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: "Bearer " + currentToken,
         },
+        credentials: "include",
         body: JSON.stringify({
           service_type: editServiceType,
           instance_key: editInstanceKey,
@@ -445,16 +473,19 @@ function openEditServiceModal(opts) {
 
 async function load(opts) {
   const silent = !!(opts && opts.silent);
-  const token = tokenInput.value.trim();
-  if (!token) return setStatus("Set token first", "err");
-  currentToken = token;
   try {
     if (!silent) setStatus("Loading...", "muted");
-    const headers = { Authorization: "Bearer " + token };
+    const meRes = await fetch("/auth/me", { credentials: "include" });
+    if (!meRes.ok) {
+      window.location.href = "/login";
+      return;
+    }
+    const meData = await meRes.json();
+    setUserInfo(meData && meData.user ? meData.user : null);
     const [hostsRes, servicesRes, envRes] = await Promise.all([
-      fetch("/api/v1/hosts/summary", { headers }),
-      fetch("/api/v1/services/list", { headers }),
-      fetch("/api/v1/environments/list", { headers }),
+      fetch("/api/v1/hosts/summary", { credentials: "include" }),
+      fetch("/api/v1/services/list", { credentials: "include" }),
+      fetch("/api/v1/environments/list", { credentials: "include" }),
     ]);
     if (!hostsRes.ok || !servicesRes.ok || !envRes.ok) {
       return setStatus("Request failed: HTTP " + [hostsRes.status, servicesRes.status, envRes.status].join(","), "err");
@@ -502,9 +533,13 @@ async function load(opts) {
   }
 }
 
-saveBtn.addEventListener("click", () => {
-  localStorage.setItem(tokenKey, tokenInput.value.trim());
-  setStatus("Token saved", "ok");
+logoutBtn.addEventListener("click", async () => {
+  try {
+    await fetch("/auth/logout", { method: "POST", credentials: "include" });
+    window.location.href = "/login";
+  } catch (e) {
+    setStatus("Logout failed: " + (e && e.message ? e.message : e), "err");
+  }
 });
 
 envAllBtn.addEventListener("click", () => {
@@ -515,8 +550,6 @@ envAllBtn.addEventListener("click", () => {
   load({ silent: true });
 });
 
-refreshBtn.addEventListener("click", load);
-
 document.addEventListener("click", (e) => {
   const t = e.target;
   if (!(t instanceof HTMLElement)) return;
@@ -525,7 +558,7 @@ document.addEventListener("click", (e) => {
     const host = t.getAttribute("data-host") || "";
     const service = t.getAttribute("data-service") || "";
     const key = t.getAttribute("data-key") || "";
-    const u = new URL("/ui/log-viewer", window.location.origin);
+    const u = new URL("/log-viewer", window.location.origin);
     u.searchParams.set("agent_id", host);
     u.searchParams.set("service_type", service);
     u.searchParams.set("instance_key", key);
@@ -565,7 +598,7 @@ document.addEventListener("click", (e) => {
         encodeURIComponent(key),
       {
         method: "DELETE",
-        headers: { Authorization: "Bearer " + currentToken },
+        credentials: "include",
       },
     )
       .then(async (res) => {

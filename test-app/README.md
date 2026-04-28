@@ -12,12 +12,11 @@ npm install
 ## Prerequisites
 
 - `agent-service` running on the same host
-- env var `AGENT_LOCAL_TOKEN` set to the same value used by `agent-service`
+- no token required for localhost calls by default
 
 ## Run
 
 ```powershell
-$env:AGENT_LOCAL_TOKEN="your-local-token"
 node .\src\index.js --serviceType=RenderBox --instanceKey=C:\RBJobber
 ```
 
