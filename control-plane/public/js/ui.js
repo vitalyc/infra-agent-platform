@@ -16,6 +16,7 @@ let envTable = null;
 let selectedEnvironments = new Set(JSON.parse(localStorage.getItem(envFilterKey) || "[]"));
 let lastEnvFilterSig = "";
 let lastUiSnapshot = "";
+let loadInFlight = null;
 let editModal = null;
 let editHost = "";
 let editServiceType = "";
@@ -472,6 +473,8 @@ function openEditServiceModal(opts) {
 }
 
 async function load(opts) {
+  if (loadInFlight) return loadInFlight;
+  loadInFlight = (async () => {
   const silent = !!(opts && opts.silent);
   try {
     if (!silent) setStatus("Loading...", "muted");
@@ -530,7 +533,11 @@ async function load(opts) {
     );
   } catch (e) {
     setStatus("Request error: " + (e && e.message ? e.message : e), "err");
+  } finally {
+    loadInFlight = null;
   }
+  })();
+  return loadInFlight;
 }
 
 logoutBtn.addEventListener("click", async () => {
@@ -633,4 +640,4 @@ wireEditModalOnce();
 load();
 setInterval(() => {
   load({ silent: true });
-}, 5000);
+}, 1000 * 15); //15 seconds poling time
