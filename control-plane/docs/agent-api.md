@@ -54,6 +54,17 @@ Response `200`:
 }
 ```
 
+Error `500` (S3 write failed):
+
+```json
+{
+  "error": "s3_put_failed",
+  "message": "detailed provider/S3 error",
+  "key": "infra-agent-logs/...",
+  "bucket": "my-infra-logs-test"
+}
+```
+
 ## 2) Agent Heartbeat / Inventory Push
 
 ### `POST /v1/agents/{agent_id}/heartbeat`
@@ -102,6 +113,43 @@ Notes:
 - `service_instances` is a snapshot from the agent.
 - agent can omit fields in subsequent heartbeats; server uses last known values.
 - if `control_token` is returned by heartbeat, the agent must replace its current token before the next call.
+
+## 3) Service Log Upload via Control Plane (on-prem mode)
+
+### `POST /v1/agents/{agent_id}/logs/upload`
+
+Use this endpoint when the agent host does not have direct AWS credentials (on-prem).  
+Agent sends log bytes to control-plane; control-plane uploads to S3 using its own IAM.
+
+Request:
+
+```json
+{
+  "agent_id": "Host1",
+  "service_type": "test-app-node",
+  "instance_key": "C:\\path\\to\\node.exe",
+  "file_basename": "application.log",
+  "source_path": "C:\\path\\to\\logs\\application.log",
+  "content_base64": "BASE64_BYTES",
+  "content_type": "text/plain; charset=utf-8",
+  "upload_truncated": false,
+  "original_size": 213035,
+  "mtime_ms": 1745412345000
+}
+```
+
+Response `200`:
+
+```json
+{
+  "ok": true,
+  "key": "infra-agent-logs/Host1/test-app-node/abcd1234ef567890/application.log",
+  "bucket": "my-infra-logs-test",
+  "uploaded_bytes": 213035,
+  "control_token": "optional-rotated-token",
+  "control_token_expires_at": "optional-iso-time"
+}
+```
 
 ## 3) Pull Assignments (Jobs + Template Assignments)
 

@@ -12,6 +12,10 @@ module.exports = loadConfig(process.env, {
   LEASE_SECONDS_DEFAULT: t.int().default(120),
   NEXT_HEARTBEAT_SECONDS_DEFAULT: t.int().default(30),
   INVENTORY_CLEANUP_MS: t.int().default(10 * 1000),
+  PROCESS_DISCOVERY_ENABLED: t.bool().default(false),
+  PROCESS_DISCOVERY_CONFIG: t.string().optional(),
+  PROCESS_DISCOVERY_POLL_MS: t.int().default(5000),
+  PROCESS_DISCOVERY_DEBUG: t.string().default("off"),
 
   CONTROL_PLANE_BASE_URL: t.string().optional(),
   CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().optional().secret(),
@@ -20,6 +24,7 @@ module.exports = loadConfig(process.env, {
   AGENT_ID: t.string().optional(),
 
   LOG_UPLOAD_S3_BUCKET: t.string().optional(),
+  LOG_UPLOAD_MODE: t.string().default("s3"),
   LOG_UPLOAD_S3_REGION: t.string().default("us-east-1"),
   LOG_UPLOAD_S3_PREFIX: t.string().default("infra-agent-logs"),
   LOG_UPLOAD_INTERVAL_MS: t.int().default(60_000),

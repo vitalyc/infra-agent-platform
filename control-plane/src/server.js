@@ -2,24 +2,27 @@ const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { S3Client, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command } = require("@aws-sdk/client-s3");
+const { S3Client, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } = require("@aws-sdk/client-s3");
 const { createAuthFacade } = require("@tgitech/cognito-auth");
-const { buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require(path.join(
-  __dirname,
-  "..",
-  "..",
-  "lib",
-  "logs-s3.js",
-));
+let buildLogObjectKey;
+let buildServiceLogsPrefix;
+let instanceKeyHash;
+try {
+  // Repo-root version (dev)
+  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js")));
+} catch {
+  // Standalone deploy version (production)
+  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require("./logs-s3"));
+}
 const config = require("./config");
 
-function readRequestBody(req) {
+function readRequestBody(req, maxBytes = 25 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let body = "";
     req.setEncoding("utf8");
     req.on("data", (chunk) => {
       body += chunk;
-      if (body.length > 5 * 1024 * 1024) reject(new Error("payload_too_large"));
+      if (body.length > maxBytes) reject(new Error("payload_too_large"));
     });
     req.on("end", () => resolve(body));
     req.on("error", reject);
@@ -101,6 +104,22 @@ function randomToken() {
   return crypto.randomBytes(24).toString("hex");
 }
 
+function pushBounded(arr, item, maxItems) {
+  const out = Array.isArray(arr) ? arr : [];
+  out.push(item);
+  const max = Math.max(1, Number(maxItems || 1));
+  while (out.length > max) out.shift();
+  return out;
+}
+
+function tailTextLines(text, lineCount) {
+  const s = String(text || "");
+  const lines = s.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  if (lines.length <= lineCount) return lines.join("\n");
+  return lines.slice(-lineCount).join("\n");
+}
+
 class Store {
   constructor(opts) {
     const o = opts || {};
@@ -112,6 +131,10 @@ class Store {
     this.controlTokenTtlSeconds = Math.max(30, Number(o.controlTokenTtlSeconds || 900));
     this.controlTokenRotateBeforeSeconds = Math.max(5, Number(o.controlTokenRotateBeforeSeconds || 120));
     this.tokens = new Map(); // token -> { agent_id, expires_at }
+    this.serverLogUploadEvents = [];
+    this.logUploadEventsMax = Number(o.logUploadEventsMax || 500);
+    this.serverLogLines = [];
+    this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
     this.dirty = false;
   }
 
@@ -136,6 +159,7 @@ class Store {
       if (!rec || !rec.agent_id) continue;
       rec.tags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
       rec.service_instances = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+      rec.log_upload_events = Array.isArray(rec.log_upload_events) ? rec.log_upload_events : [];
       this.agents.set(rec.agent_id, rec);
       if (rec.control_token) {
         const expiresAt = rec.control_token_expires_at || null;
@@ -195,6 +219,7 @@ class Store {
         public_key_fingerprint: payload.public_key_fingerprint || null,
         last_seen_at: null,
         service_instances: [],
+        log_upload_events: [],
       };
       this.agents.set(agentId, rec);
       this.markDirty();
@@ -249,6 +274,7 @@ class Store {
     const nowIso = new Date(nowMs).toISOString();
     rec.last_seen_at = nowIso;
     rec.host_status = payload.host_status || {};
+    this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
 
     const keyOf = (s) => this._serviceKey(s.service_type, s.instance_key);
@@ -315,6 +341,113 @@ class Store {
     return heartbeatResponse;
   }
 
+  recordAgentLogUploadStatus(agentId, logUploadStatus, observedAtIso) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return;
+    const st = logUploadStatus && typeof logUploadStatus === "object" ? logUploadStatus : null;
+    if (!st) return;
+    const run = st.last_run && typeof st.last_run === "object" ? st.last_run : {};
+    const errorsCount = Array.isArray(run.errors) ? run.errors.length : 0;
+    const errorSamples = Array.isArray(run.errors)
+      ? run.errors.slice(0, 3).map((er) => {
+        const e = er && typeof er === "object" ? er : {};
+        const file = e.file ? String(e.file) : "";
+        const phase = e.phase ? String(e.phase) : "";
+        const msg = e.message ? String(e.message) : "";
+        return [file, phase, msg].filter(Boolean).join(" | ").slice(0, 220);
+      }).filter(Boolean)
+      : [];
+    const event = {
+      at: observedAtIso || new Date().toISOString(),
+      source: "agent-heartbeat",
+      mode: st.mode || null,
+      run_at: run.at || null,
+      uploaded: Number.isFinite(Number(run.uploaded)) ? Number(run.uploaded) : 0,
+      skipped: Number.isFinite(Number(run.skipped)) ? Number(run.skipped) : 0,
+      unreadable: Number.isFinite(Number(run.unreadable)) ? Number(run.unreadable) : 0,
+      errors: errorsCount,
+      last_error: st.last_error || null,
+      error_samples: errorSamples,
+    };
+    const prev = Array.isArray(rec.log_upload_events) && rec.log_upload_events.length ? rec.log_upload_events[rec.log_upload_events.length - 1] : null;
+    if (
+      prev &&
+      prev.run_at === event.run_at &&
+      prev.mode === event.mode &&
+      prev.uploaded === event.uploaded &&
+      prev.skipped === event.skipped &&
+      prev.errors === event.errors &&
+      prev.last_error === event.last_error &&
+      JSON.stringify(prev.error_samples || []) === JSON.stringify(event.error_samples || [])
+    ) {
+      return;
+    }
+    rec.log_upload_events = pushBounded(rec.log_upload_events, event, this.logUploadEventsMax);
+    this.markDirty();
+  }
+
+  recordServerLogUploadEvent(event) {
+    this.serverLogUploadEvents = pushBounded(
+      this.serverLogUploadEvents,
+      {
+        at: new Date().toISOString(),
+        ...event,
+      },
+      this.logUploadEventsMax * 5,
+    );
+  }
+
+  recordServerLogLine(level, message) {
+    const line = `[${new Date().toISOString()}] [${String(level || "info").toUpperCase()}] ${String(message || "")}`;
+    this.serverLogLines = pushBounded(this.serverLogLines, line, this.serverLogMaxLines);
+  }
+
+  getAgentLogUploadEvents(agentId, limit = 200) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return [];
+    const arr = Array.isArray(rec.log_upload_events) ? rec.log_upload_events : [];
+    const lim = Math.max(1, Number(limit || 200));
+    return arr.slice(-lim).reverse();
+  }
+
+  getServerLogUploadEvents(limit = 300, agentId = "") {
+    const lim = Math.max(1, Number(limit || 300));
+    const normalizedAgentId = String(agentId || "").trim();
+    const arr = this.serverLogUploadEvents.filter((e) => (normalizedAgentId ? String(e.agent_id || "") === normalizedAgentId : true));
+    return arr.slice(-lim).reverse();
+  }
+
+  getTextLogView(type, agentId, mode, lines) {
+    const t = String(type || "").trim().toLowerCase();
+    const m = String(mode || "tail").trim().toLowerCase();
+    const lineLimit = Math.min(10000, Math.max(1, Number(lines || 200)));
+    if (t === "host_events") {
+      if (!agentId) return "agent_id is required for host_events.";
+      const events = this.getAgentLogUploadEvents(agentId, 2000);
+      const text = events
+        .map((e) => {
+          const samples = Array.isArray(e.error_samples) && e.error_samples.length ? ` | samples=${e.error_samples.join(" || ")}` : "";
+          return `[${e.at || "-"}] mode=${e.mode || "-"} uploaded=${e.uploaded} skipped=${e.skipped} unreadable=${e.unreadable} errors=${e.errors} last_error=${e.last_error || "-"}${samples}`;
+        })
+        .join("\n");
+      return m === "full" ? text : tailTextLines(text, lineLimit);
+    }
+    if (t === "file_upload") {
+      const events = this.getServerLogUploadEvents(5000, agentId || "");
+      const text = events
+        .map((e) => {
+          return `[${e.at || "-"}] outcome=${e.outcome || "-"} agent=${e.agent_id || "-"} service=${e.service_type || "-"} file=${e.file || "-"} bytes=${e.bytes == null ? "-" : e.bytes} msg=${e.message || "-"}`;
+        })
+        .join("\n");
+      return m === "full" ? text : tailTextLines(text, lineLimit);
+    }
+    if (t === "server") {
+      const text = this.serverLogLines.join("\n");
+      return m === "full" ? text : tailTextLines(text, lineLimit);
+    }
+    return `unknown log type: ${type}`;
+  }
+
   getHostsView() {
     const hosts = [];
     for (const rec of this.agents.values()) {
@@ -365,6 +498,10 @@ class Store {
         tags: rec.tags || {},
         service_count: services.length,
         services,
+        log_upload_status:
+          rec.host_status && rec.host_status.log_upload && typeof rec.host_status.log_upload === "object"
+            ? rec.host_status.log_upload
+            : null,
         services_short: serviceNames,
         status_counters: statusCounters,
         summary: `${rec.agent_id} -> ${serviceNames.join(", ")}`,
@@ -502,6 +639,7 @@ async function main() {
   const cognitoClientSecret = String(config.COGNITO_CLIENT_SECRET || "").trim() || undefined;
   const cognitoAdminGroup = String(config.COGNITO_ADMIN_GROUP || "ADMIN").trim().toUpperCase();
   const cognitoCookieSecure = Boolean(config.COGNITO_COOKIE_SECURE);
+  const authVerbose = Boolean(config.CONTROL_PLANE_AUTH_VERBOSE);
   const cognitoEnabled = Boolean(cognitoPoolId && cognitoClientId);
   const authFacade = cognitoEnabled
     ? createAuthFacade({
@@ -548,10 +686,12 @@ async function main() {
         try {
           const claims = (req.auth && req.auth.claims) || {};
           const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
-          // eslint-disable-next-line no-console
-          console.log(
-            `[auth] verify ok sub=${claims.sub || "-"} username=${claims.username || claims["cognito:username"] || "-"} email=${claims.email || "-"} groups=${JSON.stringify(groups)}`,
-          );
+          if (authVerbose) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[auth] verify ok sub=${claims.sub || "-"} username=${claims.username || claims["cognito:username"] || "-"} email=${claims.email || "-"} groups=${JSON.stringify(groups)}`,
+            );
+          }
         } catch {}
         resolve(true);
       });
@@ -562,10 +702,12 @@ async function main() {
   function requireAdminGroup(req, res) {
     const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
     const normalized = groups.map((g) => String(g).toUpperCase());
-    // eslint-disable-next-line no-console
-    console.log(
-      `[auth] group check required=${cognitoAdminGroup} token_groups=${JSON.stringify(groups)} normalized=${JSON.stringify(normalized)}`,
-    );
+    if (authVerbose) {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[auth] group check required=${cognitoAdminGroup} token_groups=${JSON.stringify(groups)} normalized=${JSON.stringify(normalized)}`,
+      );
+    }
     if (!normalized.includes(cognitoAdminGroup)) {
       sendJson(res, 403, { error: "forbidden" });
       return false;
@@ -594,12 +736,51 @@ async function main() {
     flushIntervalMs: stateFlushMs,
     controlTokenTtlSeconds,
     controlTokenRotateBeforeSeconds,
+    serverLogMaxLines: Math.max(200, Number(config.CONTROL_PLANE_SERVER_LOG_MAX_LINES || 2000)),
   });
   store.loadFromDisk();
 
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
   const logsPrefix = config.CONTROL_PLANE_LOGS_S3_PREFIX.replace(/^\/+|\/+$/g, "");
+  const logUploadMaxPayloadBytes = Math.max(128 * 1024, Number(config.CONTROL_PLANE_LOG_UPLOAD_MAX_PAYLOAD_BYTES || 2 * 1024 * 1024));
+  const logUploadMaxInflight = Math.max(1, Number(config.CONTROL_PLANE_LOG_UPLOAD_MAX_INFLIGHT || 2));
+  let logUploadInflight = 0;
+
+  const originalConsole = {
+    log: console.log.bind(console),
+    info: console.info.bind(console),
+    warn: console.warn.bind(console),
+    error: console.error.bind(console),
+  };
+  function formatConsoleArgs(args) {
+    return args
+      .map((a) => {
+        if (typeof a === "string") return a;
+        try {
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
+        }
+      })
+      .join(" ");
+  }
+  console.log = (...args) => {
+    store.recordServerLogLine("info", formatConsoleArgs(args));
+    originalConsole.log(...args);
+  };
+  console.info = (...args) => {
+    store.recordServerLogLine("info", formatConsoleArgs(args));
+    originalConsole.info(...args);
+  };
+  console.warn = (...args) => {
+    store.recordServerLogLine("warn", formatConsoleArgs(args));
+    originalConsole.warn(...args);
+  };
+  console.error = (...args) => {
+    store.recordServerLogLine("error", formatConsoleArgs(args));
+    originalConsole.error(...args);
+  };
 
   let logsS3Client = null;
   if (logsBucket) {
@@ -722,10 +903,12 @@ async function main() {
           attributes: userAttrs,
           groups: Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [],
         });
-        // eslint-disable-next-line no-console
-        console.log(
-          `[auth] /auth/me user sub=${claims.sub || "-"} username=${profile.username || "-"} preferred_username=${profile.preferred_username || "-"} name=${profile.name || "-"} email=${profile.email || "-"} display_name=${profile.display_name} groups=${JSON.stringify(profile.groups || [])}`,
-        );
+        if (authVerbose) {
+          // eslint-disable-next-line no-console
+          console.log(
+            `[auth] /auth/me user sub=${claims.sub || "-"} username=${profile.username || "-"} preferred_username=${profile.preferred_username || "-"} name=${profile.name || "-"} email=${profile.email || "-"} display_name=${profile.display_name} groups=${JSON.stringify(profile.groups || [])}`,
+          );
+        }
         return sendJson(res, 200, {
           ok: true,
           user: profile,
@@ -748,6 +931,168 @@ async function main() {
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.heartbeat(hbMatch[1], payload, token);
         return sendJson(res, 200, result);
+      }
+
+      const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);
+      if (method === "POST" && logUploadMatch) {
+        const agentIdPath = decodeURIComponent(logUploadMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
+        if (logUploadInflight >= logUploadMaxInflight) {
+          store.recordServerLogUploadEvent({
+            agent_id: agentIdPath,
+            level: "warn",
+            outcome: "rejected_busy",
+            message: "max inflight log uploads reached",
+            inflight: logUploadInflight,
+            max_inflight: logUploadMaxInflight,
+          });
+          return sendJson(res, 429, { error: "log_upload_busy", inflight: logUploadInflight, max_inflight: logUploadMaxInflight });
+        }
+
+        logUploadInflight += 1;
+        try {
+          const raw = await readRequestBody(req, logUploadMaxPayloadBytes);
+          const payload = raw ? JSON.parse(raw) : {};
+          const agentId = String(payload.agent_id || "").trim();
+          const serviceType = String(payload.service_type || "").trim();
+          const instanceKey = String(payload.instance_key || "").trim();
+          const fileBasename = path.basename(String(payload.file_basename || "").trim());
+          const contentBase64 = String(payload.content_base64 || "");
+          const sourcePath = String(payload.source_path || "").slice(0, 1024);
+          const contentType = String(payload.content_type || "text/plain; charset=utf-8");
+          const originalSize = Number(payload.original_size || 0);
+          const uploadTruncated = Boolean(payload.upload_truncated);
+          if (!agentId || agentId !== agentIdPath) return sendJson(res, 400, { error: "invalid_agent_id" });
+          if (!serviceType || !instanceKey || !fileBasename) {
+            return sendJson(res, 400, { error: "invalid_request" });
+          }
+
+          const body = contentBase64 ? Buffer.from(contentBase64, "base64") : Buffer.alloc(0);
+          const key = buildLogObjectKey({
+            prefix: logsPrefix,
+            agentId,
+            serviceType,
+            instanceKey,
+            fileBasename,
+          });
+          try {
+            await logsS3Client.send(
+              new PutObjectCommand({
+                Bucket: logsBucket,
+                Key: key,
+                Body: body,
+                ContentType: contentType,
+                Metadata: {
+                  "agent-id": agentId,
+                  "service-type": serviceType,
+                  "source-path": sourcePath,
+                  "original-size": String(originalSize),
+                  "upload-truncated": uploadTruncated ? "true" : "false",
+                  "uploaded-at": new Date().toISOString(),
+                  "ingest-via": "control-plane-api",
+                },
+              }),
+            );
+          } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            // eslint-disable-next-line no-console
+            console.error(
+              `[logs/upload] put failed agent=${agentId} service=${serviceType} file=${fileBasename} bytes=${body.length} key=${key}: ${msg}`,
+            );
+            store.recordServerLogUploadEvent({
+              agent_id: agentId,
+              service_type: serviceType,
+              file: fileBasename,
+              key,
+              bytes: body.length,
+              level: "error",
+              outcome: "s3_put_failed",
+              message: msg,
+            });
+            return sendJson(res, 500, {
+              error: "s3_put_failed",
+              message: msg,
+              key,
+              bucket: logsBucket,
+            });
+          }
+          store.recordServerLogUploadEvent({
+            agent_id: agentId,
+            service_type: serviceType,
+            file: fileBasename,
+            key,
+            bytes: body.length,
+            level: "info",
+            outcome: "uploaded",
+            message: "uploaded",
+          });
+          const response = {
+            ok: true,
+            key,
+            bucket: logsBucket,
+            uploaded_bytes: body.length,
+          };
+          if (tokenCheck.expires_at) {
+            const expMs = Date.parse(tokenCheck.expires_at);
+            const rotateBeforeMs = controlTokenRotateBeforeSeconds * 1000;
+            if (!Number.isNaN(expMs) && expMs - Date.now() <= rotateBeforeMs) {
+              const rotated = store.issueControlToken(agentIdPath);
+              response.control_token = rotated.control_token;
+              response.control_token_expires_at = rotated.control_token_expires_at;
+            }
+          }
+          return sendJson(res, 200, response);
+        } finally {
+          logUploadInflight = Math.max(0, logUploadInflight - 1);
+        }
+      }
+
+      const hostUploadEventsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/log-upload-events$/);
+      if (method === "GET" && hostUploadEventsMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const agentId = decodeURIComponent(hostUploadEventsMatch[1]);
+        const limit = Number(url.searchParams.get("limit") || 200);
+        return sendJson(res, 200, {
+          agent_id: agentId,
+          events: store.getAgentLogUploadEvents(agentId, limit),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/log-upload-events") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const limit = Number(url.searchParams.get("limit") || 300);
+        const agentId = url.searchParams.get("agent_id") || "";
+        return sendJson(res, 200, {
+          agent_id: agentId || null,
+          events: store.getServerLogUploadEvents(limit, agentId),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/log-text") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const type = String(url.searchParams.get("type") || "file_upload");
+        const agentId = String(url.searchParams.get("agent_id") || "");
+        const mode = String(url.searchParams.get("mode") || "tail");
+        const lines = Number(url.searchParams.get("lines") || 200);
+        const text = store.getTextLogView(type, agentId, mode, lines);
+        if ((url.searchParams.get("format") || "json").toLowerCase() === "text") {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.end(String(text || ""));
+        }
+        return sendJson(res, 200, {
+          type,
+          agent_id: agentId || null,
+          mode,
+          lines,
+          content: String(text || ""),
+          server_time: new Date().toISOString(),
+        });
       }
 
       if (method === "GET" && pathname === "/api/v1/debug/hosts") {
@@ -1110,6 +1455,9 @@ async function main() {
       if (method === "GET" && pathname === "/log-viewer") {
         return servePublicFile(res, "log-viewer.html");
       }
+      if (method === "GET" && pathname === "/log-upload-viewer") {
+        return servePublicFile(res, "log-upload-viewer.html");
+      }
 
       if (method === "GET" && pathname === "/login") {
         return servePublicFile(res, "login.html");
@@ -1136,7 +1484,7 @@ async function main() {
     }
   });
 
-  server.listen(port, host, () => {
+  server.listen(port, () => {
     console.log(`control-plane listening on http://${host}:${port}`);
     console.log(`control-plane state file: ${stateFile}`);
     console.table(config.trace());

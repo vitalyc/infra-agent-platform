@@ -29,6 +29,17 @@
   let loadingFileName = "";
   let splitter = null;
 
+  function applyDynamicHeights() {
+    const bottomPad = 10;
+    const minHeight = 180;
+    const logTop = logBody.getBoundingClientRect().top;
+    const listTop = fileListEl.getBoundingClientRect().top;
+    const logHeight = Math.max(minHeight, Math.floor(window.innerHeight - logTop - bottomPad));
+    const listHeight = Math.max(minHeight, Math.floor(window.innerHeight - listTop - bottomPad));
+    logBody.style.height = logHeight + "px";
+    fileListEl.style.height = listHeight + "px";
+  }
+
   function normalizePathLike(v) {
     return String(v || "")
       .trim()
@@ -359,6 +370,7 @@
   btnToggleFiles.addEventListener("click", () => {
     const isCollapsed = viewerLayout.classList.contains("files-collapsed");
     setFilePanelCollapsed(!isCollapsed);
+    setTimeout(applyDynamicHeights, 0);
   });
   autoRefreshToggle.addEventListener("change", () => {
     autoRefreshToggle.setAttribute("aria-checked", autoRefreshToggle.checked ? "true" : "false");
@@ -380,6 +392,8 @@
   setFilePanelCollapsed(false);
   autoRefreshToggle.setAttribute("aria-checked", "false");
   stopAutoRefresh();
+  window.addEventListener("resize", applyDynamicHeights);
+  applyDynamicHeights();
   enrichContextLabel();
   loadFileList();
 })();

@@ -1,8 +1,10 @@
 const http = require("http");
 const https = require("https");
 const os = require("os");
+const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
+const { ProcessDiscoveryMonitor } = require("./processDiscovery");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -90,6 +92,14 @@ async function main() {
     leaseSecondsDefault,
     nextHeartbeatSecondsDefault,
   });
+  const processDiscovery = new ProcessDiscoveryMonitor({
+    store,
+    agentId: config.AGENT_ID || os.hostname(),
+    enabled: config.PROCESS_DISCOVERY_ENABLED,
+    configPath: config.PROCESS_DISCOVERY_CONFIG ? String(config.PROCESS_DISCOVERY_CONFIG).trim() : null,
+    pollMs: config.PROCESS_DISCOVERY_POLL_MS,
+    debug: config.PROCESS_DISCOVERY_DEBUG,
+  });
 
   const controlPlaneBaseUrl = String(config.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
   const controlPlaneBootstrapToken = String(config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN || "").trim() || null;
@@ -111,6 +121,7 @@ async function main() {
   let lastPushStatus = { enabled: Boolean(controlPlaneBaseUrl), enrolled: false, last_error: null, last_push_at: null };
 
   const logBucketRaw = config.LOG_UPLOAD_S3_BUCKET;
+  const logUploadMode = String(config.LOG_UPLOAD_MODE || "s3").trim().toLowerCase();
   const logBucket = (logBucketRaw || "").trim() || null;
   const logRegion = (config.LOG_UPLOAD_S3_REGION || config.AWS_REGION || "us-east-1").trim();
   const logPrefix = config.LOG_UPLOAD_S3_PREFIX.replace(/^\/+|\/+$/g, "");
@@ -118,7 +129,7 @@ async function main() {
   const logMaxBytes = config.LOG_UPLOAD_MAX_BYTES;
   const logVerbose = config.LOG_UPLOAD_VERBOSE;
 
-  if (!logBucket && String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim()) {
+  if (logUploadMode === "s3" && !logBucket && String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim()) {
     // eslint-disable-next-line no-console
     console.warn(
       "[log-upload] LOG_UPLOAD_S3_BUCKET is not set, but CONTROL_PLANE_LOGS_S3_BUCKET is. " +
@@ -127,33 +138,74 @@ async function main() {
   }
   // eslint-disable-next-line no-console
   console.log(
-    `[log-upload] configured: bucket=${logBucket || "(none — uploads disabled)"} region=${logRegion} prefix=${logPrefix} interval_ms=${logIntervalMs} max_bytes=${logMaxBytes} verbose=${logVerbose}`,
+    `[log-upload] configured: mode=${logUploadMode} bucket=${logBucket || "(none)"} region=${logRegion} prefix=${logPrefix} interval_ms=${logIntervalMs} max_bytes=${logMaxBytes} verbose=${logVerbose}`,
   );
+
+  async function uploadLogViaControlPlane(args) {
+    if (!controlPlaneBaseUrl) throw new Error("control_plane_base_url_required");
+    await ensureEnrolled();
+    const payload = {
+      agent_id: agentId,
+      service_type: args.serviceType,
+      instance_key: args.instanceKey,
+      file_basename: path.basename(args.absPath),
+      source_path: String(args.absPath || "").slice(0, 1024),
+      content_base64: args.body.toString("base64"),
+      content_type: "text/plain; charset=utf-8",
+      upload_truncated: Boolean(args.truncated),
+      original_size: Number(args.size || 0),
+      mtime_ms: Number(args.mtimeMs || 0),
+    };
+    const resp = await requestJson(
+      "POST",
+      `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/logs/upload`,
+      controlToken,
+      payload,
+      controlPlaneTimeoutMs,
+    );
+    if (resp && resp.control_token) controlToken = resp.control_token;
+    return resp;
+  }
 
   const logUploader = new LogUploader({
     store,
     agentId,
+    mode: logUploadMode,
     bucket: logBucket,
     region: logRegion,
     prefix: logPrefix,
     intervalMs: logIntervalMs,
     maxUploadBytes: logMaxBytes,
     verbose: logVerbose,
+    uploadViaControlPlane: uploadLogViaControlPlane,
   });
   let logUploadTimer = null;
+  let logUploadTickInFlight = false;
+  async function runLogUploadTick() {
+    if (logUploadTickInFlight) {
+      if (logVerbose) {
+        // eslint-disable-next-line no-console
+        console.log("[log-upload] skip tick: previous tick still in progress");
+      }
+      return;
+    }
+    logUploadTickInFlight = true;
+    try {
+      await logUploader.tick();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[log-upload] tick failed:", err && err.message ? err.message : err);
+    } finally {
+      logUploadTickInFlight = false;
+    }
+  }
   if (logUploader.enabled()) {
     // eslint-disable-next-line no-console
     console.log(`[log-upload] started: first tick now, then every ${logIntervalMs}ms`);
     logUploadTimer = setInterval(() => {
-      logUploader.tick().catch((err) => {
-        // eslint-disable-next-line no-console
-        console.error("[log-upload] tick failed:", err && err.message ? err.message : err);
-      });
+      runLogUploadTick().catch(() => {});
     }, logIntervalMs);
-    logUploader.tick().catch((err) => {
-      // eslint-disable-next-line no-console
-      console.error("[log-upload] initial tick failed:", err && err.message ? err.message : err);
-    });
+    runLogUploadTick().catch(() => {});
   } else {
     // eslint-disable-next-line no-console
     console.warn("[log-upload] disabled (set LOG_UPLOAD_S3_BUCKET to enable S3 uploads)");
@@ -187,6 +239,10 @@ async function main() {
         version: x.version,
         pid: x.pid,
         tags: x.meta && x.meta.tags && typeof x.meta.tags === "object" ? x.meta.tags : {},
+        group: x.meta && x.meta.group && typeof x.meta.group === "object" ? x.meta.group : null,
+        links: x.meta && Array.isArray(x.meta.links) ? x.meta.links : [],
+        counters: x.meta && x.meta.counters && typeof x.meta.counters === "object" ? x.meta.counters : {},
+        health: x.meta && x.meta.health && typeof x.meta.health === "object" ? x.meta.health : null,
         install_root: x.meta && x.meta.install_root ? x.meta.install_root : null,
         config_roots: x.meta && Array.isArray(x.meta.config_roots) ? x.meta.config_roots : [],
         config_files: x.meta && Array.isArray(x.meta.config_files) ? x.meta.config_files : [],
@@ -200,7 +256,15 @@ async function main() {
         controlToken,
         {
           agent_id: agentId,
-          host_status: { health: { status: "ok" }, uptime_seconds: Math.floor(process.uptime()) },
+          host_status: {
+            health: { status: "ok" },
+            uptime_seconds: Math.floor(process.uptime()),
+            log_upload: {
+              mode: logUploadMode,
+              last_run: logUploader.lastRun || null,
+              last_error: logUploader.lastError || null,
+            },
+          },
           service_instances: inventory,
         },
         controlPlaneTimeoutMs,
@@ -238,10 +302,10 @@ async function main() {
           service: "agent-service",
           uptime: { seconds: process.uptime() },
           time: new Date().toISOString(),
-          config: {
-            safe: config.safe(),
-            trace: config.trace(),
-          },
+          // config: {
+          //   safe: config.safe(),
+          //   trace: config.trace(),
+          // },
         });
       }
 
@@ -314,6 +378,7 @@ async function main() {
   const pushTimer = setInterval(() => {
     pushInventoryTick().catch(() => {});
   }, controlPlanePushMs);
+  processDiscovery.start();
   // initial push attempt
   pushInventoryTick().catch(() => {});
 
@@ -323,20 +388,22 @@ async function main() {
     // eslint-disable-next-line no-console
     console.log(`agent-service pid=${process.pid}`);
     // eslint-disable-next-line no-console
-    console.log(`[config] safe=${JSON.stringify(config.safe())}`);
+    //console.log(`[config] safe=${JSON.stringify(config.safe())}`);
     // eslint-disable-next-line no-console
-    console.log(`[config] trace=${JSON.stringify(config.trace())}`);
+    console.table(config.trace());
   });
 
   process.on("SIGINT", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    processDiscovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });
   process.on("SIGTERM", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    processDiscovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });

@@ -195,12 +195,37 @@ function upsertHostsTable(hosts) {
       const counters = h.status_counters || {};
       const active = (counters.live || 0) + (counters.missing || 0);
       const total = h.service_count || 0;
+      const lu = h.log_upload_status || {};
+      const luRun = lu.last_run || {};
+      const luMode = lu.mode || "-";
+      const luTime = luRun.at || "-";
+      const luUploaded = luRun.uploaded == null ? "-" : String(luRun.uploaded);
+      const luSkipped = luRun.skipped == null ? "-" : String(luRun.skipped);
+      const luErrors = luRun.errors && Array.isArray(luRun.errors) ? String(luRun.errors.length) : "0";
+      const luErrorMsg = lu.last_error ? String(lu.last_error) : "";
+      const logUpload =
+        "mode=" +
+        esc(luMode) +
+        " | uploaded=" +
+        esc(luUploaded) +
+        " | skipped=" +
+        esc(luSkipped) +
+        " | errors=" +
+        esc(luErrors) +
+        " <span class='small'>at: " +
+        esc(luTime) +
+        (luErrorMsg ? " | last_error: " + esc(luErrorMsg) : "") +
+        "</span>" +
+        " <button type='button' class='btn btn-xs btn-sm btn-outline-secondary open-upload-log-viewer' data-host='" +
+        esc(h.agent_id || "") +
+        "'>Details</button>";
       return {
         host: h.agent_id || "-",
         tags: formatTags(h.tags),
         services: servicesHtml || "-",
         status: "live: " + (counters.live || 0) + ", missing: " + (counters.missing || 0) + ", dead: " + (counters.dead || 0),
         count: active + "/" + total,
+        log_upload: logUpload,
         last_seen: h.last_seen_at || "-",
       };
     });
@@ -208,7 +233,7 @@ function upsertHostsTable(hosts) {
   if (!hostsTable) {
     hostsTable = $("#hostsTable").DataTable({
       data: rows,
-      columns: [{ data: "host" }, { data: "tags" }, { data: "services" }, { data: "status" }, { data: "count" }, { data: "last_seen" }],
+      columns: [{ data: "host" }, { data: "tags" }, { data: "services" }, { data: "status" }, { data: "count" }, { data: "log_upload" }, { data: "last_seen" }],
       order: [[0, "asc"]],
       pageLength: 25,
       deferRender: true,
@@ -219,6 +244,17 @@ function upsertHostsTable(hosts) {
     hostsTable.draw(false);
   }
 }
+
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLElement)) return;
+  const btn = t.closest(".open-upload-log-viewer");
+  if (!(btn instanceof HTMLElement)) return;
+  const host = btn.getAttribute("data-host") || "";
+  const u = new URL("/log-upload-viewer", window.location.origin);
+  if (host) u.searchParams.set("agent_id", host);
+  window.open(u.toString(), "_blank");
+});
 
 function upsertServicesTable(services) {
   const rows = (services || [])

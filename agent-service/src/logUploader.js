@@ -3,7 +3,14 @@ const fsp = require("fs").promises;
 const path = require("path");
 const fg = require("fast-glob");
 const { S3Client, PutObjectCommand } = require("@aws-sdk/client-s3");
-const { buildLogObjectKey } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js"));
+let buildLogObjectKey;
+try {
+  // Repo-root version (dev)
+  ({ buildLogObjectKey } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js")));
+} catch {
+  // Standalone deploy version (production)
+  ({ buildLogObjectKey } = require("./logs-s3"));
+}
 
 async function expandLogTargets(logTargets) {
   const files = new Set();
@@ -39,10 +46,12 @@ class LogUploader {
     this.bucket = opts.bucket || null;
     this.region = opts.region || process.env.AWS_REGION || "us-east-1";
     this.prefix = opts.prefix || "infra-agent-logs";
+    this.mode = String(opts.mode || "s3").trim().toLowerCase();
+    this.uploadViaControlPlane = typeof opts.uploadViaControlPlane === "function" ? opts.uploadViaControlPlane : null;
     this.intervalMs = opts.intervalMs;
     this.maxUploadBytes = opts.maxUploadBytes;
     this.verbose = Boolean(opts.verbose);
-    this.client = this.bucket ? new S3Client({ region: this.region }) : null;
+    this.client = this.mode === "s3" && this.bucket ? new S3Client({ region: this.region }) : null;
     /** @type {Map<string, { size: number, mtimeMs: number }>} */
     this.lastUploaded = new Map();
     this.lastRun = null;
@@ -50,6 +59,7 @@ class LogUploader {
   }
 
   enabled() {
+    if (this.mode === "control_plane") return Boolean(this.uploadViaControlPlane);
     return Boolean(this.client && this.bucket);
   }
 
@@ -70,25 +80,39 @@ class LogUploader {
     }
 
     const body = buf;
-    const cmd = new PutObjectCommand({
-      Bucket: this.bucket,
-      Key: key,
-      Body: body,
-      ContentType: "text/plain; charset=utf-8",
-      Metadata: {
-        "agent-id": String(this.agentId),
-        "service-type": String(serviceType),
-        "source-path": absPath.slice(0, 1024),
-        "original-size": String(size),
-        "upload-truncated": truncated ? "true" : "false",
-        "uploaded-at": new Date().toISOString(),
-      },
-    });
-    await this.client.send(cmd);
+    if (this.mode === "control_plane") {
+      await this.uploadViaControlPlane({
+        serviceType,
+        instanceKey,
+        absPath,
+        key,
+        body,
+        truncated,
+        size,
+        mtimeMs,
+      });
+    } else {
+      const cmd = new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: body,
+        ContentType: "text/plain; charset=utf-8",
+        Metadata: {
+          "agent-id": String(this.agentId),
+          "service-type": String(serviceType),
+          "source-path": absPath.slice(0, 1024),
+          "original-size": String(size),
+          "upload-truncated": truncated ? "true" : "false",
+          "uploaded-at": new Date().toISOString(),
+        },
+      });
+      await this.client.send(cmd);
+    }
     this.lastUploaded.set(cacheKey, { size, mtimeMs });
     if (this.verbose) {
       // eslint-disable-next-line no-console
-      console.log(`[log-upload] PutObject ok s3://${this.bucket}/${key} bytes=${body.length} src_size=${size} truncated=${truncated}`);
+      const target = this.mode === "control_plane" ? `control-plane:${key}` : `s3://${this.bucket}/${key}`;
+      console.log(`[log-upload] upload ok ${target} bytes=${body.length} src_size=${size} truncated=${truncated}`);
     }
     return { skipped: false, key, basename, bytes: body.length, truncated, size };
   }
@@ -169,7 +193,8 @@ class LogUploader {
             results.ok += 1;
             if (!this.verbose) {
               // eslint-disable-next-line no-console
-              console.log(`[log-upload] uploaded ${r.basename} -> s3://${this.bucket}/${r.key} (${r.bytes} bytes)`);
+              const target = this.mode === "control_plane" ? `control-plane:${r.key}` : `s3://${this.bucket}/${r.key}`;
+              console.log(`[log-upload] uploaded ${r.basename} -> ${target} (${r.bytes} bytes)`);
             }
           }
         } catch (e) {
@@ -181,7 +206,7 @@ class LogUploader {
             message: msg,
           });
           // eslint-disable-next-line no-console
-          console.warn(`[log-upload] PutObject failed ${absPath}: ${msg}`);
+          console.warn(`[log-upload] upload failed ${absPath}: ${msg}`);
         }
       }
     }
