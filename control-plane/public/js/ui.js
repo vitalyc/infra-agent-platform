@@ -77,8 +77,18 @@ function esc(v) {
 }
 
 function badge(v) {
-  const cls = v || "dead";
-  return "<span class='badge " + esc(cls) + "'>" + esc(cls) + "</span>";
+  const raw = String(v || "").trim().toLowerCase();
+  let cls = "unknown";
+  let label = raw || "unknown";
+  if (raw === "ok" || raw === "live") {
+    cls = "live";
+    label = raw || "live";
+  } else if (raw === "missing" || raw === "degraded" || raw === "warning") {
+    cls = "missing";
+  } else if (raw === "dead" || raw === "error" || raw === "down") {
+    cls = "dead";
+  }
+  return "<span class='badge " + esc(cls) + "'>" + esc(label) + "</span>";
 }
 
 function formatTags(tags) {
@@ -192,6 +202,9 @@ function upsertHostsTable(hosts) {
   const rows = (hosts || [])
     .filter((h) => {
       const services = Array.isArray(h.services) ? h.services : [];
+      // If agent is alive but it currently reports 0 services (e.g. all are dead),
+      // we still want to show the host status/log-upload status.
+      if (!services.length) return true;
       return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
     })
     .map((h) => {
@@ -242,19 +255,24 @@ function upsertHostsTable(hosts) {
         "'>Details</button>";
       return {
         host: h.agent_id || "-",
+        agent_status: badge(h.agent_status || "unknown"),
         tags: formatTags(h.tags),
         services: servicesHtml || "-",
         status: "live: " + (counters.live || 0) + ", missing: " + (counters.missing || 0) + ", dead: " + (counters.dead || 0),
         count: active + "/" + total,
         log_upload: logUpload,
         last_seen: h.last_seen_at || "-",
+        delete:
+          "<button type='button' class='btn btn-xs btn-sm btn-outline-danger delete-host' data-host='" +
+          esc(h.agent_id || "") +
+          "'>Invalidate</button>",
       };
     });
 
   if (!hostsTable) {
     hostsTable = $("#hostsTable").DataTable({
       data: rows,
-      columns: [{ data: "host" }, { data: "tags" }, { data: "services" }, { data: "status" }, { data: "count" }, { data: "log_upload" }, { data: "last_seen" }],
+      columns: [{ data: "host" }, { data: "agent_status" }, { data: "tags" }, { data: "services" }, { data: "status" }, { data: "count" }, { data: "log_upload" }, { data: "last_seen" }, { data: "delete" }],
       order: [[0, "asc"]],
       pageLength: 25,
       deferRender: true,
@@ -621,19 +639,34 @@ async function load(opts) {
       env: envAllRows,
       filter: Array.from(selectedEnvironments).sort(),
     });
-    if (silent && snapshot === lastUiSnapshot) return;
-    lastUiSnapshot = snapshot;
-    upsertHostsTable(hostsAll);
-    upsertServicesTable(servicesAll);
-    upsertEnvTable(envAllRows);
-
     const hostRows = (hostsAll || []).filter((h) => {
       const services = Array.isArray(h.services) ? h.services : [];
+      if (!services.length) return true;
       return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
     }).length;
     const svcRows = (servicesAll || []).filter((s) => envAllowed(resolveEnv(s, s.host_tags || {}))).length;
     const envRows = (envAllRows || []).filter((s) => envAllowed(s.environment || "unassigned")).length;
     const filterNote = selectedEnvironments.size ? " | env filter: " + Array.from(selectedEnvironments).join(", ") : "";
+    if (silent && snapshot === lastUiSnapshot) {
+      setStatus(
+        "Updated at " +
+          new Date().toLocaleTimeString() +
+          " | rows: hosts " +
+          hostRows +
+          ", services " +
+          svcRows +
+          ", env " +
+          envRows +
+          filterNote,
+        "ok",
+      );
+      return;
+    }
+    lastUiSnapshot = snapshot;
+    upsertHostsTable(hostsAll);
+    upsertServicesTable(servicesAll);
+    upsertEnvTable(envAllRows);
+
     setStatus(
       "Updated at " +
         new Date().toLocaleTimeString() +
@@ -763,6 +796,34 @@ document.addEventListener("click", (e) => {
       })
       .catch((err) => {
         setStatus("Delete failed: " + (err && err.message ? err.message : err), "err");
+      });
+  }
+
+  if (t.classList.contains("delete-host")) {
+    const host = t.getAttribute("data-host") || "";
+    if (!host) return;
+    const msg = "Invalidate host entry " + host + "? If agent is running, it will be re-created on next heartbeat.";
+    if (!window.confirm(msg)) return;
+    fetch("/api/v1/agents/" + encodeURIComponent(host), {
+      method: "DELETE",
+      credentials: "include",
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          let err = {};
+          try {
+            err = await res.json();
+          } catch (_) {
+            err = {};
+          }
+          throw new Error((err && (err.error || err.message)) || ("HTTP " + res.status));
+        }
+        setStatus("Invalidated host entry", "ok");
+        lastUiSnapshot = "";
+        return load({ silent: true });
+      })
+      .catch((err) => {
+        setStatus("Invalidate host failed: " + (err && err.message ? err.message : err), "err");
       });
   }
 });

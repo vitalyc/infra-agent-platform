@@ -33,3 +33,8 @@ body {
   background: #fdecec;
   color: #b42318;
 }
+
+.badge.unknown {
+  background: #f3f4f6;
+  color: #374151;
+}

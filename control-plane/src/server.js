@@ -495,6 +495,7 @@ class Store {
 
   getHostsSummary() {
     const hosts = [];
+    const nowMs = Date.now();
     for (const rec of this.agents.values()) {
       const services = (rec.service_instances || []).map((s) => ({
         service_type: s.service_type || "unknown",
@@ -518,6 +519,16 @@ class Store {
         },
         { live: 0, missing: 0, dead: 0 },
       );
+      const lastSeenMs = rec.last_seen_at ? Date.parse(rec.last_seen_at) : NaN;
+      const hostHeartbeatFresh = Number.isFinite(lastSeenMs) ? (nowMs - lastSeenMs) < this.deadTimeoutMs : false;
+      const hostHealth =
+        rec.host_status &&
+        rec.host_status.health &&
+        typeof rec.host_status.health === "object" &&
+        rec.host_status.health.status != null
+          ? String(rec.host_status.health.status).trim().toLowerCase()
+          : "";
+      const agentStatus = hostHeartbeatFresh ? (hostHealth || "live") : "dead";
       hosts.push({
         agent_id: rec.agent_id,
         tags: rec.tags || {},
@@ -527,6 +538,7 @@ class Store {
           rec.host_status && rec.host_status.log_upload && typeof rec.host_status.log_upload === "object"
             ? rec.host_status.log_upload
             : null,
+        agent_status: agentStatus,
         services_short: serviceNames,
         status_counters: statusCounters,
         summary: `${rec.agent_id} -> ${serviceNames.join(", ")}`,
@@ -648,6 +660,14 @@ class Store {
     rec.updated_at = new Date().toISOString();
     this.markDirty();
     return { agent_id: rec.agent_id, service_type: svc.service_type, instance_key: svc.instance_key, deleted: true, updated_at: rec.updated_at };
+  }
+
+  deleteAgent(agentId) {
+    const rec = this.agents.get(agentId);
+    if (!rec) throw new Error("unknown_agent");
+    this.agents.delete(agentId);
+    this.markDirty();
+    return { agent_id: agentId, deleted: true, deleted_at: new Date().toISOString() };
   }
 }
 
@@ -1195,6 +1215,13 @@ async function main() {
         const instanceKey = url.searchParams.get("instance_key") || "";
         if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
         const result = store.deleteServiceInstance(serviceDeleteMatch[1], serviceType, instanceKey);
+        return sendJson(res, 200, result);
+      }
+
+      const agentDeleteMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)$/);
+      if (method === "DELETE" && agentDeleteMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const result = store.deleteAgent(agentDeleteMatch[1]);
         return sendJson(res, 200, result);
       }
 

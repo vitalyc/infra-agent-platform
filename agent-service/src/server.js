@@ -81,6 +81,68 @@ function requestJson(method, urlString, token, body, timeoutMs) {
   });
 }
 
+function requestText(method, urlString, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlString);
+    const lib = u.protocol === "https:" ? https : http;
+    const req = lib.request(
+      {
+        method,
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + (u.search || ""),
+        headers: headers || {},
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          data += chunk;
+        });
+        res.on("end", () => {
+          const statusCode = res.statusCode || 0;
+          if (statusCode >= 200 && statusCode < 300) return resolve(String(data || "").trim());
+          const err = new Error(`http ${statusCode}`);
+          err.statusCode = statusCode;
+          reject(err);
+        });
+      },
+    );
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
+    req.end();
+  });
+}
+
+async function resolveAgentId() {
+  const explicit = String(config.AGENT_ID || "").trim();
+  if (explicit) return explicit;
+
+  const metadataHost = "http://169.254.169.254";
+  try {
+    const token = await requestText(
+      "PUT",
+      `${metadataHost}/latest/api/token`,
+      {
+        "X-aws-ec2-metadata-token-ttl-seconds": "21600",
+      },
+      800,
+    );
+    if (token) {
+      const tokenHeaders = { "X-aws-ec2-metadata-token": token };
+      const instanceId = await requestText("GET", `${metadataHost}/latest/meta-data/instance-id`, tokenHeaders, 800);
+      if (instanceId) return instanceId;
+      const publicIp = await requestText("GET", `${metadataHost}/latest/meta-data/public-ipv4`, tokenHeaders, 800);
+      if (publicIp) return publicIp;
+    }
+  } catch (_) {
+    // not running on EC2 or metadata unavailable; fall through
+  }
+
+  return os.hostname();
+}
+
 async function main() {
   const port = config.AGENT_LOCAL_PORT;
   const host = config.AGENT_LOCAL_BIND;
@@ -92,9 +154,10 @@ async function main() {
     leaseSecondsDefault,
     nextHeartbeatSecondsDefault,
   });
+  const resolvedAgentId = await resolveAgentId();
   const processDiscovery = new ProcessDiscoveryMonitor({
     store,
-    agentId: config.AGENT_ID || os.hostname(),
+    agentId: resolvedAgentId,
     enabled: config.PROCESS_DISCOVERY_ENABLED,
     configPath: config.PROCESS_DISCOVERY_CONFIG ? String(config.PROCESS_DISCOVERY_CONFIG).trim() : null,
     pollMs: config.PROCESS_DISCOVERY_POLL_MS,
@@ -110,7 +173,7 @@ async function main() {
   }
   const controlPlaneTimeoutMs = config.CONTROL_PLANE_TIMEOUT_MS;
   const controlPlanePushMs = config.CONTROL_PLANE_PUSH_MS;
-  const agentId = config.AGENT_ID || os.hostname();
+  const agentId = resolvedAgentId;
   const hostFacts = {
     hostname: os.hostname(),
     os: process.platform,
@@ -279,8 +342,10 @@ async function main() {
       lastPushStatus.last_push_at = new Date().toISOString();
       lastPushStatus.last_error = null;
     } catch (e) {
-      // token may be stale after server restart
-      if (e && e.statusCode === 401) {
+      // token may be stale after server restart or host can be invalidated on control-plane
+      const statusCode = e && e.statusCode ? Number(e.statusCode) : 0;
+      const errorCode = e && e.body && e.body.error ? String(e.body.error) : "";
+      if (statusCode === 401 || (statusCode === 404 && errorCode === "unknown_agent")) {
         controlToken = null;
         lastPushStatus.enrolled = false;
       }
