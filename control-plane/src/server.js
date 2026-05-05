@@ -142,6 +142,30 @@ class Store {
     return `${String(serviceType || "").toLowerCase()}::${String(instanceKey || "").toLowerCase()}`;
   }
 
+  _normalizeLinks(links) {
+    if (!Array.isArray(links)) return [];
+    return links
+      .map((lnk) => ({
+        label: lnk && lnk.label != null ? String(lnk.label).trim() : "",
+        url: lnk && lnk.url != null ? String(lnk.url).trim() : "",
+      }))
+      .filter((lnk) => lnk.url);
+  }
+
+  _mergeLinks(agentLinks, existingLinks) {
+    const merged = [];
+    const seen = new Set();
+    const pushUnique = (lnk) => {
+      const key = `${String(lnk.url || "").toLowerCase()}::${String(lnk.label || "").toLowerCase()}`;
+      if (!lnk.url || seen.has(key)) return;
+      seen.add(key);
+      merged.push(lnk);
+    };
+    this._normalizeLinks(agentLinks).forEach(pushUnique);
+    this._normalizeLinks(existingLinks).forEach(pushUnique);
+    return merged;
+  }
+
   markDirty() {
     this.dirty = true;
   }
@@ -293,7 +317,7 @@ class Store {
         pid: s.pid || null,
         tags: s.tags && typeof s.tags === "object" ? s.tags : (prev.tags || {}),
         group: s.group && typeof s.group === "object" ? s.group : (prev.group || {}),
-        links: Array.isArray(s.links) ? s.links : (Array.isArray(prev.links) ? prev.links : []),
+        links: this._mergeLinks(s.links, prev.links),
         install_root: s.install_root || null,
         config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
         config_files: Array.isArray(s.config_files) ? s.config_files : [],
