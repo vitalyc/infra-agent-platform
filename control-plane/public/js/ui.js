@@ -597,21 +597,24 @@ async function load(opts) {
     }
     const meData = await meRes.json();
     setUserInfo(meData && meData.user ? meData.user : null);
-    const [hostsRes, servicesRes, envRes] = await Promise.all([
+    const [hostsRes, servicesRes] = await Promise.all([
       fetch("/api/v1/hosts/summary", { credentials: "include" }),
       fetch("/api/v1/services/list", { credentials: "include" }),
-      fetch("/api/v1/environments/list", { credentials: "include" }),
     ]);
-    if (!hostsRes.ok || !servicesRes.ok || !envRes.ok) {
-      return setStatus("Request failed: HTTP " + [hostsRes.status, servicesRes.status, envRes.status].join(","), "err");
+    if (!hostsRes.ok || !servicesRes.ok) {
+      return setStatus("Request failed: HTTP " + [hostsRes.status, servicesRes.status].join(","), "err");
     }
     const hostsData = await hostsRes.json();
     const servicesData = await servicesRes.json();
-    const envData = await envRes.json();
-    buildEnvFilterOptions(envData.services || []);
+    const deriveEnvironmentRows = (rows) =>
+      (rows || []).map((r) => ({
+        ...r,
+        environment: resolveEnv(r, r.host_tags || {}),
+      }));
     const hostsAll = hostsData.hosts || [];
     const servicesAll = servicesData.services || [];
-    const envAllRows = envData.services || [];
+    const envAllRows = deriveEnvironmentRows(servicesAll);
+    buildEnvFilterOptions(envAllRows);
     const snapshot = JSON.stringify({
       hosts: hostsAll,
       services: servicesAll,
