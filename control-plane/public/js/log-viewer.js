@@ -15,6 +15,9 @@
   const filePanelCol = document.getElementById("filePanelCol");
   const layoutSplitter = document.getElementById("layoutSplitter");
   const btnToggleFiles = document.getElementById("btnToggleFiles");
+  const fileFilterInput = document.getElementById("fileFilterInput");
+  const btnTodayFileFilter = document.getElementById("btnTodayFileFilter");
+  const btnClearFileFilter = document.getElementById("btnClearFileFilter");
   const autoRefreshToggle = document.getElementById("autoRefreshToggle");
   const autoRefreshLabel = document.getElementById("autoRefreshLabel");
   const btnLoad = document.getElementById("btnLoad");
@@ -28,6 +31,7 @@
   let isLoadingContent = false;
   let loadingFileName = "";
   let splitter = null;
+  let allFiles = [];
 
   function applyDynamicHeights() {
     const bottomPad = 10;
@@ -118,6 +122,23 @@
     fileListEl.querySelectorAll(".log-file-row").forEach((r) => {
       r.classList.remove("active");
     });
+  }
+
+  function getFileFilterQuery() {
+    return String(fileFilterInput.value || "").trim().toLowerCase();
+  }
+
+  function updateFileFilterUi() {
+    const hasFilter = getFileFilterQuery().length > 0;
+    btnClearFileFilter.classList.toggle("d-none", !hasFilter);
+  }
+
+  function formatTodayYmdLocal() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
   }
 
   function updateLoadingIndicators() {
@@ -237,32 +258,23 @@
     URL.revokeObjectURL(objectUrl);
   }
 
-  async function loadFileList() {
-    showErr("");
-    if (!agentId || !serviceType || !instanceKey) {
-      showErr("Missing URL query: agent_id, service_type, instance_key");
-      return;
-    }
-    const url =
-      "/api/v1/agents/" +
-      encodeURIComponent(agentId) +
-      "/services/log-files?" +
-      new URLSearchParams({ service_type: serviceType, instance_key: instanceKey });
-    const res = await fetch(url, { credentials: "include" });
-    let j = {};
-    try {
-      j = await res.json();
-    } catch (_) {
-      j = {};
-    }
-    if (!res.ok) {
-      showErr(j.error || j.message || ("HTTP " + res.status));
-      fileListEl.innerHTML = "";
-      return;
-    }
+  function renderFileList(files, meta) {
+    const q = getFileFilterQuery();
+    const filtered = q
+      ? (files || []).filter((f) => String(f.basename || "").toLowerCase().includes(q))
+      : (files || []);
     fileListEl.innerHTML = "";
-    const files = j.files || [];
-    if (!files.length) {
+    const j = meta || {};
+    if (q && files.length > 0 && filtered.length === 0) {
+      const emptyFiltered = document.createElement("div");
+      emptyFiltered.className = "small text-muted p-2";
+      emptyFiltered.textContent = "No files match filter: " + q;
+      fileListEl.appendChild(emptyFiltered);
+      return;
+    }
+    const filesToRender = filtered;
+    const filesRaw = files || [];
+    if (!filesToRender.length && !filesRaw.length) {
       const empty = document.createElement("div");
       empty.className = "small text-muted p-2";
       const parts = [
@@ -281,7 +293,7 @@
       fileListEl.appendChild(empty);
       return;
     }
-    files.forEach((f) => {
+    filesToRender.forEach((f) => {
       const basename = f.basename || "";
       const row = document.createElement("div");
       row.className = "list-group-item log-file-row d-flex align-items-center justify-content-between gap-2";
@@ -292,6 +304,10 @@
       btn.className = "btn btn-sm btn-link p-0 log-file-item text-start flex-grow-1";
       btn.dataset.file = basename;
       btn.textContent = (basename || "?") + " (" + formatBytes(f.size) + ")";
+      if (basename === selectedFile) {
+        btn.classList.add("active");
+        row.classList.add("active");
+      }
       btn.addEventListener("click", () => {
         clearActive();
         btn.classList.add("active");
@@ -331,6 +347,34 @@
     updateLoadingIndicators();
   }
 
+  async function loadFileList() {
+    showErr("");
+    if (!agentId || !serviceType || !instanceKey) {
+      showErr("Missing URL query: agent_id, service_type, instance_key");
+      return;
+    }
+    const url =
+      "/api/v1/agents/" +
+      encodeURIComponent(agentId) +
+      "/services/log-files?" +
+      new URLSearchParams({ service_type: serviceType, instance_key: instanceKey });
+    const res = await fetch(url, { credentials: "include" });
+    let j = {};
+    try {
+      j = await res.json();
+    } catch (_) {
+      j = {};
+    }
+    if (!res.ok) {
+      showErr(j.error || j.message || ("HTTP " + res.status));
+      fileListEl.innerHTML = "";
+      return;
+    }
+    const files = j.files || [];
+    allFiles = files;
+    renderFileList(allFiles, j);
+  }
+
   async function loadLogContent() {
     if (isLoadingContent) return;
     isLoadingContent = true;
@@ -366,6 +410,22 @@
   }
 
   document.getElementById("btnRefreshFiles").addEventListener("click", loadFileList);
+  fileFilterInput.addEventListener("input", () => {
+    updateFileFilterUi();
+    renderFileList(allFiles, {});
+  });
+  btnClearFileFilter.addEventListener("click", () => {
+    fileFilterInput.value = "";
+    updateFileFilterUi();
+    renderFileList(allFiles, {});
+    fileFilterInput.focus();
+  });
+  btnTodayFileFilter.addEventListener("click", () => {
+    fileFilterInput.value = formatTodayYmdLocal();
+    updateFileFilterUi();
+    renderFileList(allFiles, {});
+    fileFilterInput.focus();
+  });
   btnLoad.addEventListener("click", loadLogContent);
   btnToggleFiles.addEventListener("click", () => {
     const isCollapsed = viewerLayout.classList.contains("files-collapsed");
@@ -390,6 +450,7 @@
     splitter.init();
   }
   setFilePanelCollapsed(false);
+  updateFileFilterUi();
   autoRefreshToggle.setAttribute("aria-checked", "false");
   stopAutoRefresh();
   window.addEventListener("resize", applyDynamicHeights);

@@ -298,6 +298,7 @@ class Store {
         config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
         config_files: Array.isArray(s.config_files) ? s.config_files : [],
         log_targets: Array.isArray(s.log_targets) ? s.log_targets : (Array.isArray(prev.log_targets) ? prev.log_targets : []),
+        safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : (prev.safe_config || {}),
         // service heartbeat from control-plane perspective
         first_seen_at: prev.first_seen_at || nowIso,
         last_seen_at: nowIso,
@@ -526,7 +527,11 @@ class Store {
           tags: s.tags && typeof s.tags === "object" ? s.tags : {},
           group: s.group && typeof s.group === "object" ? s.group : {},
           links: Array.isArray(s.links) ? s.links : [],
+          install_root: s.install_root || null,
+          config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
+          config_files: Array.isArray(s.config_files) ? s.config_files : [],
           log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
+          safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
           status: s.status || "unknown",
           heartbeat: s.last_seen_at || null,
         });

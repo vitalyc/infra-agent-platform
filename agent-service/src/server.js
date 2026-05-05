@@ -247,6 +247,10 @@ async function main() {
         config_roots: x.meta && Array.isArray(x.meta.config_roots) ? x.meta.config_roots : [],
         config_files: x.meta && Array.isArray(x.meta.config_files) ? x.meta.config_files : [],
         log_targets: x.meta && Array.isArray(x.meta.log_targets) ? x.meta.log_targets : [],
+        safe_config:
+          x.meta && x.meta.safe_config && typeof x.meta.safe_config === "object"
+            ? x.meta.safe_config
+            : (x.meta && x.meta.meta && x.meta.meta.safe_config && typeof x.meta.meta.safe_config === "object" ? x.meta.meta.safe_config : {}),
         last_started_at: x.meta && x.meta.started_at ? x.meta.started_at : null,
       }));
 

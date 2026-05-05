@@ -21,6 +21,27 @@
         <span class="fw-semibold small">Log files (S3)</span>
         <button type="button" class="btn btn-sm btn-outline-primary" id="btnRefreshFiles">Refresh</button>
       </div>
+      <div class="input-group input-group-sm mb-2">
+        <input
+          type="text"
+          class="form-control"
+          id="fileFilterInput"
+          placeholder="Filter files..."
+          aria-label="Filter log files"
+        />
+        <button
+          type="button"
+          class="btn btn-outline-secondary"
+          id="btnTodayFileFilter"
+          title="Filter by today's date"
+          aria-label="Filter by today's date"
+        >
+          Today
+        </button>
+        <button type="button" class="btn btn-outline-secondary d-none" id="btnClearFileFilter" title="Clear filter" aria-label="Clear filter">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
       <div id="fileList" class="list-group file-list small border rounded overflow-auto"></div>
       <p class="small text-danger mt-2 d-none" id="errBox"></p>
     </div>

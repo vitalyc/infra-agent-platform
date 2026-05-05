@@ -21,12 +21,18 @@ let editModal = null;
 let editHost = "";
 let editServiceType = "";
 let editInstanceKey = "";
+let configModal = null;
 
 const editProductInput = document.getElementById("editProduct");
 const editClientInput = document.getElementById("editClient");
 const linksTableBody = document.getElementById("linksTableBody");
 const addLinkRowBtn = document.getElementById("addLinkRowBtn");
 const saveServiceMetaBtn = document.getElementById("saveServiceMetaBtn");
+const cfgInstallRoot = document.getElementById("cfgInstallRoot");
+const cfgConfigRoots = document.getElementById("cfgConfigRoots");
+const cfgConfigFiles = document.getElementById("cfgConfigFiles");
+const cfgLogTargets = document.getElementById("cfgLogTargets");
+const cfgSafeConfig = document.getElementById("cfgSafeConfig");
 
 function setStatus(text, cls) {
   status.textContent = text;
@@ -105,6 +111,16 @@ function toSafeLinksArray(raw) {
     .filter((lnk) => lnk.label || lnk.url);
 }
 
+function prettyOrDash(v) {
+  if (v == null || v === "") return "-";
+  if (typeof v === "string") return v;
+  try {
+    return JSON.stringify(v, null, 2);
+  } catch {
+    return String(v);
+  }
+}
+
 function resolveEnv(serviceRow, hostTags) {
   const svcEnv = serviceRow && serviceRow.tags && serviceRow.tags.environment ? String(serviceRow.tags.environment) : "";
   const hostEnv = hostTags && hostTags.environment ? String(hostTags.environment) : "";
@@ -129,11 +145,16 @@ function syncEnvFilterUi() {
   });
 }
 
-function onEnvChipClick(envVal) {
+function onEnvChipClick(envVal, event) {
   const v = envVal || "";
   if (!v) return;
-  if (selectedEnvironments.has(v)) selectedEnvironments.delete(v);
-  else selectedEnvironments.add(v);
+  const multiSelect = Boolean(event && (event.ctrlKey || event.metaKey));
+  if (multiSelect) {
+    if (selectedEnvironments.has(v)) selectedEnvironments.delete(v);
+    else selectedEnvironments.add(v);
+  } else {
+    selectedEnvironments = new Set([v]);
+  }
   persistEnvFilter();
   syncEnvFilterUi();
   lastUiSnapshot = "";
@@ -142,7 +163,7 @@ function onEnvChipClick(envVal) {
 
 function bindEnvFilterButtons() {
   envFilters.querySelectorAll(".env-filter-btn").forEach((btn) => {
-    btn.addEventListener("click", () => onEnvChipClick(btn.getAttribute("data-env") || ""));
+    btn.addEventListener("click", (event) => onEnvChipClick(btn.getAttribute("data-env") || "", event));
   });
 }
 
@@ -276,6 +297,22 @@ function upsertServicesTable(services) {
         "' data-key='" +
         esc(s.instance_key || "") +
         "'>Logs</button>",
+      config:
+        "<button class='btn btn-xs btn-sm btn-outline-secondary view-service-config' data-service='" +
+        esc(s.service || "") +
+        "' data-key='" +
+        esc(s.instance_key || "") +
+        "' data-install-root='" +
+        esc(s.install_root || "") +
+        "' data-config-roots='" +
+        esc(JSON.stringify(Array.isArray(s.config_roots) ? s.config_roots : [])) +
+        "' data-config-files='" +
+        esc(JSON.stringify(Array.isArray(s.config_files) ? s.config_files : [])) +
+        "' data-log-targets='" +
+        esc(JSON.stringify(Array.isArray(s.log_targets) ? s.log_targets : [])) +
+        "' data-safe-config='" +
+        esc(JSON.stringify(s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {})) +
+        "'>Config</button>",
       edit:
         "<button class='btn btn-xs btn-sm btn-outline-primary edit-service' data-host='" +
         esc(s.host || "") +
@@ -315,6 +352,7 @@ function upsertServicesTable(services) {
         { data: "status" },
         { data: "heartbeat" },
         { data: "logs" },
+        { data: "config" },
         { data: "edit" },
         { data: "delete" },
       ],
@@ -350,6 +388,22 @@ function upsertEnvTable(rowsIn) {
         "' data-key='" +
         esc(s.instance_key || "") +
         "'>Logs</button>",
+      config:
+        "<button class='btn btn-xs btn-sm btn-outline-secondary view-service-config' data-service='" +
+        esc(s.service || "") +
+        "' data-key='" +
+        esc(s.instance_key || "") +
+        "' data-install-root='" +
+        esc(s.install_root || "") +
+        "' data-config-roots='" +
+        esc(JSON.stringify(Array.isArray(s.config_roots) ? s.config_roots : [])) +
+        "' data-config-files='" +
+        esc(JSON.stringify(Array.isArray(s.config_files) ? s.config_files : [])) +
+        "' data-log-targets='" +
+        esc(JSON.stringify(Array.isArray(s.log_targets) ? s.log_targets : [])) +
+        "' data-safe-config='" +
+        esc(JSON.stringify(s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {})) +
+        "'>Config</button>",
       edit:
         "<button class='btn btn-xs btn-sm btn-outline-primary edit-service' data-host='" +
         esc(s.host || "") +
@@ -390,6 +444,7 @@ function upsertEnvTable(rowsIn) {
         { data: "status" },
         { data: "heartbeat" },
         { data: "logs" },
+        { data: "config" },
         { data: "edit" },
         { data: "delete" },
       ],
@@ -508,6 +563,27 @@ function openEditServiceModal(opts) {
   modal.show();
 }
 
+function ensureConfigModal() {
+  if (configModal) return configModal;
+  const el = document.getElementById("viewConfigModal");
+  if (!el) return null;
+  configModal = new bootstrap.Modal(el);
+  return configModal;
+}
+
+function openConfigModal(opts) {
+  const modal = ensureConfigModal();
+  if (!modal) return;
+  const title = document.getElementById("viewConfigModalLabel");
+  if (title) title.textContent = "Service config - " + (opts.serviceType || "?") + " (" + (opts.instanceKey || "?") + ")";
+  if (cfgInstallRoot) cfgInstallRoot.textContent = prettyOrDash(opts.installRoot || "");
+  if (cfgConfigRoots) cfgConfigRoots.textContent = prettyOrDash(opts.configRoots || []);
+  if (cfgConfigFiles) cfgConfigFiles.textContent = prettyOrDash(opts.configFiles || []);
+  if (cfgLogTargets) cfgLogTargets.textContent = prettyOrDash(opts.logTargets || []);
+  if (cfgSafeConfig) cfgSafeConfig.textContent = prettyOrDash(opts.safeConfig || {});
+  modal.show();
+}
+
 async function load(opts) {
   if (loadInFlight) return loadInFlight;
   loadInFlight = (async () => {
@@ -623,6 +699,30 @@ document.addEventListener("click", (e) => {
       links = [];
     }
     openEditServiceModal({ host, serviceType: service, instanceKey: key, product, client, links });
+    return;
+  }
+
+  if (t.classList.contains("view-service-config")) {
+    const service = t.getAttribute("data-service") || "";
+    const key = t.getAttribute("data-key") || "";
+    const installRoot = t.getAttribute("data-install-root") || "";
+    let configRoots = [];
+    let configFiles = [];
+    let logTargets = [];
+    let safeConfig = {};
+    try { configRoots = JSON.parse(t.getAttribute("data-config-roots") || "[]"); } catch (_) { configRoots = []; }
+    try { configFiles = JSON.parse(t.getAttribute("data-config-files") || "[]"); } catch (_) { configFiles = []; }
+    try { logTargets = JSON.parse(t.getAttribute("data-log-targets") || "[]"); } catch (_) { logTargets = []; }
+    try { safeConfig = JSON.parse(t.getAttribute("data-safe-config") || "{}"); } catch (_) { safeConfig = {}; }
+    openConfigModal({
+      serviceType: service,
+      instanceKey: key,
+      installRoot,
+      configRoots,
+      configFiles,
+      logTargets,
+      safeConfig,
+    });
     return;
   }
 
