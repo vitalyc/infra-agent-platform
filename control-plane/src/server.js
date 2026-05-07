@@ -29,6 +29,24 @@ function readRequestBody(req, maxBytes = 25 * 1024 * 1024) {
   });
 }
 
+function readRequestBuffer(req, maxBytes = 25 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        reject(new Error("payload_too_large"));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
 function sendJson(res, status, obj) {
   const data = Buffer.from(JSON.stringify(obj), "utf8");
   res.statusCode = status;
@@ -42,6 +60,13 @@ function sendBytes(res, status, contentType, data) {
   res.setHeader("Content-Type", contentType);
   res.setHeader("Content-Length", data.length);
   res.end(data);
+}
+
+function setNoStoreHeaders(res) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Surrogate-Control", "no-store");
 }
 
 function getContentType(filePath) {
@@ -686,7 +711,7 @@ async function main() {
   const cognitoPoolId = String(config.COGNITO_POOL_ID || "").trim();
   const cognitoClientId = String(config.COGNITO_CLIENT_ID || "").trim();
   const cognitoClientSecret = String(config.COGNITO_CLIENT_SECRET || "").trim() || undefined;
-  const cognitoAdminGroup = String(config.COGNITO_ADMIN_GROUP || "ADMIN").trim().toUpperCase();
+  const cognitoAdminGroup = String(config.COGNITO_ADMIN_GROUP || "control-plane").trim().toUpperCase();
   const cognitoCookieSecure = Boolean(config.COGNITO_COOKIE_SECURE);
   const authVerbose = Boolean(config.CONTROL_PLANE_AUTH_VERBOSE);
   const cognitoEnabled = Boolean(cognitoPoolId && cognitoClientId);
@@ -748,6 +773,31 @@ async function main() {
     });
   }
 
+  async function verifyCognitoAccessToken(accessToken) {
+    if (!authFacade || !accessToken) return null;
+    const mockReq = {
+      headers: { authorization: `Bearer ${accessToken}` },
+      cookies: {},
+    };
+    const mockRes = {
+      statusCode: 200,
+      writableEnded: false,
+      setHeader() {},
+      end() {
+        this.writableEnded = true;
+      },
+    };
+    return new Promise((resolve) => {
+      authFacade.verifyToken(mockReq, mockRes, () => resolve(mockReq.auth || null));
+      if (mockRes.writableEnded) resolve(null);
+    });
+  }
+
+  function hasRequiredGroup(groups) {
+    const normalized = Array.isArray(groups) ? groups.map((g) => String(g).toUpperCase()) : [];
+    return normalized.includes(cognitoAdminGroup);
+  }
+
   function requireAdminGroup(req, res) {
     const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
     const normalized = groups.map((g) => String(g).toUpperCase());
@@ -757,7 +807,7 @@ async function main() {
         `[auth] group check required=${cognitoAdminGroup} token_groups=${JSON.stringify(groups)} normalized=${JSON.stringify(normalized)}`,
       );
     }
-    if (!normalized.includes(cognitoAdminGroup)) {
+    if (!hasRequiredGroup(groups)) {
       sendJson(res, 403, { error: "forbidden" });
       return false;
     }
@@ -851,6 +901,7 @@ async function main() {
   }
 
   function respondLogPayload(res, fmt, payload, textBody) {
+    setNoStoreHeaders(res);
     if (fmt === "json") return sendJson(res, 200, payload);
     res.statusCode = 200;
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -902,6 +953,11 @@ async function main() {
         if (!username || !password) return sendJson(res, 400, { ok: false, error: "username_and_password_required" });
         try {
           const tokens = await authFacade.login({ username, password });
+          const authFromToken = await verifyCognitoAccessToken(tokens.accessToken || "");
+          const groups = Array.isArray(authFromToken && authFromToken.groups) ? authFromToken.groups : [];
+          if (!hasRequiredGroup(groups)) {
+            return sendJson(res, 403, { ok: false, error: "forbidden" });
+          }
           appendSetCookie(res, cookieLine("accessToken", tokens.accessToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
           appendSetCookie(res, cookieLine("idToken", tokens.idToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
           appendSetCookie(res, cookieLine("refreshToken", tokens.refreshToken || "", { secure: cognitoCookieSecure, maxAge: 30 * 24 * 3600 }));
@@ -1003,23 +1059,21 @@ async function main() {
 
         logUploadInflight += 1;
         try {
-          const raw = await readRequestBody(req, logUploadMaxPayloadBytes);
-          const payload = raw ? JSON.parse(raw) : {};
-          const agentId = String(payload.agent_id || "").trim();
-          const serviceType = String(payload.service_type || "").trim();
-          const instanceKey = String(payload.instance_key || "").trim();
-          const fileBasename = path.basename(String(payload.file_basename || "").trim());
-          const contentBase64 = String(payload.content_base64 || "");
-          const sourcePath = String(payload.source_path || "").slice(0, 1024);
-          const contentType = String(payload.content_type || "text/plain; charset=utf-8");
-          const originalSize = Number(payload.original_size || 0);
-          const uploadTruncated = Boolean(payload.upload_truncated);
+          const q = url.searchParams;
+          const agentId = String(q.get("agent_id") || "").trim();
+          const serviceType = String(q.get("service_type") || "").trim();
+          const instanceKey = String(q.get("instance_key") || "").trim();
+          const fileBasename = path.basename(String(q.get("file_basename") || "").trim());
+          const sourcePath = String(q.get("source_path") || "").slice(0, 1024);
+          const contentType = String(req.headers["content-type"] || "application/octet-stream");
+          const originalSize = Number(q.get("original_size") || 0);
+          const uploadTruncated = String(q.get("upload_truncated") || "").toLowerCase() === "true";
           if (!agentId || agentId !== agentIdPath) return sendJson(res, 400, { error: "invalid_agent_id" });
           if (!serviceType || !instanceKey || !fileBasename) {
             return sendJson(res, 400, { error: "invalid_request" });
           }
 
-          const body = contentBase64 ? Buffer.from(contentBase64, "base64") : Buffer.alloc(0);
+          const body = await readRequestBuffer(req, logUploadMaxPayloadBytes);
           const key = buildLogObjectKey({
             prefix: logsPrefix,
             agentId,
@@ -1324,6 +1378,7 @@ async function main() {
 
       const logsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/logs$/);
       if (method === "GET" && logsMatch) {
+        setNoStoreHeaders(res);
         if (!(await authorizeUiRequest(req, res))) return;
         if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
 
@@ -1362,37 +1417,61 @@ async function main() {
 
         try {
           let key = buildKeyForInstanceKey(instanceKeyForKey[0]);
-          let head;
-          try {
-            head = await logsS3Client.send(new HeadObjectCommand({ Bucket: logsBucket, Key: key }));
-          } catch (he) {
-            const sc = he && he.$metadata && he.$metadata.httpStatusCode;
-            if (sc === 404 && instanceKeyForKey.length > 1) {
-              const altKey = buildKeyForInstanceKey(instanceKeyForKey[1]);
-              try {
-                head = await logsS3Client.send(new HeadObjectCommand({ Bucket: logsBucket, Key: altKey }));
-                key = altKey;
-              } catch (he2) {
-                const sc2 = he2 && he2.$metadata && he2.$metadata.httpStatusCode;
-                if (sc2 === 404) {
-                  return sendJson(res, 404, {
-                    error: "log_not_in_s3",
-                    key,
-                    alt_key: altKey,
-                    hint: "Ensure agent-service LOG_UPLOAD_S3_* matches control-plane CONTROL_PLANE_LOGS_S3_* and the log file basename is correct",
-                  });
-                }
-                throw he2;
-              }
-            } else if (sc === 404) {
+          let head = null;
+          let altKey = null;
+          let altHead = null;
+
+          async function tryHead(s3Key) {
+            try {
+              const h = await logsS3Client.send(new HeadObjectCommand({ Bucket: logsBucket, Key: s3Key }));
+              return { ok: true, head: h };
+            } catch (e) {
+              const sc = e && e.$metadata && e.$metadata.httpStatusCode;
+              if (sc === 404) return { ok: false, notFound: true };
+              throw e;
+            }
+          }
+
+          const primary = await tryHead(key);
+          if (primary.ok) {
+            head = primary.head;
+          }
+
+          if (instanceKeyForKey.length > 1) {
+            altKey = buildKeyForInstanceKey(instanceKeyForKey[1]);
+            const alt = await tryHead(altKey);
+            if (alt.ok) {
+              altHead = alt.head;
+            }
+          }
+
+          if (!head && !altHead) {
+            if (altKey) {
               return sendJson(res, 404, {
                 error: "log_not_in_s3",
                 key,
+                alt_key: altKey,
                 hint: "Ensure agent-service LOG_UPLOAD_S3_* matches control-plane CONTROL_PLANE_LOGS_S3_* and the log file basename is correct",
               });
-            } else {
-              throw he;
             }
+            return sendJson(res, 404, {
+              error: "log_not_in_s3",
+              key,
+              hint: "Ensure agent-service LOG_UPLOAD_S3_* matches control-plane CONTROL_PLANE_LOGS_S3_* and the log file basename is correct",
+            });
+          }
+
+          // If both keys exist (slash/backslash variants), always serve the freshest object.
+          if (head && altHead) {
+            const primaryTs = Date.parse(String(head.LastModified || ""));
+            const altTs = Date.parse(String(altHead.LastModified || ""));
+            if (!Number.isNaN(altTs) && (Number.isNaN(primaryTs) || altTs > primaryTs)) {
+              key = altKey;
+              head = altHead;
+            }
+          } else if (!head && altHead) {
+            key = altKey;
+            head = altHead;
           }
           const totalSize = Number(head.ContentLength || 0);
 

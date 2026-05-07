@@ -128,9 +128,9 @@ button.env-toggle {
 
 .tabs-right {
   display: inline-flex;
+  flex-direction: column;
   gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
+  align-items: flex-start;
   justify-content: flex-start;
   flex: 0 0 auto;
   width: auto;
@@ -138,6 +138,13 @@ button.env-toggle {
   margin-left: auto;
   overflow: visible;
   padding-bottom: 0;
+}
+
+.filter-row {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 .env-toggle {
@@ -171,6 +178,18 @@ button.env-toggle {
   background: #e9f1ff;
   border-color: #9ec1ff;
   color: #0b3d91;
+}
+
+.environment-filter-row .env-toggle.active {
+  background: #e9f1ff;
+  border-color: #9ec1ff;
+  color: #0b3d91;
+}
+
+.product-filter-row .env-toggle.active {
+  background: #ecfdf3;
+  border-color: #9ee2b8;
+  color: #0f6b3a;
 }
 
 .env-filter-wrap {

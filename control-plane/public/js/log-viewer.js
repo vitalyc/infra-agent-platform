@@ -215,6 +215,7 @@
       lines: String(lines || 200),
       format: format || "json",
       max_bytes: "1048576",
+      _ts: String(Date.now()),
     });
     return "/api/v1/agents/" + encodeURIComponent(agentId) + "/services/logs?" + q;
   }
@@ -234,7 +235,7 @@
   async function downloadLogFile(fileName) {
     showErr("");
     const url = buildLogsUrl(fileName, "full", 5000, "text");
-    const res = await fetch(url, { credentials: "include" });
+    const res = await fetch(url, { credentials: "include", cache: "no-store" });
     if (!res.ok) {
       let errMsg = "HTTP " + res.status;
       try {
@@ -357,8 +358,8 @@
       "/api/v1/agents/" +
       encodeURIComponent(agentId) +
       "/services/log-files?" +
-      new URLSearchParams({ service_type: serviceType, instance_key: instanceKey });
-    const res = await fetch(url, { credentials: "include" });
+      new URLSearchParams({ service_type: serviceType, instance_key: instanceKey, _ts: String(Date.now()) });
+    const res = await fetch(url, { credentials: "include", cache: "no-store" });
     let j = {};
     try {
       j = await res.json();
@@ -389,7 +390,7 @@
       const mode = document.getElementById("modeSel").value || "tail";
       const lines = document.getElementById("linesInp").value || "200";
       const url = buildLogsUrl(selectedFile, mode, lines, "json");
-      const res = await fetch(url, { credentials: "include" });
+      const res = await fetch(url, { credentials: "include", cache: "no-store" });
       let j = {};
       try {
         j = await res.json();

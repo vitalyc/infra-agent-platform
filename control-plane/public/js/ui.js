@@ -9,12 +9,17 @@ const views = Array.from(document.querySelectorAll(".view"));
 const envFilters = document.getElementById("envFilters");
 const envAllBtn = document.getElementById("envAllBtn");
 const envFilterKey = "control-plane-env-filter";
+const productFilters = document.getElementById("productFilters");
+const productAllBtn = document.getElementById("productAllBtn");
+const productFilterKey = "control-plane-product-filter";
 
 let hostsTable = null;
 let servicesTable = null;
 let envTable = null;
 let selectedEnvironments = new Set(JSON.parse(localStorage.getItem(envFilterKey) || "[]"));
+let selectedProducts = new Set(JSON.parse(localStorage.getItem(productFilterKey) || "[]"));
 let lastEnvFilterSig = "";
+let lastProductFilterSig = "";
 let lastUiSnapshot = "";
 let loadInFlight = null;
 let editModal = null;
@@ -142,8 +147,23 @@ function envAllowed(env) {
   return selectedEnvironments.has(String(env || "unassigned"));
 }
 
+function resolveProduct(serviceRow, hostTags) {
+  const svcProduct = serviceRow && serviceRow.tags && serviceRow.tags.product ? String(serviceRow.tags.product) : "";
+  const hostProduct = hostTags && hostTags.product ? String(hostTags.product) : "";
+  return svcProduct || hostProduct || "unassigned";
+}
+
+function productAllowed(product) {
+  if (selectedProducts.size === 0) return true;
+  return selectedProducts.has(String(product || "unassigned"));
+}
+
 function persistEnvFilter() {
   localStorage.setItem(envFilterKey, JSON.stringify(Array.from(selectedEnvironments)));
+}
+
+function persistProductFilter() {
+  localStorage.setItem(productFilterKey, JSON.stringify(Array.from(selectedProducts)));
 }
 
 function syncEnvFilterUi() {
@@ -152,6 +172,15 @@ function syncEnvFilterUi() {
   Array.from(document.querySelectorAll(".env-filter-btn")).forEach((btn) => {
     const v = btn.getAttribute("data-env") || "";
     btn.classList.toggle("active", !showAll && selectedEnvironments.has(v));
+  });
+}
+
+function syncProductFilterUi() {
+  const showAll = selectedProducts.size === 0;
+  productAllBtn.classList.toggle("active", showAll);
+  Array.from(document.querySelectorAll(".product-filter-btn")).forEach((btn) => {
+    const v = btn.getAttribute("data-product") || "";
+    btn.classList.toggle("active", !showAll && selectedProducts.has(v));
   });
 }
 
@@ -171,9 +200,31 @@ function onEnvChipClick(envVal, event) {
   load({ silent: true });
 }
 
+function onProductChipClick(productVal, event) {
+  const v = productVal || "";
+  if (!v) return;
+  const multiSelect = Boolean(event && (event.ctrlKey || event.metaKey));
+  if (multiSelect) {
+    if (selectedProducts.has(v)) selectedProducts.delete(v);
+    else selectedProducts.add(v);
+  } else {
+    selectedProducts = new Set([v]);
+  }
+  persistProductFilter();
+  syncProductFilterUi();
+  lastUiSnapshot = "";
+  load({ silent: true });
+}
+
 function bindEnvFilterButtons() {
   envFilters.querySelectorAll(".env-filter-btn").forEach((btn) => {
     btn.addEventListener("click", (event) => onEnvChipClick(btn.getAttribute("data-env") || "", event));
+  });
+}
+
+function bindProductFilterButtons() {
+  productFilters.querySelectorAll(".product-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", (event) => onProductChipClick(btn.getAttribute("data-product") || "", event));
   });
 }
 
@@ -198,6 +249,27 @@ function buildEnvFilterOptions(envRows) {
   bindEnvFilterButtons();
 }
 
+function buildProductFilterOptions(serviceRows) {
+  const productSet = new Set((serviceRows || []).map((r) => resolveProduct(r, r.host_tags || {})));
+  const sig = Array.from(productSet).sort().join("\n");
+  const current = new Set(selectedProducts);
+  const pruned = new Set();
+  for (const v of current) {
+    if (productSet.has(v)) pruned.add(v);
+  }
+  selectedProducts = pruned;
+  if (selectedProducts.size === 0) persistProductFilter();
+  syncProductFilterUi();
+  if (sig === lastProductFilterSig) return;
+  lastProductFilterSig = sig;
+  productFilters.innerHTML = Array.from(productSet)
+    .sort()
+    .map((product) => "<button type='button' class='env-toggle product-filter-btn' data-product='" + esc(product) + "'>" + esc(product) + "</button>")
+    .join("");
+  syncProductFilterUi();
+  bindProductFilterButtons();
+}
+
 function upsertHostsTable(hosts) {
   const rows = (hosts || [])
     .filter((h) => {
@@ -205,7 +277,7 @@ function upsertHostsTable(hosts) {
       // If agent is alive but it currently reports 0 services (e.g. all are dead),
       // we still want to show the host status/log-upload status.
       if (!services.length) return true;
-      return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
+      return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})) && productAllowed(resolveProduct(s, h.tags || {})));
     })
     .map((h) => {
       const servicesHtml = (h.services || [])
@@ -297,7 +369,7 @@ document.addEventListener("click", (e) => {
 
 function upsertServicesTable(services) {
   const rows = (services || [])
-    .filter((s) => envAllowed(resolveEnv(s, s.host_tags || {})))
+    .filter((s) => envAllowed(resolveEnv(s, s.host_tags || {})) && productAllowed(resolveProduct(s, s.host_tags || {})))
     .map((s) => ({
       service: (s.service || "unknown") + "(" + (s.instance_key || "?") + ")",
       host: s.host || "-",
@@ -387,7 +459,7 @@ function upsertServicesTable(services) {
 
 function upsertEnvTable(rowsIn) {
   const rows = (rowsIn || [])
-    .filter((s) => envAllowed(s.environment || "unassigned"))
+    .filter((s) => envAllowed(s.environment || "unassigned") && productAllowed(resolveProduct(s, s.host_tags || {})))
     .map((s) => ({
       environment: s.environment || "unassigned",
       service: (s.service || "unknown") + "(" + (s.instance_key || "?") + ")",
@@ -633,20 +705,23 @@ async function load(opts) {
     const servicesAll = servicesData.services || [];
     const envAllRows = deriveEnvironmentRows(servicesAll);
     buildEnvFilterOptions(envAllRows);
+    buildProductFilterOptions(servicesAll);
     const snapshot = JSON.stringify({
       hosts: hostsAll,
       services: servicesAll,
       env: envAllRows,
       filter: Array.from(selectedEnvironments).sort(),
+      productFilter: Array.from(selectedProducts).sort(),
     });
     const hostRows = (hostsAll || []).filter((h) => {
       const services = Array.isArray(h.services) ? h.services : [];
       if (!services.length) return true;
-      return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
+      return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})) && productAllowed(resolveProduct(s, h.tags || {})));
     }).length;
-    const svcRows = (servicesAll || []).filter((s) => envAllowed(resolveEnv(s, s.host_tags || {}))).length;
-    const envRows = (envAllRows || []).filter((s) => envAllowed(s.environment || "unassigned")).length;
+    const svcRows = (servicesAll || []).filter((s) => envAllowed(resolveEnv(s, s.host_tags || {})) && productAllowed(resolveProduct(s, s.host_tags || {}))).length;
+    const envRows = (envAllRows || []).filter((s) => envAllowed(s.environment || "unassigned") && productAllowed(resolveProduct(s, s.host_tags || {}))).length;
     const filterNote = selectedEnvironments.size ? " | env filter: " + Array.from(selectedEnvironments).join(", ") : "";
+    const productFilterNote = selectedProducts.size ? " | product filter: " + Array.from(selectedProducts).join(", ") : "";
     if (silent && snapshot === lastUiSnapshot) {
       setStatus(
         "Updated at " +
@@ -657,7 +732,8 @@ async function load(opts) {
           svcRows +
           ", env " +
           envRows +
-          filterNote,
+          filterNote +
+          productFilterNote,
         "ok",
       );
       return;
@@ -676,7 +752,8 @@ async function load(opts) {
         svcRows +
         ", env " +
         envRows +
-        filterNote,
+        filterNote +
+        productFilterNote,
       "ok",
     );
   } catch (e) {
@@ -701,6 +778,14 @@ envAllBtn.addEventListener("click", () => {
   selectedEnvironments = new Set();
   persistEnvFilter();
   syncEnvFilterUi();
+  lastUiSnapshot = "";
+  load({ silent: true });
+});
+
+productAllBtn.addEventListener("click", () => {
+  selectedProducts = new Set();
+  persistProductFilter();
+  syncProductFilterUi();
   lastUiSnapshot = "";
   load({ silent: true });
 });

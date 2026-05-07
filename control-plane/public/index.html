@@ -33,9 +33,16 @@
       <button class="tab-btn" data-view="envView">Environment</button>
     </div>
     <div class="tabs-right">
-      <span class="small muted">Environment:</span>
-      <button type="button" class="env-toggle env-all active" id="envAllBtn">all</button>
-      <span id="envFilters" class="env-filter-wrap"></span>
+      <div class="filter-row environment-filter-row">
+        <span class="small muted">Environment:</span>
+        <button type="button" class="env-toggle env-all active" id="envAllBtn">all</button>
+        <span id="envFilters" class="env-filter-wrap"></span>
+      </div>
+      <div class="filter-row product-filter-row">
+        <span class="small muted">Product:</span>
+        <button type="button" class="env-toggle env-all active" id="productAllBtn">all</button>
+        <span id="productFilters" class="env-filter-wrap"></span>
+      </div>
     </div>
   </div>
   <div id="hostsView" class="view active">

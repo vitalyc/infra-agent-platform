@@ -39,6 +39,24 @@ async function readTailBytes(absPath, maxBytes) {
   }
 }
 
+async function selectNewestFilePerBasename(paths) {
+  const byBasename = new Map();
+  for (const absPath of paths || []) {
+    let st;
+    try {
+      st = await fsp.stat(absPath);
+    } catch {
+      continue;
+    }
+    const basename = path.basename(absPath);
+    const current = byBasename.get(basename);
+    if (!current || Number(st.mtimeMs || 0) > Number(current.mtimeMs || 0)) {
+      byBasename.set(basename, { absPath, mtimeMs: Number(st.mtimeMs || 0) });
+    }
+  }
+  return Array.from(byBasename.values()).map((x) => x.absPath);
+}
+
 class LogUploader {
   constructor(opts) {
     this.store = opts.store;
@@ -170,7 +188,14 @@ class LogUploader {
         console.warn(`[log-upload] ${serviceType} (${instanceKey}): glob error: ${msg}`);
         continue;
       }
-      for (const absPath of paths) {
+      const dedupedPaths = await selectNewestFilePerBasename(paths);
+      if (this.verbose && dedupedPaths.length !== paths.length) {
+        // eslint-disable-next-line no-console
+        console.log(
+          `[log-upload] ${serviceType} (${instanceKey}): deduped by basename ${paths.length} -> ${dedupedPaths.length} (kept newest mtime per file name)`,
+        );
+      }
+      for (const absPath of dedupedPaths) {
         try {
           await fsp.access(absPath, fs.constants.R_OK);
         } catch {

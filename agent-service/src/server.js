@@ -81,6 +81,56 @@ function requestJson(method, urlString, token, body, timeoutMs) {
   });
 }
 
+function requestBinaryForJson(method, urlString, token, body, contentType, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlString);
+    const lib = u.protocol === "https:" ? https : http;
+    const payload = Buffer.isBuffer(body) ? body : Buffer.from(body || "");
+    const headers = {
+      "Content-Type": contentType || "application/octet-stream",
+      "Content-Length": payload.length,
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const req = lib.request(
+      {
+        method,
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + (u.search || ""),
+        headers,
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          data += chunk;
+        });
+        res.on("end", () => {
+          const statusCode = res.statusCode || 0;
+          let parsed = {};
+          try {
+            parsed = data ? JSON.parse(data) : {};
+          } catch {
+            parsed = { raw: data };
+          }
+          if (statusCode >= 200 && statusCode < 300) return resolve(parsed);
+          const err = new Error(`http ${statusCode}`);
+          err.statusCode = statusCode;
+          err.body = parsed;
+          reject(err);
+        });
+      },
+    );
+
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
+    if (payload.length) req.write(payload);
+    req.end();
+  });
+}
+
 function requestText(method, urlString, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlString);
@@ -207,23 +257,22 @@ async function main() {
   async function uploadLogViaControlPlane(args) {
     if (!controlPlaneBaseUrl) throw new Error("control_plane_base_url_required");
     await ensureEnrolled();
-    const payload = {
+    const qs = new URLSearchParams({
       agent_id: agentId,
-      service_type: args.serviceType,
-      instance_key: args.instanceKey,
+      service_type: String(args.serviceType || ""),
+      instance_key: String(args.instanceKey || ""),
       file_basename: path.basename(args.absPath),
       source_path: String(args.absPath || "").slice(0, 1024),
-      content_base64: args.body.toString("base64"),
-      content_type: "text/plain; charset=utf-8",
-      upload_truncated: Boolean(args.truncated),
-      original_size: Number(args.size || 0),
-      mtime_ms: Number(args.mtimeMs || 0),
-    };
-    const resp = await requestJson(
+      upload_truncated: Boolean(args.truncated) ? "true" : "false",
+      original_size: String(Number(args.size || 0)),
+      mtime_ms: String(Number(args.mtimeMs || 0)),
+    });
+    const resp = await requestBinaryForJson(
       "POST",
-      `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/logs/upload`,
+      `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/logs/upload?${qs.toString()}`,
       controlToken,
-      payload,
+      args.body,
+      "text/plain; charset=utf-8",
       controlPlaneTimeoutMs,
     );
     if (resp && resp.control_token) controlToken = resp.control_token;

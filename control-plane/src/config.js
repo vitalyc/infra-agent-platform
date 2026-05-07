@@ -29,7 +29,7 @@ module.exports = loadConfig(process.env, {
   COGNITO_POOL_ID: t.string().optional(),
   COGNITO_CLIENT_ID: t.string().optional(),
   COGNITO_CLIENT_SECRET: t.string().optional().secret(),
-  COGNITO_ADMIN_GROUP: t.string().default("ADMIN"),
+  COGNITO_ADMIN_GROUP: t.string().default("control-plane"),
   COGNITO_COOKIE_SECURE: t.bool().default(false),
   CONTROL_PLANE_AUTH_VERBOSE: t.bool().default(false),
 }, {
