@@ -30,14 +30,16 @@ Non-goals for the first iteration:
 
 ### Example catalog layout (server-side)
 
+Default on disk (override with `CONTROL_PLANE_COMMANDS_DIR`):
+
 ```text
-commands/
-  simple.zip          -> contains restart.bat, update_db.exe
-  cudasnik/           -> folder artifact (or cudasnik.zip)
-    cudasnik.bin
-    update_1.3.6.8.exe
-    update.data
+commands/                    # repo root, or path from .env
+  smoke.zip                  # package_key "smoke"; root-level .bat/.exe/.cmd become commands
+  myapp.zip
+  optional-folder/           # listed for command discovery if no myapp.zip (same name wins zip)
 ```
+
+User-visible commands (examples) come from zip roots or folder scan — e.g. `smoke/hello` when `hello.bat` is inside `smoke.zip`.
 
 User-visible commands (examples):
 
@@ -168,8 +170,9 @@ Transitions and **whether download starts before user approval** should be a **p
 
 ### Phase B — control-plane MVP
 
-- Persist jobs and events (storage choice aligned with existing control-plane patterns). **Implemented (MVP slice):** jobs stored in the same JSON state file as agents; `GET /api/v1/agents/{agent_id}/assignments`, `POST /api/v1/jobs` (operator auth), `POST /api/v1/jobs/{id}/state|logs|result`, `GET /api/v1/debug/jobs`, authenticated `GET /api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip` for local smoke.
-- Package upload + index generation (or manifest parse). **Not done** — smoke uses a fixed fixture zip in-repo.
+- Persist jobs and events (storage choice aligned with existing control-plane patterns). **Implemented (MVP slice):** jobs stored in the same JSON state file as agents; `GET /api/v1/agents/{agent_id}/assignments`, `POST /api/v1/jobs` (operator auth), `POST /api/v1/jobs/{id}/state|logs|result`, `GET /api/v1/debug/jobs`, `GET /api/v1/ui/jobs`, authenticated `GET /api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip` for local smoke.
+- Package catalog on disk: **default** repo-root **`commands/`** (`CONTROL_PLANE_COMMANDS_DIR`), `GET /api/v1/packages`, `GET /api/v1/packages/{key}/commands`, `GET /api/v1/packages/{key}/artifact-meta`, agent download `GET /api/v1/agents/{agent_id}/command-bundles/{key}.zip`. Optional **`commands.json`** in packages still recommended but not required for root-level exes/bats.
+- Package upload + index generation (or manifest parse). **Not done** for arbitrary operator uploads — add zips to `commands/` on the server host (or point `CONTROL_PLANE_COMMANDS_DIR` at shared storage).
 - Minimal operator UI: list commands, assign job to `agent_id`, view stream and final status. **Partially** — use `debug/jobs` and state file inspection until UI exists.
 
 ### Phase C — agent-service MVP
@@ -234,6 +237,8 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/api/v1/jobs" `
 5. **Inspect jobs** (debug):  
    `GET http://127.0.0.1:8090/api/v1/debug/jobs?limit=20` with `Authorization: Bearer YOUR_DEBUG_TOKEN`.
 
+6. **Catalog (optional):** with the same operator session, `GET http://127.0.0.1:8090/api/v1/packages` lists zips/folders under repo-root **`commands/`** (or `CONTROL_PLANE_COMMANDS_DIR`). Use `GET .../packages/smoke/commands` and `GET .../packages/smoke/artifact-meta` to build a `POST /api/v1/jobs` body with artifact URL `http://127.0.0.1:8090/api/v1/agents/YOUR_AGENT_ID/command-bundles/smoke.zip`.
+
 **Where stdout/stderr go:** child output is stored on the control plane in each job’s `log_events` (see `GET /api/v1/ui/jobs`). The control-plane and agent-service **terminal** also prints bracketed lines such as `[jobs] …` and `[package-jobs] …` so you can tail the two `node` processes without opening the API.
 
 If the committed zip changes, recompute **SHA256** of `fixtures/package-command-smoke.zip` and update the curl example. Jobs with **`require_user_approval: true`** only move to `awaiting_user` until `agent-ui` exists (no execution yet).
@@ -243,7 +248,7 @@ If the committed zip changes, recompute **SHA256** of `fixtures/package-command-
 - Repository overview: `architecture.md` (Jobs and Windows user-aware behavior).  
 - `agent-service/docs/architecture.md` — job runner and session awareness.  
 - `agent-ui/docs/architecture.md` — local endpoints and UX principles.  
-- `control-plane/docs/agent-api.md` — agent + operator contracts for `package_command` jobs, state transitions, log chunks, and catalog (Phase A sketches complete; implementation in Phase B).
+- `control-plane/docs/agent-api.md` — agent + operator contracts; on-disk **`commands/`** catalog and bundle download are implemented for MVP.
 
 ## Open questions
 

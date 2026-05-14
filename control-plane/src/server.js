@@ -15,6 +15,7 @@ try {
   ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require("./logs-s3"));
 }
 const config = require("./config");
+const commandsCatalog = require("./commandsCatalog");
 
 function readRequestBody(req, maxBytes = 25 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -1041,6 +1042,8 @@ async function main() {
   });
   store.loadFromDisk();
 
+  const commandsDirResolved = path.resolve(String(config.CONTROL_PLANE_COMMANDS_DIR || "").trim());
+
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
   const logsPrefix = config.CONTROL_PLANE_LOGS_S3_PREFIX.replace(/^\/+|\/+$/g, "");
@@ -1375,6 +1378,72 @@ async function main() {
           sha256,
           size_bytes: buf.length,
         });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/packages") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const list = commandsCatalog.listPackages(commandsDirResolved);
+        return sendJson(res, 200, {
+          commands_dir: commandsDirResolved,
+          packages: list.map((p) => ({ package_key: p.package_key, kind: p.kind })),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      const pkgCommandsMatch = pathname.match(/^\/api\/v1\/packages\/([^/]+)\/commands$/);
+      if (method === "GET" && pkgCommandsMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const packageKey = decodeURIComponent(pkgCommandsMatch[1]);
+        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey);
+        if (!info) return sendJson(res, 404, { error: "unknown_package" });
+        return sendJson(res, 200, {
+          package_key: packageKey,
+          kind: info.kind,
+          commands: info.commands,
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      const pkgArtifactMetaMatch = pathname.match(/^\/api\/v1\/packages\/([^/]+)\/artifact-meta$/);
+      if (method === "GET" && pkgArtifactMetaMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const packageKey = decodeURIComponent(pkgArtifactMetaMatch[1]);
+        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey);
+        if (!info) return sendJson(res, 404, { error: "unknown_package" });
+        if (info.kind !== "zip") {
+          return sendJson(res, 400, {
+            error: "artifact_zip_required",
+            message:
+              "This package is a directory listing only. Add commands/<name>.zip for the same name so the agent can download a bundle.",
+          });
+        }
+        return sendJson(res, 200, {
+          package_key: packageKey,
+          kind: "zip",
+          sha256: info.sha256,
+          size_bytes: info.size_bytes,
+          artifact_path_suffix_template: `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(packageKey)}.zip`,
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      const commandBundleMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/command-bundles\/([^/]+)\.zip$/);
+      if (method === "GET" && commandBundleMatch) {
+        const agentIdPath = decodeURIComponent(commandBundleMatch[1]);
+        const packageKey = decodeURIComponent(commandBundleMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
+        const zipPath = commandsCatalog.resolveZipPath(commandsDirResolved, packageKey);
+        if (!zipPath) return sendJson(res, 404, { error: "unknown_zip_package" });
+        const buf = fs.readFileSync(zipPath);
+        // eslint-disable-next-line no-console
+        console.log(`[commands] bundle ${packageKey}.zip agent=${agentIdPath} bytes=${buf.length}`);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", buf.length);
+        return res.end(buf);
       }
 
       const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);

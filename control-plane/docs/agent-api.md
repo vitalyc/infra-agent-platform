@@ -369,48 +369,50 @@ These routes are called from the **control plane UI** or automation using **oper
 **Implemented in MVP (alongside section 4 assignments):**
 
 - `GET {BASE}/api/v1/fixtures/package-command-smoke/meta` — returns `sha256`, `entry_relative_path`, and labels for the in-repo smoke zip (Hosts UI “Smoke job” uses this).
+- `GET {BASE}/api/v1/packages` — lists packages under `CONTROL_PLANE_COMMANDS_DIR` (default: repo-root `commands/`: `*.zip` stems + directories).
+- `GET {BASE}/api/v1/packages/{package_key}/commands` — runnable entries (zip root scan or one-level directory scan).
+- `GET {BASE}/api/v1/packages/{package_key}/artifact-meta` — `sha256` + `size_bytes` for zip packages (for building job JSON).
+- `GET {BASE}/api/v1/agents/{agent_id}/command-bundles/{package_key}.zip` — agent-authenticated download of `commands/{package_key}.zip`.
 - `GET {BASE}/api/v1/ui/jobs?limit=` — recent jobs for operators (same auth as `/api/v1/hosts/summary`).
 - `POST {BASE}/api/v1/jobs` — create a `package_command` job (body as in subsection below).
 
-The package **catalog** list endpoints in the next subsections are **not** implemented yet; they remain the target shape.
+The JSON shapes in the subsections below match the **current** `GET /packages` and `GET /packages/{key}/commands` responses where noted; optional fields like `latest_version` / pagination are not implemented yet.
 
 ### `GET {BASE}/api/v1/packages`
 
-Lists published command packages (paginated).
+Lists packages discovered on disk under `CONTROL_PLANE_COMMANDS_DIR` (each `*.zip` stem and each subdirectory that is not shadowed by a same-named zip).
 
 Response `200` (example):
 
 ```json
 {
+  "commands_dir": "C:\\\\work\\\\infra-agent-platform\\\\commands",
   "packages": [
-    {
-      "package_key": "simple",
-      "latest_version": "1.0.0",
-      "updated_at": "2026-05-14T10:00:00.000Z"
-    }
+    { "package_key": "smoke", "kind": "zip" }
   ],
-  "next_cursor": null
+  "server_time": "2026-05-14T10:00:00.000Z"
 }
 ```
 
-### `GET {BASE}/api/v1/packages/{package_key}/commands?version={optional}`
+### `GET {BASE}/api/v1/packages/{package_key}/commands`
 
-Lists commands for a package. If `version` is omitted, use the catalog **latest** stable version.
+Lists commands for a package (no `version` query yet; zip contents are scanned at request time).
 
 Response `200` (example):
 
 ```json
 {
-  "package_key": "cudasnik",
-  "package_version": "1.3.6.8",
+  "package_key": "smoke",
+  "kind": "zip",
   "commands": [
     {
-      "command_ref": "cudasnik/update_1.3.6.8",
-      "display_name": "cudasnik\\update_1.3.6.8",
-      "entry_relative_path": "update_1.3.6.8.exe",
+      "command_ref": "smoke/hello",
+      "display_name": "smoke\\\\hello",
+      "entry_relative_path": "hello.bat",
       "disruptive": true
     }
-  ]
+  ],
+  "server_time": "2026-05-14T10:00:00.000Z"
 }
 ```
 
