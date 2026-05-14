@@ -50,6 +50,8 @@ Suggested local endpoints on `agent-service`:
 - `POST /v1/ui/actions/{id}/cancel`
 - `POST /v1/ui/restart/abort`
 
+Install and update prompts for **package command** jobs should use the same approve / defer / cancel model; see [`docs/install-operations-design.md`](../../docs/install-operations-design.md).
+
 ## Security
 
 - loopback only

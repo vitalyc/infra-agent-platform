@@ -234,6 +234,10 @@ The agent reports:
 - exit code
 - duration
 
+### Install / command packages
+
+Install and scripted operations can be modeled as **packages** (a zip or folder artifact) containing **commands** (`.exe`, `.bat`, `.cmd`). The agent materializes the **entire package** before running a selected entry point, streams **stdout/stderr** to the control plane, and on Windows can require **user approval** via `agent-ui` before execution. See [docs/install-operations-design.md](docs/install-operations-design.md) for the full design and phased rollout plan.
+
 ## Windows User-Aware Behavior
 
 On Windows, disruptive jobs must not unexpectedly interrupt active users.
@@ -263,3 +267,5 @@ Phase 2:
 - Windows UI approval flows
 - restart gating and cancel/defer controls
 - richer dashboards and drift reporting
+
+Install/command package jobs (artifact layout, job lifecycle, user gate) follow the phased plan in [docs/install-operations-design.md](docs/install-operations-design.md) and can land across Phase 1–2 depending on priority.

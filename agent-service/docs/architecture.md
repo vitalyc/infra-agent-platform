@@ -106,6 +106,8 @@ The runner must capture:
 - duration
 - cancellation state
 
+Install operations that use **packages** (zip or folder artifacts) with per-command entry points, host-side materialization, and optional Windows user approval are described in [`docs/install-operations-design.md`](../../docs/install-operations-design.md).
+
 ### Windows Session Awareness
 
 Before disruptive jobs:

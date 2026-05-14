@@ -1,0 +1,203 @@
+# Install / command operations — design and rollout plan
+
+This document describes the **operation/install layer**: how command packages are defined on the server, discovered by operators, delivered to hosts, gated by interactive users on Windows, executed by `agent-service`, and monitored through the control plane.
+
+Scope is limited to **`agent-service`**, **`control-plane`**, and **`agent-ui`** inside this repository.
+
+## Goals
+
+- Treat **a zip archive or a folder** at the catalog root as one **package** (unit of download and integrity).
+- Treat **`.bat` / `.cmd` / `.exe`** inside that package as **runnable commands** (unit of execution).
+- For a command such as `cudasnik\update_1.3.6.8`, the agent must **materialize the entire `cudasnik` package** locally before starting `update_1.3.6.8.exe`, with **working directory** at the package root so sibling files (`*.data`, `*.bin`, etc.) resolve correctly.
+- Stream **stdout and stderr** (and optionally stdin in a later phase) to the control plane for live monitoring and final job summary.
+- On Windows, **disruptive or sensitive installs** require **user awareness**: `agent-service` (SYSTEM) exposes pending actions over loopback; **`agent-ui`** (interactive session) shows a warning; the user may **approve** or **reject**; rejection is reflected as a **terminal job status** on the server.
+
+Non-goals for the first iteration:
+
+- Running installers **inside the interactive user session** (some GUI installers may need this later; SYSTEM execution is the default).
+- Arbitrary scripting languages beyond bat/cmd unless explicitly added later.
+
+## Concepts
+
+| Term | Meaning |
+|------|--------|
+| **Package** | One top-level catalog entry: either a `.zip` file or a directory published as a single versioned artifact. |
+| **Package key** | Stable directory name / zip stem used in UI, e.g. `simple`, `cudasnik`. |
+| **Command** | One executable entry point inside the package: a file ending in `.exe`, `.bat`, or `.cmd`. |
+| **Command ref** | API-safe identifier for a command, e.g. `simple/restart`, `cudasnik/update_1.3.6.8`. Typically `package_key` + `/` + basename without extension (exact rules should stay consistent in API and UI). |
+| **Materialization** | Download / verify / extract or sync the full package into a host-local cache directory. |
+| **Install job** | Control-plane record that assigns a `command_ref` to one or more agents, carries policy (user gate, timeouts), and aggregates status and logs. |
+
+### Example catalog layout (server-side)
+
+```text
+commands/
+  simple.zip          -> contains restart.bat, update_db.exe
+  cudasnik/           -> folder artifact (or cudasnik.zip)
+    cudasnik.bin
+    update_1.3.6.8.exe
+    update.data
+```
+
+User-visible commands (examples):
+
+- `simple\restart`
+- `simple\update_db`
+- `cudasnik\update_1.3.6.8`
+
+## High-level architecture
+
+```mermaid
+sequenceDiagram
+  participant CP as control-plane
+  participant AS as agent-service
+  participant UI as agent-ui
+
+  CP->>AS: poll pending jobs / push assignment
+  AS->>AS: create pending user action (if policy requires)
+  UI->>AS: GET /v1/ui/pending-actions
+  AS-->>UI: action summary + id
+  UI->>UI: show approve / reject
+  alt user approves
+    UI->>AS: POST .../approve
+    AS->>AS: materialize package
+    AS->>AS: spawn command (cwd = package root)
+    AS->>CP: stream stdout/stderr chunks + state
+    AS->>CP: terminal result (exit code, duration)
+  else user rejects
+    UI->>AS: POST .../cancel
+    AS->>CP: job status user_rejected
+  end
+```
+
+- **control-plane**: stores packages (or references to object storage), builds command index, creates jobs, receives progress and logs, exposes operator UI/API.
+- **agent-service**: pulls work, enforces gating, downloads and unpacks packages, runs processes, uploads streams, reports terminal state. Listens on loopback for `agent-ui`.
+- **agent-ui**: polls local agent only; never talks to the control plane directly.
+
+## Job state machine (suggested)
+
+Minimal states for operator visibility:
+
+1. `queued` — job created, not yet picked up by the agent.
+2. `awaiting_user` — agent created a **pending user action**; no download started if policy is “no fetch until approved”.
+3. `downloading` — fetching / verifying / extracting the package.
+4. `running` — child process started.
+5. `succeeded` — process exited with code 0 (or policy-defined success).
+6. `failed` — non-zero exit, spawn error, integrity failure, or internal error.
+7. `user_rejected` — user explicitly rejected in `agent-ui`.
+8. `cancelled` — operator or system cancelled before completion.
+9. `deferred` (optional) — user chose defer; job remains eligible for later prompt per policy.
+
+Transitions and **whether download starts before user approval** should be a **per-job or per-package policy** (recommended default for disruptive installs: **no materialization until approve**).
+
+## Control-plane responsibilities
+
+1. **Artifact storage**  
+   - Store package blobs (e.g. S3) under a versioned prefix: `…/packages/{package_key}/{version}/…`.  
+   - Support both zip uploads and “folder” uploads (implementation can normalize folder to a zip at publish time).
+
+2. **Command index**  
+   - Either scan published artifacts for `*.exe`, `*.bat`, `*.cmd`, or require a **`commands.json` manifest** inside the package (manifest is preferable for security and predictable UX).  
+   - Expose list API for operators: command ref, display label, package version, size, hash.
+
+3. **Jobs API**  
+   - Create job: `agent_id` (or tag target), `command_ref` (or explicit package version + entry path), `policy` (require_user_approval, timeouts).  
+   - Agent pull: return assigned jobs and lease/ack semantics (idempotent).  
+   - Ingest: log/event chunks (stdout/stderr lines or byte chunks with encoding), heartbeats for long runs, final payload with exit code and timing.
+
+4. **Audit**  
+   - Who triggered the job, approve/reject timestamps, full command ref and package version.
+
+## agent-service responsibilities
+
+1. **Job pull loop** (alongside existing heartbeat/inventory), with backoff and single-flight execution per host policy.
+
+2. **Pending user actions**  
+   - When policy requires approval, register a pending action (id, title, body, job id, expiry).  
+   - Block transition to `downloading` until approve or reject (or timeout → documented behavior).
+
+3. **Materialization**  
+   - Resolve package version and download URL (or multi-file manifest) from control plane.  
+   - Verify size / hash from manifest.  
+   - Extract zip to a dedicated cache path; avoid zip-slip; enforce max size.  
+   - Set process `cwd` to the extracted package root; execute only paths that resolve **under** that root.
+
+4. **Process execution**  
+   - Spawn with no shell for `.exe`; appropriate shell for `.bat`/`.cmd` on Windows.  
+   - Pipe stdout/stderr; buffer and POST chunks to control plane (rate-limited).  
+   - Support cancellation (kill process tree) where safe.
+
+5. **Local HTTP for agent-ui** (loopback, bearer token)  
+   - Align with `agent-ui/docs/architecture.md`:  
+     - `GET /v1/ui/pending-actions`  
+     - `POST /v1/ui/actions/{id}/approve`  
+     - `POST /v1/ui/actions/{id}/cancel`  
+     - optional: `defer`, restart-related endpoints when shared with restart jobs  
+
+## agent-ui responsibilities
+
+1. Start at user logon (documented deployment story; implementation follows).  
+2. Poll `GET /v1/ui/pending-actions` on a short interval.  
+3. Show a concise warning: what will run (`command_ref`), package name/version, and consequences if known.  
+4. **Approve** → call approve endpoint. **Reject** → call cancel endpoint; user must see confirmation that the operation will not run.  
+5. Optional: show minimal progress (read-only) if agent exposes a small status endpoint later — not required for MVP.
+
+## Edge cases (policy decisions to encode in the design)
+
+| Situation | Recommended default |
+|-----------|---------------------|
+| No interactive session / `agent-ui` not running | Remain in `awaiting_user` until timeout; then `failed` or `expired` with reason `no_interactive_session` (configurable). |
+| User never responds | Timeout → same as above; do not auto-run destructive jobs without explicit policy. |
+| Operator cancels while awaiting user | `cancelled`. |
+| Network loss mid-download | Retry with backoff; surface partial logs; eventual `failed` if unrecoverable. |
+
+## Security notes
+
+- **Path safety**: reject `..` and absolute paths in command refs; only allowlisted extensions.  
+- **Integrity**: package hash in manifest; agent verifies before execute.  
+- **Auth**: UI endpoints on loopback with a dedicated secret; separate from app-agent token if that reduces blast radius.  
+- **Provenance**: prefer signed packages or org-controlled upload path in a later phase.
+
+## Rollout plan (phased)
+
+### Phase A — Design and contracts (this doc + API sketches)
+
+- Freeze `command_ref` format and job states.  
+- Extend `control-plane/docs/agent-api.md` with job pull, log chunk upload, and package metadata endpoints (OpenAPI-style examples).  
+- Optional: add `commands.json` schema to this doc or a small `docs/schemas/` file.
+
+### Phase B — control-plane MVP
+
+- Persist jobs and events (storage choice aligned with existing control-plane patterns).  
+- Package upload + index generation (or manifest parse).  
+- Minimal operator UI: list commands, assign job to `agent_id`, view stream and final status.
+
+### Phase C — agent-service MVP
+
+- Job pull + execute without user gate (Linux and Windows) for **non-gated** policy — validates end-to-end pipeline.  
+- stdout/stderr upload.  
+- Materialization + cwd rules.
+
+### Phase D — Windows user gate
+
+- Implement pending actions in `agent-service` and wire **approve/cancel**.  
+- Implement `agent-ui` client (minimal window or tray) using documented local API.  
+- E2E: reject → `user_rejected` visible on server; approve → run + logs.
+
+### Phase E — Hardening
+
+- Rate limits, chunk sizes, cancellation, timeouts, metrics, and documentation for deployment (NSSM + logon startup for UI).
+
+## Related documents
+
+- Repository overview: `architecture.md` (Jobs and Windows user-aware behavior).  
+- `agent-service/docs/architecture.md` — job runner and session awareness.  
+- `agent-ui/docs/architecture.md` — local endpoints and UX principles.  
+- `control-plane/docs/agent-api.md` — extend with install-job APIs when implementing Phase B.
+
+## Open questions
+
+1. **Manifest vs scan**: require `commands.json` in every package from day one, or allow scan-only for internal packages?  
+2. **Linux**: same package model with `.sh` only, or Windows-only for phase 1?  
+3. **Concurrency**: one install job at a time per host vs parallel; recommendation is **one at a time** for installs.  
+4. **Session elevation**: some installers need elevation or user session — track as a follow-up feature set.
