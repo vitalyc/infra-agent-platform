@@ -163,8 +163,8 @@ Transitions and **whether download starts before user approval** should be a **p
 ### Phase A — Design and contracts (this doc + API sketches)
 
 - Freeze `command_ref` format and job states.  
-- Extend `control-plane/docs/agent-api.md` with job pull, log chunk upload, and package metadata endpoints (OpenAPI-style examples).  
-- Optional: add `commands.json` schema to this doc or a small `docs/schemas/` file.
+- Extend `control-plane/docs/agent-api.md` with job pull, log chunk upload, job state transitions, operator catalog/job-creation sketches, and `package_command` assignment shape (OpenAPI-style examples).  
+- Package manifest JSON Schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json) (`commands.json` at package root).
 
 ### Phase B — control-plane MVP
 
@@ -193,7 +193,7 @@ Transitions and **whether download starts before user approval** should be a **p
 - Repository overview: `architecture.md` (Jobs and Windows user-aware behavior).  
 - `agent-service/docs/architecture.md` — job runner and session awareness.  
 - `agent-ui/docs/architecture.md` — local endpoints and UX principles.  
-- `control-plane/docs/agent-api.md` — extend with install-job APIs when implementing Phase B.
+- `control-plane/docs/agent-api.md` — agent + operator contracts for `package_command` jobs, state transitions, log chunks, and catalog (Phase A sketches complete; implementation in Phase B).
 
 ## Open questions
 
