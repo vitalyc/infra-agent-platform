@@ -302,6 +302,8 @@ class Store {
     });
     this.jobs.set(jobId, job);
     this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} package_command targets=${agentIds.join(",")} ref=${commandRef}`);
     return {
       job_id: jobId,
       per_target: agentIds.map((agent_id) => ({ agent_id, status: "queued" })),
@@ -363,6 +365,8 @@ class Store {
     job.status = st;
     job.updated_at = nowIso;
     this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] ${jobId} agent=${agentId} state=${st}`);
     return { ok: true };
   }
 
@@ -382,6 +386,15 @@ class Store {
     const max = 2000;
     while (job.log_events.length > max) job.log_events.shift();
     job.updated_at = new Date().toISOString();
+    if (typeof job._logPreviewPrinted !== "number") job._logPreviewPrinted = 0;
+    if (job._logPreviewPrinted < 15) {
+      job._logPreviewPrinted += 1;
+      const oneLine = (ev.text || "").replace(/\r?\n/g, "\\n").replace(/\s+/g, " ").trim().slice(0, 180);
+      // eslint-disable-next-line no-console
+      console.log(
+        `[jobs] ${jobId} agent=${agentId} ${ev.stream} seq=${ev.seq} ${oneLine || (ev.chunk ? "[base64 chunk]" : "")}`,
+      );
+    }
     this.markDirty();
     return { ok: true };
   }
@@ -399,6 +412,11 @@ class Store {
     job.reason = payload.reason != null ? String(payload.reason) : null;
     job.result_at = new Date().toISOString();
     job.updated_at = job.result_at;
+    const logChunks = Array.isArray(job.log_events) ? job.log_events.length : 0;
+    // eslint-disable-next-line no-console
+    console.log(
+      `[jobs] ${jobId} agent=${agentId} done status=${st} exit_code=${job.exit_code} duration_s=${job.duration_seconds} log_chunks=${logChunks} reason=${job.reason || "-"}`,
+    );
     this.markDirty();
     return { ok: true };
   }
@@ -1230,6 +1248,12 @@ async function main() {
         if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
         const data = store.getAssignmentsForAgent(agentIdPath);
         const resp = { ...data, desired_tags_revision: 0 };
+        if (Array.isArray(resp.pending_jobs) && resp.pending_jobs.length) {
+          // eslint-disable-next-line no-console
+          console.log(
+            `[assignments] agent=${agentIdPath} returning ${resp.pending_jobs.length} job(s): ${resp.pending_jobs.map((j) => j.job_id).join(", ")}`,
+          );
+        }
         if (tokenCheck.expires_at) {
           const expMs = Date.parse(tokenCheck.expires_at);
           const rotateBeforeMs = controlTokenRotateBeforeSeconds * 1000;
@@ -1251,6 +1275,8 @@ async function main() {
         const zipPath = path.join(__dirname, "..", "..", "fixtures", "package-command-smoke.zip");
         if (!fs.existsSync(zipPath)) return sendJson(res, 404, { error: "fixture_missing", path: zipPath });
         const buf = fs.readFileSync(zipPath);
+        // eslint-disable-next-line no-console
+        console.log(`[fixtures] package-command-smoke.zip agent=${agentIdPath} bytes=${buf.length}`);
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Length", buf.length);

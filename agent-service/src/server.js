@@ -227,6 +227,7 @@ async function main() {
   const packageCommandJobPollMs = config.PACKAGE_COMMAND_JOB_POLL_MS;
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
+  let lastPackageJobIdleLogMs = 0;
   async function pollPackageJobsTick() {
     if (!controlPlaneBaseUrl || packageJobInFlight) return;
     packageJobInFlight = true;
@@ -242,7 +243,17 @@ async function main() {
       if (data && data.control_token) controlToken = data.control_token;
       const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
       const pkgJob = jobs.find((j) => j && j.type === "package_command");
-      if (!pkgJob) return;
+      if (!pkgJob) {
+        const now = Date.now();
+        if (now - lastPackageJobIdleLogMs > 60_000) {
+          lastPackageJobIdleLogMs = now;
+          // eslint-disable-next-line no-console
+          console.log("[package-jobs] poll: no queued package_command jobs for agent_id=" + agentId);
+        }
+        return;
+      }
+      // eslint-disable-next-line no-console
+      console.log("[package-jobs] picked job " + pkgJob.job_id + " ref=" + (pkgJob.command_ref || ""));
       await runPackageCommandJob({
         job: pkgJob,
         agentId,
@@ -251,6 +262,8 @@ async function main() {
         requestJson,
         timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
       });
+      // eslint-disable-next-line no-console
+      console.log("[package-jobs] finished job " + pkgJob.job_id);
     } catch (e) {
       // eslint-disable-next-line no-console
       console.error("[package-jobs]", e && e.message ? e.message : e);

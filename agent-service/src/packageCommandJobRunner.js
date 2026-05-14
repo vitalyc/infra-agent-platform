@@ -87,6 +87,8 @@ async function runPackageCommandJob(opts) {
   const requestJson = opts.requestJson;
 
   const jobId = job.job_id;
+  // eslint-disable-next-line no-console
+  console.log(`[package-jobs] run start job=${jobId} ref=${job.command_ref || ""} agent=${agentId}`);
   const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
   if (policy.require_user_approval) {
     await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
@@ -96,6 +98,8 @@ async function runPackageCommandJob(opts) {
       ts: new Date().toISOString(),
       detail: { reason: "agent_ui_not_implemented_skip_run" },
     }, timeoutMs);
+    // eslint-disable-next-line no-console
+    console.log(`[package-jobs] job=${jobId} skipped (require_user_approval)`);
     return { skipped: true, reason: "require_user_approval" };
   }
 
@@ -113,6 +117,8 @@ async function runPackageCommandJob(opts) {
   if (!urlStr || !expectedSha) throw new Error("missing_artifact");
 
   const zipBuf = await fetchBinary(urlStr, Math.max(timeoutMs, 120000), token);
+  // eslint-disable-next-line no-console
+  console.log(`[package-jobs] job=${jobId} downloaded ${zipBuf.length} bytes from ${urlStr.slice(0, 80)}${urlStr.length > 80 ? "…" : ""}`);
   const gotSha = sha256Hex(zipBuf);
   if (gotSha !== expectedSha) {
     await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
@@ -135,6 +141,8 @@ async function runPackageCommandJob(opts) {
 
   const zip = new AdmZip(zipBuf);
   zip.extractAllTo(extractRoot, true);
+  // eslint-disable-next-line no-console
+  console.log(`[package-jobs] job=${jobId} extracted to ${extractRoot}`);
 
   const rel = String((job.entry && job.entry.relative_path) || "").replace(/\\/g, "/");
   const entryAbs = safeResolveUnder(extractRoot, rel);
@@ -161,6 +169,9 @@ async function runPackageCommandJob(opts) {
   const argvExtra = job.entry && Array.isArray(job.entry.argv_extra) ? job.entry.argv_extra.map(String) : [];
   const ext = path.extname(entryAbs).toLowerCase();
   const useShell = ext === ".bat" || ext === ".cmd";
+
+  // eslint-disable-next-line no-console
+  console.log(`[package-jobs] job=${jobId} spawn cwd=${extractRoot} cmd=${entryAbs} shell=${useShell}`);
 
   let seq = 0;
   async function pushLog(stream, text) {
@@ -196,6 +207,8 @@ async function runPackageCommandJob(opts) {
   });
 
   const durationSeconds = Math.floor((Date.now() - t0) / 1000);
+  // eslint-disable-next-line no-console
+  console.log(`[package-jobs] job=${jobId} process exit_code=${exitCode} duration_s=${durationSeconds}`);
   await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
     job_id: jobId,
     agent_id: agentId,

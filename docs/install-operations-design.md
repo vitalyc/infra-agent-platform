@@ -234,6 +234,8 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/api/v1/jobs" `
 5. **Inspect jobs** (debug):  
    `GET http://127.0.0.1:8090/api/v1/debug/jobs?limit=20` with `Authorization: Bearer YOUR_DEBUG_TOKEN`.
 
+**Where stdout/stderr go:** child output is stored on the control plane in each job’s `log_events` (see `GET /api/v1/ui/jobs`). The control-plane and agent-service **terminal** also prints bracketed lines such as `[jobs] …` and `[package-jobs] …` so you can tail the two `node` processes without opening the API.
+
 If the committed zip changes, recompute **SHA256** of `fixtures/package-command-smoke.zip` and update the curl example. Jobs with **`require_user_approval: true`** only move to `awaiting_user` until `agent-ui` exists (no execution yet).
 
 ## Related documents
