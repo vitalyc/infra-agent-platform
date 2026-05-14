@@ -47,7 +47,7 @@
   </div>
   <div id="hostsView" class="view active">
     <table id="hostsTable" class="display" style="width:100%">
-      <thead><tr><th>Host</th><th>Agent Status</th><th>Tags</th><th>Services (with heartbeat + tags)</th><th>Status</th><th>Count</th><th>Log Upload</th><th>Last Seen</th><th>Invalidate</th></tr></thead>
+      <thead><tr><th>Host</th><th>Agent Status</th><th>Tags</th><th>Services (with heartbeat + tags)</th><th>Status</th><th>Count</th><th>Log Upload</th><th>Last Seen</th><th>Package job</th><th>Invalidate</th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
@@ -136,6 +136,29 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal fade" id="runSmokeCommandModal" tabindex="-1" aria-labelledby="runSmokeCommandModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="runSmokeCommandModalLabel">Queue smoke package job</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small mb-2">Host <strong id="smokeJobHostLabel"></strong></p>
+          <p class="small text-muted mb-2">
+            Queues a <code>package_command</code> job that downloads <code>package-command-smoke.zip</code> from this control plane
+            (authenticated as the agent) and runs <code>hello.bat</code>. Requires <code>agent-service</code> with
+            <code>CONTROL_PLANE_BASE_URL</code> set and package job polling enabled.
+          </p>
+          <pre id="smokeJobResult" class="small border rounded p-2 bg-light mb-0" style="max-height: 220px; overflow: auto;"></pre>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-sm btn-primary" id="confirmSmokeJobBtn">Queue job</button>
         </div>
       </div>
     </div>

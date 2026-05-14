@@ -366,6 +366,14 @@ Response `200`:
 
 These routes are called from the **control plane UI** or automation using **operator session / API credentials**, not the host agent token. Exact auth mechanism is implementation-specific (cookies, API keys, or OIDC).
 
+**Implemented in MVP (alongside section 4 assignments):**
+
+- `GET {BASE}/api/v1/fixtures/package-command-smoke/meta` — returns `sha256`, `entry_relative_path`, and labels for the in-repo smoke zip (Hosts UI “Smoke job” uses this).
+- `GET {BASE}/api/v1/ui/jobs?limit=` — recent jobs for operators (same auth as `/api/v1/hosts/summary`).
+- `POST {BASE}/api/v1/jobs` — create a `package_command` job (body as in subsection below).
+
+The package **catalog** list endpoints in the next subsections are **not** implemented yet; they remain the target shape.
+
 ### `GET {BASE}/api/v1/packages`
 
 Lists published command packages (paginated).

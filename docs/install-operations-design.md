@@ -192,6 +192,8 @@ Transitions and **whether download starts before user approval** should be a **p
 
 Prerequisites: Node.js, two terminals, `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` and `CONTROL_PLANE_DEBUG_TOKEN` from control-plane `.env` (defaults exist in `control-plane/src/config.js`).
 
+**From the UI (signed in):** open **Hosts**, use **Smoke job** on a row, then **Queue job** in the dialog. The page calls `GET /api/v1/fixtures/package-command-smoke/meta` and `POST /api/v1/jobs` with your session (Cognito cookies or debug bearer if you use that mode).
+
 1. **Start control-plane** from `control-plane/` (`npm start`). It serves the smoke zip at  
    `GET /api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip` when the agent presents its **control token** (same as other agent APIs).
 

@@ -1328,6 +1328,29 @@ async function main() {
         return sendJson(res, 200, { jobs: store.getJobsListForDebug(limit), server_time: new Date().toISOString() });
       }
 
+      if (method === "GET" && pathname === "/api/v1/ui/jobs") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const limit = Number(url.searchParams.get("limit") || 50);
+        return sendJson(res, 200, { jobs: store.getJobsListForDebug(limit), server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/fixtures/package-command-smoke/meta") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const zipPath = path.join(__dirname, "..", "..", "fixtures", "package-command-smoke.zip");
+        if (!fs.existsSync(zipPath)) return sendJson(res, 404, { error: "fixture_missing", path: zipPath });
+        const buf = fs.readFileSync(zipPath);
+        const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+        return sendJson(res, 200, {
+          command_ref: "smoke/hello",
+          package_key: "smoke",
+          package_version: "1.0.0",
+          entry_relative_path: "hello.bat",
+          entry_kind: "bat_cmd",
+          sha256,
+          size_bytes: buf.length,
+        });
+      }
+
       const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);
       if (method === "POST" && logUploadMatch) {
         const agentIdPath = decodeURIComponent(logUploadMatch[1]);

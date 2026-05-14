@@ -27,6 +27,8 @@ let editHost = "";
 let editServiceType = "";
 let editInstanceKey = "";
 let configModal = null;
+let runSmokeModal = null;
+let runSmokeHost = "";
 
 const editProductInput = document.getElementById("editProduct");
 const editClientInput = document.getElementById("editClient");
@@ -334,6 +336,10 @@ function upsertHostsTable(hosts) {
         count: active + "/" + total,
         log_upload: logUpload,
         last_seen: h.last_seen_at || "-",
+        commands:
+          "<button type='button' class='btn btn-xs btn-sm btn-outline-primary queue-smoke-package-job' data-host='" +
+          esc(h.agent_id || "") +
+          "' title='Queue hello.bat smoke test'>Smoke job</button>",
         delete:
           "<button type='button' class='btn btn-xs btn-sm btn-outline-danger delete-host' data-host='" +
           esc(h.agent_id || "") +
@@ -344,7 +350,18 @@ function upsertHostsTable(hosts) {
   if (!hostsTable) {
     hostsTable = $("#hostsTable").DataTable({
       data: rows,
-      columns: [{ data: "host" }, { data: "agent_status" }, { data: "tags" }, { data: "services" }, { data: "status" }, { data: "count" }, { data: "log_upload" }, { data: "last_seen" }, { data: "delete" }],
+      columns: [
+        { data: "host" },
+        { data: "agent_status" },
+        { data: "tags" },
+        { data: "services" },
+        { data: "status" },
+        { data: "count" },
+        { data: "log_upload" },
+        { data: "last_seen" },
+        { data: "commands" },
+        { data: "delete" },
+      ],
       order: [[0, "asc"]],
       pageLength: 25,
       deferRender: true,
@@ -674,6 +691,100 @@ function openConfigModal(opts) {
   modal.show();
 }
 
+function ensureRunSmokeModal() {
+  if (runSmokeModal) return runSmokeModal;
+  const el = document.getElementById("runSmokeCommandModal");
+  if (!el) return null;
+  runSmokeModal = new bootstrap.Modal(el);
+  return runSmokeModal;
+}
+
+function wireRunSmokeModalOnce() {
+  if (wireRunSmokeModalOnce._wired) return;
+  wireRunSmokeModalOnce._wired = true;
+  const btn = document.getElementById("confirmSmokeJobBtn");
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    const host = runSmokeHost;
+    const out = document.getElementById("smokeJobResult");
+    if (!host) {
+      if (out) out.textContent = "No host selected.";
+      return;
+    }
+    if (out) out.textContent = "Loading fixture meta…";
+    try {
+      const metaRes = await fetch("/api/v1/fixtures/package-command-smoke/meta", { credentials: "include" });
+      const metaText = await metaRes.text();
+      if (!metaRes.ok) {
+        if (out) out.textContent = "Fixture meta failed: HTTP " + metaRes.status + "\n" + metaText;
+        return;
+      }
+      const meta = JSON.parse(metaText);
+      const base = window.location.origin;
+      const artifactUrl = base + "/api/v1/agents/" + encodeURIComponent(host) + "/fixtures/package-command-smoke.zip";
+      const body = {
+        type: "package_command",
+        targets: { agent_ids: [host] },
+        command_ref: meta.command_ref,
+        package_version: meta.package_version,
+        package: {
+          package_key: meta.package_key,
+          artifact: {
+            kind: "zip",
+            url: artifactUrl,
+            sha256: meta.sha256,
+            size_bytes: meta.size_bytes,
+          },
+        },
+        entry: { relative_path: meta.entry_relative_path, kind: meta.entry_kind },
+        policy: { require_user_approval: false },
+        timeout_seconds: 300,
+        disruptive: false,
+      };
+      const jobRes = await fetch("/api/v1/jobs", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(body),
+      });
+      const jobText = await jobRes.text();
+      let jobPayload = {};
+      try {
+        jobPayload = JSON.parse(jobText);
+      } catch (_) {
+        jobPayload = {};
+      }
+      if (!jobRes.ok) {
+        if (out) {
+          out.textContent =
+            "Create job failed: HTTP " + jobRes.status + "\n" + (jobPayload.error || jobPayload.message || jobText);
+        }
+        setStatus("Smoke job: create failed", "err");
+        return;
+      }
+      const recentRes = await fetch("/api/v1/ui/jobs?limit=8", { credentials: "include" });
+      const recentText = await recentRes.text();
+      let recentPretty = recentText;
+      try {
+        recentPretty = JSON.stringify(JSON.parse(recentText), null, 2);
+      } catch (_) {
+        recentPretty = recentText;
+      }
+      if (out) {
+        out.textContent =
+          "Queued:\n" +
+          JSON.stringify(jobPayload, null, 2) +
+          "\n\nRecent jobs:\n" +
+          recentPretty;
+      }
+      setStatus("Smoke package job queued: " + (jobPayload.job_id || "?"), "ok");
+    } catch (e) {
+      if (out) out.textContent = "Error: " + (e && e.message ? e.message : e);
+      setStatus("Smoke job queue failed", "err");
+    }
+  });
+}
+
 async function load(opts) {
   if (loadInFlight) return loadInFlight;
   loadInFlight = (async () => {
@@ -884,6 +995,21 @@ document.addEventListener("click", (e) => {
       });
   }
 
+  const smokeBtn = t.closest(".queue-smoke-package-job");
+  if (smokeBtn) {
+    const host = smokeBtn.getAttribute("data-host") || "";
+    if (!host) return;
+    runSmokeHost = host;
+    const lbl = document.getElementById("smokeJobHostLabel");
+    if (lbl) lbl.textContent = host;
+    const out = document.getElementById("smokeJobResult");
+    if (out) out.textContent = "Click “Queue job” to POST /api/v1/jobs for this host.";
+    wireRunSmokeModalOnce();
+    const modal = ensureRunSmokeModal();
+    if (modal) modal.show();
+    return;
+  }
+
   if (t.classList.contains("delete-host")) {
     const host = t.getAttribute("data-host") || "";
     if (!host) return;
@@ -922,6 +1048,7 @@ tabButtons.forEach((btn) =>
 );
 
 wireEditModalOnce();
+wireRunSmokeModalOnce();
 load();
 setInterval(() => {
   load({ silent: true });
