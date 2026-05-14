@@ -146,6 +146,53 @@ function tailTextLines(text, lineCount) {
   return lines.slice(-lineCount).join("\n");
 }
 
+const JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS = 150;
+const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
+
+/** Deep clone job for API / stdout; drops internal counters. */
+function publicJobSnapshot(job) {
+  if (!job || !job.job_id) return null;
+  try {
+    const o = JSON.parse(JSON.stringify(job));
+    delete o._logPreviewPrinted;
+    return o;
+  } catch {
+    return null;
+  }
+}
+
+/** Snapshot for server console after a job reaches a terminal state (truncates log volume). */
+function buildJobRunHistoryConsoleRecord(job) {
+  const pub = publicJobSnapshot(job);
+  if (!pub) return null;
+  const logs = Array.isArray(pub.log_events) ? pub.log_events : [];
+  const dropped = Math.max(0, logs.length - JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS);
+  const slice = dropped ? logs.slice(-JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS) : logs;
+  const tail = slice.map((ev) => {
+    if (!ev || typeof ev !== "object") return ev;
+    const copy = { ...ev };
+    if (copy.text != null && String(copy.text).length > JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS) {
+      copy.text = String(copy.text).slice(0, JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS) + "\n…[truncated]";
+    }
+    return copy;
+  });
+  return {
+    ...pub,
+    log_events: tail,
+    log_chunks_omitted_from_console: dropped,
+  };
+}
+
+/** Job summary for host activity lists (drops log payload; keeps state timeline). */
+function summarizeJobForHostPanel(job) {
+  const o = publicJobSnapshot(job);
+  if (!o) return null;
+  const logCount = Array.isArray(o.log_events) ? o.log_events.length : 0;
+  delete o.log_events;
+  o.log_event_count = logCount;
+  return o;
+}
+
 class Store {
   constructor(opts) {
     const o = opts || {};
@@ -322,6 +369,20 @@ class Store {
       .slice(0, lim);
   }
 
+  getJobsForAgent(agentId, limit = 50) {
+    const lim = Math.max(1, Number(limit || 50));
+    const id = String(agentId || "").trim();
+    if (!id) return [];
+    const out = [];
+    for (const job of this.jobs.values()) {
+      if (!job.target_agent_ids || !job.target_agent_ids.includes(id)) continue;
+      out.push(job);
+    }
+    return out
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+      .slice(0, lim);
+  }
+
   getAssignmentsForAgent(agentId) {
     const out = [];
     const cursor = String(this.jobs.size);
@@ -419,6 +480,11 @@ class Store {
       `[jobs] ${jobId} agent=${agentId} done status=${st} exit_code=${job.exit_code} duration_s=${job.duration_seconds} log_chunks=${logChunks} reason=${job.reason || "-"}`,
     );
     this.markDirty();
+    const hist = buildJobRunHistoryConsoleRecord(job);
+    if (hist) {
+      // eslint-disable-next-line no-console
+      console.log(`[jobs-history] ${jobId} run summary (truncated logs on console; full job in store and GET /api/v1/ui/jobs/${jobId}):\n` + JSON.stringify(hist, null, 2));
+    }
     return { ok: true };
   }
 
@@ -1361,6 +1427,28 @@ async function main() {
         if (!(await authorizeUiRequest(req, res))) return;
         const limit = Number(url.searchParams.get("limit") || 50);
         return sendJson(res, 200, { jobs: store.getJobsListForDebug(limit), server_time: new Date().toISOString() });
+      }
+
+      const uiJobDetailMatch = pathname.match(/^\/api\/v1\/ui\/jobs\/([^/]+)$/);
+      if (method === "GET" && uiJobDetailMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const jobId = decodeURIComponent(uiJobDetailMatch[1]);
+        const job = store.getJob(jobId);
+        if (!job) return sendJson(res, 404, { error: "unknown_job", job_id: jobId });
+        return sendJson(res, 200, { job: publicJobSnapshot(job), server_time: new Date().toISOString() });
+      }
+
+      const uiAgentJobsMatch = pathname.match(/^\/api\/v1\/ui\/agents\/([^/]+)\/jobs$/);
+      if (method === "GET" && uiAgentJobsMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const agentId = decodeURIComponent(uiAgentJobsMatch[1]);
+        const limit = Number(url.searchParams.get("limit") || 50);
+        const full =
+          String(url.searchParams.get("full") || "").toLowerCase() === "1" ||
+          String(url.searchParams.get("full") || "").toLowerCase() === "true";
+        const jobs = store.getJobsForAgent(agentId, limit);
+        const out = full ? jobs.map((j) => publicJobSnapshot(j)) : jobs.map((j) => summarizeJobForHostPanel(j));
+        return sendJson(res, 200, { agent_id: agentId, jobs: out, server_time: new Date().toISOString() });
       }
 
       if (method === "GET" && pathname === "/api/v1/fixtures/package-command-smoke/meta") {

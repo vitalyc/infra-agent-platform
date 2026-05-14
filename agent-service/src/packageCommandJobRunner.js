@@ -77,6 +77,7 @@ async function postJson(requestJson, url, token, body, timeoutMs) {
  * @param {string} opts.controlToken
  * @param {function} opts.requestJson - (method, url, token, body, timeoutMs) => Promise
  * @param {number} opts.timeoutMs
+ * @param {object|null} [opts.localUiBridge]
  */
 async function runPackageCommandJob(opts) {
   const job = opts.job;
@@ -85,6 +86,7 @@ async function runPackageCommandJob(opts) {
   const token = opts.controlToken;
   const timeoutMs = Number(opts.timeoutMs || 30000);
   const requestJson = opts.requestJson;
+  const localUiBridge = opts.localUiBridge || null;
 
   const jobId = job.job_id;
   // eslint-disable-next-line no-console
@@ -96,11 +98,63 @@ async function runPackageCommandJob(opts) {
       agent_id: agentId,
       state: "awaiting_user",
       ts: new Date().toISOString(),
-      detail: { reason: "agent_ui_not_implemented_skip_run" },
+      detail: { reason: "awaiting_agent_ui" },
     }, timeoutMs);
-    // eslint-disable-next-line no-console
-    console.log(`[package-jobs] job=${jobId} skipped (require_user_approval)`);
-    return { skipped: true, reason: "require_user_approval" };
+    const approvalTimeoutSec =
+      policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 3600;
+    const approvalTimeoutMs = Math.max(10_000, Math.min(approvalTimeoutSec * 1000, 7 * 24 * 3600 * 1000));
+    if (!localUiBridge) {
+      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+        job_id: jobId,
+        agent_id: agentId,
+        state: "failed",
+        exit_code: null,
+        duration_seconds: 0,
+        cancelled: false,
+        reason: "agent_ui_bridge_missing",
+      }, timeoutMs);
+      // eslint-disable-next-line no-console
+      console.log(`[package-jobs] job=${jobId} failed (require_user_approval but no local UI bridge)`);
+      return { failed: true, reason: "agent_ui_bridge_missing" };
+    }
+    const decision = await localUiBridge.waitForPackageJobApproval(job, approvalTimeoutMs);
+    if (decision === "timeout") {
+      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+        job_id: jobId,
+        agent_id: agentId,
+        state: "failed",
+        exit_code: null,
+        duration_seconds: Math.floor(approvalTimeoutMs / 1000),
+        cancelled: false,
+        reason: "approval_timeout",
+      }, timeoutMs);
+      return { failed: true, reason: "approval_timeout" };
+    }
+    if (decision === "cancel") {
+      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+        job_id: jobId,
+        agent_id: agentId,
+        state: "user_rejected",
+        exit_code: null,
+        duration_seconds: 0,
+        cancelled: true,
+        reason: "user_rejected_in_agent_ui",
+      }, timeoutMs);
+      return { user_rejected: true };
+    }
+    if (decision === "defer") {
+      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+        job_id: jobId,
+        agent_id: agentId,
+        state: "deferred",
+        exit_code: null,
+        duration_seconds: 0,
+        cancelled: false,
+        reason: "deferred_in_agent_ui",
+      }, timeoutMs);
+      return { deferred: true };
+    }
+    // approve → continue
   }
 
   const t0 = Date.now();

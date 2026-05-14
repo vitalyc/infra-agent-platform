@@ -29,6 +29,15 @@ let editInstanceKey = "";
 let configModal = null;
 let runSmokeModal = null;
 let runSmokeHost = "";
+/** Rows for #packageJobCommandSelect: { package_key, command_ref, entry_relative_path, sha256, size_bytes, disruptive } */
+let packageJobSelectOptions = [];
+
+let hostActivityModal = null;
+let hostActivityAgentId = "";
+let hostLogTextAutoTimer = null;
+let hostLogTextLabelTimer = null;
+let hostLogTextAutoStartedAt = 0;
+const HOST_LOG_TEXT_AUTO_MS = 15000;
 
 const editProductInput = document.getElementById("editProduct");
 const editClientInput = document.getElementById("editClient");
@@ -324,7 +333,7 @@ function upsertHostsTable(hosts) {
         esc(luTime) +
         (luErrorMsg ? " | last_error: " + esc(luErrorMsg) : "") +
         "</span>" +
-        " <button type='button' class='btn btn-xs btn-sm btn-outline-secondary open-upload-log-viewer' data-host='" +
+        " <button type='button' class='btn btn-xs btn-sm btn-outline-secondary open-host-activity-modal' data-host='" +
         esc(h.agent_id || "") +
         "'>Details</button>";
       return {
@@ -339,7 +348,7 @@ function upsertHostsTable(hosts) {
         commands:
           "<button type='button' class='btn btn-xs btn-sm btn-outline-primary queue-smoke-package-job' data-host='" +
           esc(h.agent_id || "") +
-          "' title='Queue hello.bat smoke test'>Smoke job</button>",
+          "' title='Queue a command from commands/'>Package job</button>",
         delete:
           "<button type='button' class='btn btn-xs btn-sm btn-outline-danger delete-host' data-host='" +
           esc(h.agent_id || "") +
@@ -372,17 +381,6 @@ function upsertHostsTable(hosts) {
     hostsTable.draw(false);
   }
 }
-
-document.addEventListener("click", (e) => {
-  const t = e.target;
-  if (!(t instanceof HTMLElement)) return;
-  const btn = t.closest(".open-upload-log-viewer");
-  if (!(btn instanceof HTMLElement)) return;
-  const host = btn.getAttribute("data-host") || "";
-  const u = new URL("/log-upload-viewer", window.location.origin);
-  if (host) u.searchParams.set("agent_id", host);
-  window.open(u.toString(), "_blank");
-});
 
 function upsertServicesTable(services) {
   const rows = (services || [])
@@ -691,6 +689,79 @@ function openConfigModal(opts) {
   modal.show();
 }
 
+async function loadPackageJobCommandsForModal() {
+  const sel = document.getElementById("packageJobCommandSelect");
+  if (!sel) return;
+  sel.innerHTML = "";
+  packageJobSelectOptions = [];
+  const optLoad = document.createElement("option");
+  optLoad.value = "";
+  optLoad.textContent = "Loading catalog…";
+  sel.appendChild(optLoad);
+  sel.disabled = true;
+  try {
+    const pr = await fetch("/api/v1/packages", { credentials: "include" });
+    const prText = await pr.text();
+    if (!pr.ok) throw new Error("GET /packages HTTP " + pr.status + " " + prText.slice(0, 240));
+    const pdata = JSON.parse(prText);
+    const packages = Array.isArray(pdata.packages) ? pdata.packages : [];
+    const zipPackages = packages.filter((p) => p && p.kind === "zip" && p.package_key);
+    const rows = [];
+    for (const p of zipPackages) {
+      const key = String(p.package_key);
+      const [cRes, mRes] = await Promise.all([
+        fetch("/api/v1/packages/" + encodeURIComponent(key) + "/commands", { credentials: "include" }),
+        fetch("/api/v1/packages/" + encodeURIComponent(key) + "/artifact-meta", { credentials: "include" }),
+      ]);
+      const cText = await cRes.text();
+      const mText = await mRes.text();
+      if (!cRes.ok || !mRes.ok) continue;
+      const cdata = JSON.parse(cText);
+      const mdata = JSON.parse(mText);
+      const cmds = Array.isArray(cdata.commands) ? cdata.commands : [];
+      for (const cmd of cmds) {
+        if (!cmd || !cmd.command_ref || !cmd.entry_relative_path) continue;
+        rows.push({
+          package_key: key,
+          command_ref: String(cmd.command_ref),
+          entry_relative_path: String(cmd.entry_relative_path),
+          sha256: String(mdata.sha256 || ""),
+          size_bytes: mdata.size_bytes != null ? Number(mdata.size_bytes) : null,
+          disruptive: Boolean(cmd.disruptive),
+        });
+      }
+    }
+    packageJobSelectOptions = rows;
+    sel.innerHTML = "";
+    if (!rows.length) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = "(No commands — add commands/*.zip with root-level .exe/.bat/.cmd)";
+      sel.appendChild(o);
+      sel.disabled = true;
+      return;
+    }
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select a command…";
+    sel.appendChild(placeholder);
+    rows.forEach((row, idx) => {
+      const o = document.createElement("option");
+      o.value = String(idx);
+      o.textContent = row.command_ref + "  ← " + row.entry_relative_path;
+      sel.appendChild(o);
+    });
+    sel.disabled = false;
+  } catch (e) {
+    sel.innerHTML = "";
+    const o = document.createElement("option");
+    o.value = "";
+    o.textContent = "Catalog error: " + (e && e.message ? e.message : e);
+    sel.appendChild(o);
+    sel.disabled = true;
+  }
+}
+
 function ensureRunSmokeModal() {
   if (runSmokeModal) return runSmokeModal;
   const el = document.getElementById("runSmokeCommandModal");
@@ -711,35 +782,49 @@ function wireRunSmokeModalOnce() {
       if (out) out.textContent = "No host selected.";
       return;
     }
-    if (out) out.textContent = "Loading fixture meta…";
+    if (out) out.textContent = "";
+    const sel = document.getElementById("packageJobCommandSelect");
+    const rawIdx = sel && sel.value !== "" && sel.value != null ? Number(sel.value) : NaN;
+    const choice = Number.isFinite(rawIdx) && packageJobSelectOptions[rawIdx] ? packageJobSelectOptions[rawIdx] : null;
+    if (!choice || !choice.sha256) {
+      if (out) out.textContent = "Select a command from the list.";
+      setStatus("Package job: select a command", "err");
+      return;
+    }
+    if (out) out.textContent = "Queueing job…";
     try {
-      const metaRes = await fetch("/api/v1/fixtures/package-command-smoke/meta", { credentials: "include" });
-      const metaText = await metaRes.text();
-      if (!metaRes.ok) {
-        if (out) out.textContent = "Fixture meta failed: HTTP " + metaRes.status + "\n" + metaText;
-        return;
-      }
-      const meta = JSON.parse(metaText);
+      const rel = String(choice.entry_relative_path || "");
+      const dot = rel.lastIndexOf(".");
+      const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : "";
+      const entryKind = ext === ".bat" || ext === ".cmd" ? "bat_cmd" : "exe";
       const base = window.location.origin;
-      const artifactUrl = base + "/api/v1/agents/" + encodeURIComponent(host) + "/fixtures/package-command-smoke.zip";
+      const artifactUrl =
+        base +
+        "/api/v1/agents/" +
+        encodeURIComponent(host) +
+        "/command-bundles/" +
+        encodeURIComponent(choice.package_key) +
+        ".zip";
       const body = {
         type: "package_command",
         targets: { agent_ids: [host] },
-        command_ref: meta.command_ref,
-        package_version: meta.package_version,
+        command_ref: choice.command_ref,
+        package_version: "catalog",
         package: {
-          package_key: meta.package_key,
+          package_key: choice.package_key,
           artifact: {
             kind: "zip",
             url: artifactUrl,
-            sha256: meta.sha256,
-            size_bytes: meta.size_bytes,
+            sha256: choice.sha256,
+            size_bytes: Number.isFinite(choice.size_bytes) ? choice.size_bytes : null,
           },
         },
-        entry: { relative_path: meta.entry_relative_path, kind: meta.entry_kind },
-        policy: { require_user_approval: false },
+        entry: { relative_path: choice.entry_relative_path, kind: entryKind },
+        policy: {
+          require_user_approval: !!(document.getElementById("packageJobRequireApproval") && document.getElementById("packageJobRequireApproval").checked),
+        },
         timeout_seconds: 300,
-        disruptive: false,
+        disruptive: Boolean(choice.disruptive),
       };
       const jobRes = await fetch("/api/v1/jobs", {
         method: "POST",
@@ -759,7 +844,7 @@ function wireRunSmokeModalOnce() {
           out.textContent =
             "Create job failed: HTTP " + jobRes.status + "\n" + (jobPayload.error || jobPayload.message || jobText);
         }
-        setStatus("Smoke job: create failed", "err");
+        setStatus("Package job: create failed", "err");
         return;
       }
       const recentRes = await fetch("/api/v1/ui/jobs?limit=8", { credentials: "include" });
@@ -770,19 +855,294 @@ function wireRunSmokeModalOnce() {
       } catch (_) {
         recentPretty = recentText;
       }
+      const jobId = jobPayload.job_id || "";
+      let thisJobPretty = "";
+      if (jobId) {
+        const detailUrl = "/api/v1/ui/jobs/" + encodeURIComponent(jobId);
+        const qRes = await fetch(detailUrl, { credentials: "include" });
+        const qText = await qRes.text();
+        try {
+          const qj = JSON.parse(qText);
+          const found = qj && qj.job ? qj.job : null;
+          thisJobPretty =
+            "\n\nFull job (GET " +
+            detailUrl +
+            "):\n" +
+            (found ? JSON.stringify(found, null, 2) : qText.slice(0, 2000));
+        } catch (_) {
+          thisJobPretty = "\n\nFull job: (parse error)\n" + qText.slice(0, 400);
+        }
+      }
       if (out) {
         out.textContent =
           "Queued:\n" +
           JSON.stringify(jobPayload, null, 2) +
+          thisJobPretty +
           "\n\nRecent jobs:\n" +
           recentPretty;
       }
-      setStatus("Smoke package job queued: " + (jobPayload.job_id || "?"), "ok");
+      setStatus("Package job queued: " + (jobPayload.job_id || "?"), "ok");
     } catch (e) {
       if (out) out.textContent = "Error: " + (e && e.message ? e.message : e);
-      setStatus("Smoke job queue failed", "err");
+      setStatus("Package job queue failed", "err");
     }
   });
+}
+
+function formatHostJobsOverviewText(jobs) {
+  if (!Array.isArray(jobs) || !jobs.length) {
+    return "(No package_command jobs targeted at this host yet.)";
+  }
+  return jobs
+    .map((j) => {
+      const lines = [];
+      lines.push("━━ " + (j.job_id || "?") + "  status=" + (j.status || "?") + "  ref=" + (j.command_ref || ""));
+      lines.push("  created: " + (j.created_at || "-"));
+      const states = Array.isArray(j.state_events) ? j.state_events : [];
+      if (states.length) {
+        lines.push("  state updates:");
+        states.forEach((s) => {
+          const det = s.detail && typeof s.detail === "object" && Object.keys(s.detail).length ? " " + JSON.stringify(s.detail) : "";
+          lines.push("    • " + (s.at || "") + " → " + (s.state || "") + det);
+        });
+      } else {
+        lines.push("  state updates: (none yet)");
+      }
+      lines.push(
+        "  last_updated: " +
+          (j.updated_at || "-") +
+          "  finished_at: " +
+          (j.result_at || "-") +
+          "  exit_code=" +
+          (j.exit_code != null ? j.exit_code : "-") +
+          "  reason=" +
+          (j.reason || "-"),
+      );
+      lines.push("  log_chunks: " + (j.log_event_count != null ? j.log_event_count : "?"));
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}
+
+function stopHostLogTextAuto() {
+  if (hostLogTextAutoTimer) clearInterval(hostLogTextAutoTimer);
+  if (hostLogTextLabelTimer) clearInterval(hostLogTextLabelTimer);
+  hostLogTextAutoTimer = null;
+  hostLogTextLabelTimer = null;
+  const statusLabel = document.getElementById("hostLogTextStatusLabel");
+  if (statusLabel) statusLabel.textContent = "";
+}
+
+function startHostLogTextAuto() {
+  stopHostLogTextAuto();
+  hostLogTextAutoStartedAt = Date.now();
+  hostLogTextAutoTimer = setInterval(() => {
+    hostLogTextAutoStartedAt = Date.now();
+    loadHostLogTextPanel().catch(() => {});
+  }, HOST_LOG_TEXT_AUTO_MS);
+  hostLogTextLabelTimer = setInterval(() => {
+    const statusLabel = document.getElementById("hostLogTextStatusLabel");
+    if (!statusLabel) return;
+    const sec = Math.max(0, Math.ceil((HOST_LOG_TEXT_AUTO_MS - (Date.now() - hostLogTextAutoStartedAt)) / 1000));
+    statusLabel.textContent = "next refresh in " + sec + "s";
+  }, 250);
+}
+
+async function loadHostLogTextPanel() {
+  const agentId = hostActivityAgentId;
+  const typeEl = document.getElementById("hostLogTextTypeSel");
+  const modeEl = document.getElementById("hostLogTextModeSel");
+  const linesEl = document.getElementById("hostLogTextLinesInp");
+  const body = document.getElementById("hostLogTextBody");
+  if (!typeEl || !modeEl || !linesEl || !body) return;
+  const type = String(typeEl.value || "host_events");
+  const mode = String(modeEl.value || "tail");
+  const lines = Math.max(1, Math.min(10000, Number(linesEl.value || 200)));
+  if (type === "host_events" && !agentId) {
+    body.textContent = "agent_id is required for host_events.";
+    return;
+  }
+  const qs = new URLSearchParams({ type, mode, lines: String(lines), format: "json" });
+  if (agentId) qs.set("agent_id", agentId);
+  try {
+    const res = await fetch("/api/v1/log-text?" + qs.toString(), { credentials: "include" });
+    let payload = {};
+    try {
+      payload = await res.json();
+    } catch (_) {
+      payload = {};
+    }
+    if (!res.ok) throw new Error(payload.error || payload.message || ("HTTP " + res.status));
+    body.textContent = String(payload.content != null ? payload.content : "");
+  } catch (e) {
+    body.textContent = "Load failed: " + (e && e.message ? e.message : e);
+  }
+}
+
+async function loadHostJobDetail(jobId) {
+  const detail = document.getElementById("hostJobsDetailPre");
+  if (!detail) return;
+  const jid = String(jobId || "").trim();
+  if (!jid) {
+    detail.textContent = "Select a job above.";
+    return;
+  }
+  detail.textContent = "Loading…";
+  try {
+    const res = await fetch("/api/v1/ui/jobs/" + encodeURIComponent(jid), { credentials: "include" });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      data = {};
+    }
+    if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
+    detail.textContent = JSON.stringify(data.job != null ? data.job : data, null, 2);
+  } catch (e) {
+    detail.textContent = "Error: " + (e && e.message ? e.message : e);
+  }
+}
+
+async function loadHostJobsPanel() {
+  const agentId = hostActivityAgentId;
+  const statusEl = document.getElementById("hostJobsStatusLabel");
+  const overview = document.getElementById("hostJobsOverviewPre");
+  const sel = document.getElementById("hostJobsSelect");
+  const detail = document.getElementById("hostJobsDetailPre");
+  if (!agentId || !sel || !overview) return;
+  const prev = sel.value || "";
+  if (statusEl) statusEl.textContent = "Loading…";
+  try {
+    const res = await fetch("/api/v1/ui/agents/" + encodeURIComponent(agentId) + "/jobs?limit=40", { credentials: "include" });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      data = {};
+    }
+    if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    overview.textContent = formatHostJobsOverviewText(jobs);
+    sel.innerHTML = "";
+    const ph = document.createElement("option");
+    ph.value = "";
+    ph.textContent = jobs.length ? "Select a job…" : "(no jobs for this host)";
+    sel.appendChild(ph);
+    jobs.forEach((j) => {
+      if (!j || !j.job_id) return;
+      const o = document.createElement("option");
+      o.value = j.job_id;
+      o.textContent =
+        j.job_id +
+        " | " +
+        (j.status || "?") +
+        " | " +
+        (j.command_ref || "") +
+        " | " +
+        String(j.created_at || "").slice(0, 19);
+      sel.appendChild(o);
+    });
+    sel.disabled = !jobs.length;
+    if (prev && Array.from(sel.options).some((opt) => opt.value === prev)) sel.value = prev;
+    else sel.value = "";
+    if (detail) detail.textContent = sel.value ? "Loading…" : "Select a job above.";
+    if (sel.value) await loadHostJobDetail(sel.value);
+    else if (detail) detail.textContent = "Select a job above.";
+    if (statusEl) statusEl.textContent = jobs.length ? jobs.length + " job(s)" : "No jobs";
+  } catch (e) {
+    overview.textContent = "Error: " + (e && e.message ? e.message : e);
+    if (statusEl) statusEl.textContent = "Error";
+    sel.innerHTML = "";
+    const o = document.createElement("option");
+    o.value = "";
+    o.textContent = "(failed)";
+    sel.appendChild(o);
+    sel.disabled = true;
+    if (detail) detail.textContent = "";
+  }
+}
+
+function ensureHostActivityModal() {
+  if (hostActivityModal) return hostActivityModal;
+  const el = document.getElementById("hostActivityModal");
+  if (!el) return null;
+  hostActivityModal = new bootstrap.Modal(el);
+  return hostActivityModal;
+}
+
+function openHostActivityModal(agentId) {
+  const id = String(agentId || "").trim();
+  if (!id) return;
+  hostActivityAgentId = id;
+  stopHostLogTextAuto();
+  const autoT = document.getElementById("hostLogTextAutoToggle");
+  if (autoT) autoT.checked = false;
+  const lbl = document.getElementById("hostActivityHostLabel");
+  if (lbl) lbl.textContent = id;
+  const link = document.getElementById("hostActivityOpenTabLink");
+  if (link) {
+    const u = new URL("/log-upload-viewer", window.location.origin);
+    u.searchParams.set("agent_id", id);
+    link.href = u.toString();
+  }
+  wireHostActivityModalOnce();
+  const modal = ensureHostActivityModal();
+  loadHostLogTextPanel().catch(() => {});
+  loadHostJobsPanel().catch(() => {});
+  if (modal) modal.show();
+}
+
+function wireHostActivityModalOnce() {
+  if (wireHostActivityModalOnce._wired) return;
+  wireHostActivityModalOnce._wired = true;
+  const modalEl = document.getElementById("hostActivityModal");
+  if (modalEl) {
+    modalEl.addEventListener("hidden.bs.modal", () => {
+      stopHostLogTextAuto();
+    });
+  }
+  const loadBtn = document.getElementById("hostLogTextLoadBtn");
+  if (loadBtn) {
+    loadBtn.addEventListener("click", () => {
+      loadHostLogTextPanel().catch(() => {});
+    });
+  }
+  const autoToggle = document.getElementById("hostLogTextAutoToggle");
+  if (autoToggle) {
+    autoToggle.addEventListener("change", () => {
+      if (autoToggle.checked) startHostLogTextAuto();
+      else stopHostLogTextAuto();
+    });
+  }
+  const typeSel = document.getElementById("hostLogTextTypeSel");
+  if (typeSel) {
+    typeSel.addEventListener("change", () => {
+      if (String(typeSel.value || "") === "host_events" && !hostActivityAgentId) {
+        const statusLabel = document.getElementById("hostLogTextStatusLabel");
+        if (statusLabel) statusLabel.textContent = "host_events requires agent";
+      }
+    });
+  }
+  const jobsRefresh = document.getElementById("hostJobsRefreshBtn");
+  if (jobsRefresh) {
+    jobsRefresh.addEventListener("click", () => {
+      loadHostJobsPanel().catch(() => {});
+    });
+  }
+  const jobsSel = document.getElementById("hostJobsSelect");
+  if (jobsSel) {
+    jobsSel.addEventListener("change", () => {
+      loadHostJobDetail(jobsSel.value).catch(() => {});
+    });
+  }
+  const jobTabBtn = document.getElementById("host-tab-jobs");
+  if (jobTabBtn) {
+    jobTabBtn.addEventListener("shown.bs.tab", () => {
+      if (hostActivityAgentId) loadHostJobsPanel().catch(() => {});
+    });
+  }
 }
 
 async function load(opts) {
@@ -917,6 +1277,14 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const hostActBtn = t.closest(".open-host-activity-modal");
+  if (hostActBtn) {
+    const host = hostActBtn.getAttribute("data-host") || "";
+    if (!host) return;
+    openHostActivityModal(host);
+    return;
+  }
+
   if (t.classList.contains("edit-service")) {
     const host = t.getAttribute("data-host") || "";
     const service = t.getAttribute("data-service") || "";
@@ -1003,10 +1371,12 @@ document.addEventListener("click", (e) => {
     const lbl = document.getElementById("smokeJobHostLabel");
     if (lbl) lbl.textContent = host;
     const out = document.getElementById("smokeJobResult");
-    if (out) out.textContent = "Click “Queue job” to POST /api/v1/jobs for this host.";
+    if (out) out.textContent = "Loading command catalog…";
     wireRunSmokeModalOnce();
     const modal = ensureRunSmokeModal();
-    if (modal) modal.show();
+    loadPackageJobCommandsForModal().then(() => {
+      if (modal) modal.show();
+    });
     return;
   }
 
@@ -1049,6 +1419,7 @@ tabButtons.forEach((btn) =>
 
 wireEditModalOnce();
 wireRunSmokeModalOnce();
+wireHostActivityModalOnce();
 load();
 setInterval(() => {
   load({ silent: true });

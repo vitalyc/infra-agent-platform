@@ -132,6 +132,7 @@ Transitions and **whether download starts before user approval** should be a **p
 5. **Local HTTP for agent-ui** (loopback, bearer token)  
    - Align with `agent-ui/docs/architecture.md`:  
      - `GET /v1/ui/pending-actions`  
+     - `POST /v1/ui/postpone-queue` (snooze entire queue in UI; control plane unchanged)  
      - `POST /v1/ui/actions/{id}/approve`  
      - `POST /v1/ui/actions/{id}/cancel`  
      - optional: `defer`, restart-related endpoints when shared with restart jobs  

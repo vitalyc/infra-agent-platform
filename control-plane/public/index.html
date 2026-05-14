@@ -144,21 +144,98 @@
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
-          <h5 class="modal-title" id="runSmokeCommandModalLabel">Queue smoke package job</h5>
+          <h5 class="modal-title" id="runSmokeCommandModalLabel">Queue package job</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
         <div class="modal-body">
           <p class="small mb-2">Host <strong id="smokeJobHostLabel"></strong></p>
           <p class="small text-muted mb-2">
-            Queues a <code>package_command</code> job that downloads <code>package-command-smoke.zip</code> from this control plane
-            (authenticated as the agent) and runs <code>hello.bat</code>. Requires <code>agent-service</code> with
-            <code>CONTROL_PLANE_BASE_URL</code> set and package job polling enabled.
+            Commands come from <code>commands/*.zip</code> on the control-plane host (<code>CONTROL_PLANE_COMMANDS_DIR</code>).
+            The agent downloads the bundle with its control token and runs the selected entry. Requires
+            <code>agent-service</code> with <code>CONTROL_PLANE_BASE_URL</code> and package job polling.
           </p>
+          <div class="mb-2">
+            <label for="packageJobCommandSelect" class="form-label small mb-1">Command</label>
+            <select class="form-select form-select-sm" id="packageJobCommandSelect" disabled>
+              <option value="">Open dialog to load catalog…</option>
+            </select>
+          </div>
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" id="packageJobRequireApproval" />
+            <label class="form-check-label small" for="packageJobRequireApproval">
+              Require approval on host (<code>agent-ui</code> at <code>http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>)
+            </label>
+          </div>
           <pre id="smokeJobResult" class="small border rounded p-2 bg-light mb-0" style="max-height: 220px; overflow: auto;"></pre>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
           <button type="button" class="btn btn-sm btn-primary" id="confirmSmokeJobBtn">Queue job</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal fade" id="hostActivityModal" tabindex="-1" aria-labelledby="hostActivityModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="hostActivityModalLabel">Host activity — <span id="hostActivityHostLabel"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted mb-2">
+            <a id="hostActivityOpenTabLink" href="/log-upload-viewer" target="_blank" rel="noopener noreferrer">Open log upload viewer in new tab</a>
+          </p>
+          <ul class="nav nav-tabs" id="hostActivityTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+              <button class="nav-link active" id="host-tab-log" data-bs-toggle="tab" data-bs-target="#host-pane-log" type="button" role="tab" aria-controls="host-pane-log" aria-selected="true">Log upload viewer</button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button class="nav-link" id="host-tab-jobs" data-bs-toggle="tab" data-bs-target="#host-pane-jobs" type="button" role="tab" aria-controls="host-pane-jobs" aria-selected="false">Job runs</button>
+            </li>
+          </ul>
+          <div class="tab-content border border-top-0 rounded-bottom p-3" id="hostActivityTabContent">
+            <div class="tab-pane fade show active" id="host-pane-log" role="tabpanel" aria-labelledby="host-tab-log" tabindex="0">
+              <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                <label class="small mb-0" for="hostLogTextTypeSel">Type</label>
+                <select id="hostLogTextTypeSel" class="form-select form-select-sm" style="width:auto;">
+                  <option value="host_events" selected>host_events</option>
+                  <option value="file_upload">file_upload</option>
+                  <option value="server">server</option>
+                </select>
+                <label class="small mb-0" for="hostLogTextModeSel">Mode</label>
+                <select id="hostLogTextModeSel" class="form-select form-select-sm" style="width:auto;">
+                  <option value="tail" selected>tail</option>
+                  <option value="full">full</option>
+                </select>
+                <label class="small mb-0" for="hostLogTextLinesInp">Lines</label>
+                <input type="number" id="hostLogTextLinesInp" class="form-control form-control-sm" value="200" min="1" max="10000" style="width:100px;" />
+                <button type="button" class="btn btn-sm btn-primary" id="hostLogTextLoadBtn">Load</button>
+                <div class="form-check form-switch ms-1">
+                  <input class="form-check-input" type="checkbox" id="hostLogTextAutoToggle" />
+                  <label class="form-check-label small" for="hostLogTextAutoToggle">Auto refresh</label>
+                </div>
+                <span id="hostLogTextStatusLabel" class="small text-muted"></span>
+              </div>
+              <pre id="hostLogTextBody" class="small border rounded p-2 bg-light mb-0" style="max-height: 420px; overflow: auto;">—</pre>
+            </div>
+            <div class="tab-pane fade" id="host-pane-jobs" role="tabpanel" aria-labelledby="host-tab-jobs" tabindex="0">
+              <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                <button type="button" class="btn btn-sm btn-outline-primary" id="hostJobsRefreshBtn">Refresh job list</button>
+                <span id="hostJobsStatusLabel" class="small text-muted"></span>
+              </div>
+              <label class="form-label small mb-1">Queued / state updates (per job)</label>
+              <pre id="hostJobsOverviewPre" class="small border rounded p-2 bg-light mb-2" style="max-height: 220px; overflow: auto;">—</pre>
+              <label for="hostJobsSelect" class="form-label small mb-1">Full job record (includes stdout/stderr chunks)</label>
+              <select class="form-select form-select-sm mb-2" id="hostJobsSelect" disabled>
+                <option value="">Load list first…</option>
+              </select>
+              <pre id="hostJobsDetailPre" class="small border rounded p-2 bg-light mb-0" style="max-height: 360px; overflow: auto;">Select a job above.</pre>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
         </div>
       </div>
     </div>

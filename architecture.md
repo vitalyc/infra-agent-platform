@@ -94,13 +94,13 @@ Responsibilities:
 
 ### 3. `agent-ui`
 
-Windows-only helper started at user logon.
+Windows-friendly helper (browser UI in MVP) used when a job sets **`require_user_approval`**.
 
 Responsibilities:
 
 - display pending disruptive actions to the logged-in user
 - allow approve, defer, cancel, and restart abort actions
-- talk only to local `agent-service`
+- talk only to local `agent-service` (`http://127.0.0.1:<AGENT_LOCAL_PORT>/v1/ui/` — see `agent-ui/docs/architecture.md`)
 
 ### 4. `control-plane`
 

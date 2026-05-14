@@ -95,27 +95,27 @@ Example (tail, plain text):
 ```powershell
 Invoke-RestMethod -Method Get `
   -Uri "http://127.0.0.1:8090/api/v1/debug/hosts" `
-  -Headers @{ Authorization = "Bearer debug-token" }
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" }
 
 Invoke-RestMethod -Method Get `
   -Uri "http://127.0.0.1:8090/api/v1/hosts/summary" `
-  -Headers @{ Authorization = "Bearer debug-token" }
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" }
 
 Invoke-RestMethod -Method Put `
   -Uri "http://127.0.0.1:8090/api/v1/agents/Host1/tags" `
-  -Headers @{ Authorization = "Bearer debug-token" } `
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" } `
   -ContentType "application/json" `
   -Body '{"tags":{"environment":"prod","role":"render","name":"host1-main"}}'
 
 Invoke-RestMethod -Method Put `
   -Uri "http://127.0.0.1:8090/api/v1/agents/Host1/services/tags" `
-  -Headers @{ Authorization = "Bearer debug-token" } `
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" } `
   -ContentType "application/json" `
   -Body '{"service_type":"RenderBox","instance_key":"C:\\RBJobber","tags":{"environment":"prod","role":"render","name":"rb-main"}}'
 
 Invoke-RestMethod -Method Put `
   -Uri "http://127.0.0.1:8090/api/v1/agents/Host1/services/metadata" `
-  -Headers @{ Authorization = "Bearer debug-token" } `
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" } `
   -ContentType "application/json" `
   -Body '{"service_type":"RenderBox","instance_key":"C:\\RBJobber","group":{"product":"RenderSuite","client":"ClientA"},"links":[{"label":"Service UI","url":"https://example.local/renderbox"},{"label":"Grafana","url":"https://grafana.local/d/renderbox"}]}'
 ```

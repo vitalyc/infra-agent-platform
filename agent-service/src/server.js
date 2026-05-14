@@ -1,11 +1,13 @@
 const http = require("http");
 const https = require("https");
 const os = require("os");
+const fs = require("fs");
 const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
 const { runPackageCommandJob } = require("./packageCommandJobRunner");
+const { LocalUiBridge } = require("./localUiBridge");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -30,6 +32,27 @@ function sendJson(res, status, obj) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Content-Length", payload.length);
   res.end(payload);
+}
+
+function getBearerTokenHeader(req) {
+  const auth = req.headers && req.headers.authorization ? String(req.headers.authorization) : "";
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : "";
+}
+
+function isLoopbackSocket(req) {
+  const ra = req.socket && req.socket.remoteAddress ? String(req.socket.remoteAddress) : "";
+  return ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
+}
+
+function allowAgentUi(req, expectedBearer) {
+  if (!isLoopbackSocket(req)) return false;
+  if (!expectedBearer) return true;
+  return getBearerTokenHeader(req) === expectedBearer;
+}
+
+function agentUiPublicDir() {
+  return path.join(__dirname, "..", "..", "agent-ui", "public");
 }
 
 function requestJson(method, urlString, token, body, timeoutMs) {
@@ -261,6 +284,7 @@ async function main() {
         controlToken,
         requestJson,
         timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+        localUiBridge,
       });
       // eslint-disable-next-line no-console
       console.log("[package-jobs] finished job " + pkgJob.job_id);
@@ -450,6 +474,104 @@ async function main() {
     }
   }
 
+  const localUiBridge = new LocalUiBridge();
+  const agentUiBearer = String(config.AGENT_UI_BEARER_TOKEN || "").trim();
+
+  function allowUiLoopback(req) {
+    return isLoopbackSocket(req);
+  }
+
+  function allowUiApi(req) {
+    if (!isLoopbackSocket(req)) return false;
+    if (!agentUiBearer) return true;
+    return getBearerTokenHeader(req) === agentUiBearer;
+  }
+
+  function serveAgentUiStatic(res, pathnameUrl) {
+    const base = agentUiPublicDir();
+    let rel = pathnameUrl.replace(/^\/v1\/ui\/?/, "");
+    if (!rel || rel === "") rel = "index.html";
+    if (rel.includes("..") || rel.includes("\\")) return sendJson(res, 404, { error: "not_found" });
+    const full = path.resolve(path.join(base, rel));
+    const baseResolved = path.resolve(base);
+    if (!full.startsWith(baseResolved + path.sep) && full !== baseResolved) return sendJson(res, 404, { error: "not_found" });
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return sendJson(res, 404, { error: "not_found" });
+    const ext = path.extname(full).toLowerCase();
+    let text = fs.readFileSync(full, "utf8");
+    if (ext === ".html") {
+      const bootstrap = JSON.stringify({ bearer_token: agentUiBearer || null, agent_id: agentId });
+      text = text.replace("__AGENT_UI_BOOTSTRAP_JSON__", bootstrap);
+    }
+    const types = {
+      ".html": "text/html; charset=utf-8",
+      ".js": "application/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+    };
+    const ct = types[ext] || "application/octet-stream";
+    const buf = Buffer.from(text, "utf8");
+    res.statusCode = 200;
+    res.setHeader("Content-Type", ct);
+    res.setHeader("Content-Length", buf.length);
+    res.setHeader("Cache-Control", "no-store");
+    return res.end(buf);
+  }
+
+  async function fetchQueuedPackageJobsFromControlPlane() {
+    if (!controlPlaneBaseUrl) return [];
+    try {
+      await ensureEnrolled();
+      const data = await requestJson(
+        "GET",
+        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+        controlToken,
+        null,
+        controlPlaneTimeoutMs,
+      );
+      if (data && data.control_token) controlToken = data.control_token;
+      const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
+      return jobs
+        .filter((j) => j && j.type === "package_command")
+        .map((j) => ({
+          job_id: j.job_id,
+          command_ref: j.command_ref || null,
+          disruptive: Boolean(j.disruptive),
+          created_at: j.created_at || null,
+          package_key: j.package && j.package.package_key ? j.package.package_key : null,
+          ui_status: "queued_on_control_plane",
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function buildPendingActionsResponse() {
+    const st = localUiBridge.getPendingState();
+    let queued_package_jobs = await fetchQueuedPackageJobsFromControlPlane();
+    const activeUiJobIds = new Set((st.actions || []).map((a) => String(a.job_id || "")).filter(Boolean));
+    queued_package_jobs = queued_package_jobs.filter((q) => !activeUiJobIds.has(String(q.job_id)));
+
+    const awaiting_ui_count = st.awaiting_count;
+    const queued_control_plane_count = queued_package_jobs.length;
+    const total_package_backlog = awaiting_ui_count + queued_control_plane_count;
+    const backlogFingerprint = [
+      ...Array.from(activeUiJobIds),
+      ...queued_package_jobs.map((q) => String(q.job_id)),
+    ]
+      .filter(Boolean)
+      .sort()
+      .join("|");
+
+    return {
+      ...st,
+      queued_package_jobs,
+      awaiting_ui_count,
+      queued_control_plane_count,
+      total_package_backlog,
+      awaiting_count: total_package_backlog,
+      awaiting_fingerprint: backlogFingerprint,
+    };
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const method = (req.method || "").toUpperCase();
@@ -498,6 +620,60 @@ async function main() {
           last_run: logUploader.lastRun,
           last_error: logUploader.lastError,
         });
+      }
+
+      if (method === "GET" && pathname === "/v1/ui/pending-actions") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const payload = await buildPendingActionsResponse();
+        return sendJson(res, 200, { ...payload, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && (pathname === "/v1/ui" || pathname === "/v1/ui/" || pathname.startsWith("/v1/ui/"))) {
+        if (!allowUiLoopback(req)) return sendJson(res, 403, { error: "forbidden" });
+        return serveAgentUiStatic(res, pathname);
+      }
+
+      if (method === "POST" && pathname === "/v1/ui/postpone-queue") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        let raw = "";
+        try {
+          raw = await readRequestBody(req);
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "payload_too_large") return sendJson(res, 413, { error: "payload_too_large" });
+          throw e;
+        }
+        let minutes = 10;
+        try {
+          const p = raw ? JSON.parse(raw) : {};
+          if (p && p.minutes != null) minutes = Number(p.minutes);
+        } catch (_) {
+          minutes = 10;
+        }
+        const result = localUiBridge.postponeEntireQueue(minutes);
+        if (!result.ok) {
+          return sendJson(res, 400, { error: result.error || "postpone_failed" });
+        }
+        const m = Math.max(1, Math.min(120, Number.isFinite(minutes) ? minutes : 10));
+        return sendJson(res, 200, {
+          ok: true,
+          postponed_minutes: m,
+          postponed_until: result.postponed_until,
+          awaiting_count: result.awaiting_count,
+        });
+      }
+
+      const uiActionPost = pathname.match(/^\/v1\/ui\/actions\/([^/]+)\/(approve|cancel|defer)$/);
+      if (method === "POST" && uiActionPost) {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const actionId = decodeURIComponent(uiActionPost[1]);
+        const verb = uiActionPost[2];
+        let ok = false;
+        if (verb === "approve") ok = localUiBridge.approve(actionId);
+        else if (verb === "cancel") ok = localUiBridge.cancel(actionId);
+        else ok = localUiBridge.defer(actionId);
+        if (!ok) return sendJson(res, 404, { error: "unknown_action", action_id: actionId });
+        return sendJson(res, 200, { ok: true, action_id: actionId, decision: verb });
       }
 
       // Only allow POST with JSON for the app endpoints.
@@ -558,6 +734,8 @@ async function main() {
   server.listen(port, host, () => {
     // eslint-disable-next-line no-console
     console.log(`agent-service listening on http://${host}:${port} (loopback only)`);
+    // eslint-disable-next-line no-console
+    console.log(`[agent-ui] open http://${host}:${port}/v1/ui/ when jobs use require_user_approval (API needs Bearer if AGENT_UI_BEARER_TOKEN is set)`);
     // eslint-disable-next-line no-console
     console.log(`agent-service pid=${process.pid}`);
     // eslint-disable-next-line no-console
