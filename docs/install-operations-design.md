@@ -168,14 +168,14 @@ Transitions and **whether download starts before user approval** should be a **p
 
 ### Phase B — control-plane MVP
 
-- Persist jobs and events (storage choice aligned with existing control-plane patterns).  
-- Package upload + index generation (or manifest parse).  
-- Minimal operator UI: list commands, assign job to `agent_id`, view stream and final status.
+- Persist jobs and events (storage choice aligned with existing control-plane patterns). **Implemented (MVP slice):** jobs stored in the same JSON state file as agents; `GET /api/v1/agents/{agent_id}/assignments`, `POST /api/v1/jobs` (operator auth), `POST /api/v1/jobs/{id}/state|logs|result`, `GET /api/v1/debug/jobs`, authenticated `GET /api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip` for local smoke.
+- Package upload + index generation (or manifest parse). **Not done** — smoke uses a fixed fixture zip in-repo.
+- Minimal operator UI: list commands, assign job to `agent_id`, view stream and final status. **Partially** — use `debug/jobs` and state file inspection until UI exists.
 
 ### Phase C — agent-service MVP
 
-- Job pull + execute without user gate (Linux and Windows) for **non-gated** policy — validates end-to-end pipeline.  
-- stdout/stderr upload.  
+- Job pull + execute without user gate (Linux and Windows) for **non-gated** policy — validates end-to-end pipeline. **Implemented (MVP slice):** `PACKAGE_COMMAND_JOB_POLL_MS` polling, `packageCommandJobRunner` (zip download with bearer auth, sha256 check, `adm-zip` extract, spawn `.bat`/`.exe` with package root as cwd, log + result upload).
+- stdout/stderr upload.
 - Materialization + cwd rules.
 
 ### Phase D — Windows user gate
