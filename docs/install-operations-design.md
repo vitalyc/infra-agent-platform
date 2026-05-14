@@ -188,6 +188,52 @@ Transitions and **whether download starts before user approval** should be a **p
 
 - Rate limits, chunk sizes, cancellation, timeouts, metrics, and documentation for deployment (NSSM + logon startup for UI).
 
+## Try it locally (smoke)
+
+Prerequisites: Node.js, two terminals, `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` and `CONTROL_PLANE_DEBUG_TOKEN` from control-plane `.env` (defaults exist in `control-plane/src/config.js`).
+
+1. **Start control-plane** from `control-plane/` (`npm start`). It serves the smoke zip at  
+   `GET /api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip` when the agent presents its **control token** (same as other agent APIs).
+
+2. **Start agent-service** from `agent-service/` with `CONTROL_PLANE_BASE_URL` pointing at the control plane (e.g. `http://127.0.0.1:8090`) and matching `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN`. Note the enrolled **`agent_id`** (hostname unless `AGENT_ID` is set).
+
+3. **Create a job** (operator auth: without Cognito, use `Authorization: Bearer` with `CONTROL_PLANE_DEBUG_TOKEN` or `CONTROL_PLANE_UI_TOKEN`). Replace `YOUR_AGENT_ID` in both `targets` and in the artifact `url` path. Replace `YOUR_DEBUG_TOKEN`.
+
+PowerShell example:
+
+```powershell
+$body = @{
+  type = "package_command"
+  targets = @{ agent_ids = @("YOUR_AGENT_ID") }
+  command_ref = "smoke/hello"
+  package_version = "1.0.0"
+  package = @{
+    package_key = "smoke"
+    artifact = @{
+      kind = "zip"
+      url = "http://127.0.0.1:8090/api/v1/agents/YOUR_AGENT_ID/fixtures/package-command-smoke.zip"
+      sha256 = "e09bb32b2dd5968712a5ceaaad120a609841b78b41026d48bd3da2dc703ae370"
+    }
+  }
+  entry = @{ relative_path = "hello.bat"; kind = "bat_cmd" }
+  policy = @{ require_user_approval = $false }
+  timeout_seconds = 300
+  disruptive = $false
+} | ConvertTo-Json -Depth 6
+
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/api/v1/jobs" `
+  -Headers @{ Authorization = "Bearer YOUR_DEBUG_TOKEN" } `
+  -ContentType "application/json; charset=utf-8" `
+  -Body $body
+```
+
+4. Within **`PACKAGE_COMMAND_JOB_POLL_MS`** (default 15s), the agent should pick the job, download the zip, run `hello.bat`, push stdout/stderr lines, and post a terminal result.
+
+5. **Inspect jobs** (debug):  
+   `GET http://127.0.0.1:8090/api/v1/debug/jobs?limit=20` with `Authorization: Bearer YOUR_DEBUG_TOKEN`.
+
+If the committed zip changes, recompute **SHA256** of `fixtures/package-command-smoke.zip` and update the curl example. Jobs with **`require_user_approval: true`** only move to `awaiting_user` until `agent-ui` exists (no execution yet).
+
 ## Related documents
 
 - Repository overview: `architecture.md` (Jobs and Windows user-aware behavior).  

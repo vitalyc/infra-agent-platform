@@ -1,0 +1,212 @@
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const http = require("http");
+const https = require("https");
+const crypto = require("crypto");
+const { spawn } = require("child_process");
+const AdmZip = require("adm-zip");
+
+function sha256Hex(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function fetchBinary(urlString, timeoutMs, bearerToken) {
+  const u = new URL(urlString);
+  if (u.protocol === "file:") {
+    const fp = path.normalize(path.fileURLToPath(u.href));
+    return fs.promises.readFile(fp);
+  }
+  const lib = u.protocol === "https:" ? https : http;
+  const headers = {};
+  if (bearerToken && (u.protocol === "https:" || u.protocol === "http:")) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+  return new Promise((resolve, reject) => {
+    const req = lib.request(
+      {
+        method: "GET",
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + (u.search || ""),
+        headers,
+      },
+      (res) => {
+        if (res.statusCode === 301 || res.statusCode === 302) {
+          const loc = res.headers.location;
+          res.resume();
+          if (!loc) return reject(new Error("redirect_without_location"));
+          return fetchBinary(new URL(loc, u).toString(), timeoutMs, bearerToken).then(resolve).catch(reject);
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          return reject(new Error(`download_http_${res.statusCode}`));
+        }
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve(Buffer.concat(chunks)));
+      },
+    );
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("download_timeout")));
+    req.end();
+  });
+}
+
+function safeResolveUnder(root, rel) {
+  const normalized = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, "");
+  const abs = path.resolve(root, normalized);
+  const rootAbs = path.resolve(root);
+  if (!abs.startsWith(rootAbs + path.sep) && abs !== rootAbs) {
+    throw new Error("entry_path_escape");
+  }
+  return abs;
+}
+
+async function postJson(requestJson, url, token, body, timeoutMs) {
+  return requestJson("POST", url, token, body, timeoutMs);
+}
+
+/**
+ * Runs one package_command job: download zip, verify sha256, extract, spawn entry.
+ * @param {object} opts
+ * @param {object} opts.job - assignment payload from control plane
+ * @param {string} opts.agentId
+ * @param {string} opts.controlPlaneBaseUrl
+ * @param {string} opts.controlToken
+ * @param {function} opts.requestJson - (method, url, token, body, timeoutMs) => Promise
+ * @param {number} opts.timeoutMs
+ */
+async function runPackageCommandJob(opts) {
+  const job = opts.job;
+  const agentId = opts.agentId;
+  const base = String(opts.controlPlaneBaseUrl || "").replace(/\/+$/, "");
+  const token = opts.controlToken;
+  const timeoutMs = Number(opts.timeoutMs || 30000);
+  const requestJson = opts.requestJson;
+
+  const jobId = job.job_id;
+  const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
+  if (policy.require_user_approval) {
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
+      job_id: jobId,
+      agent_id: agentId,
+      state: "awaiting_user",
+      ts: new Date().toISOString(),
+      detail: { reason: "agent_ui_not_implemented_skip_run" },
+    }, timeoutMs);
+    return { skipped: true, reason: "require_user_approval" };
+  }
+
+  const t0 = Date.now();
+  await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
+    job_id: jobId,
+    agent_id: agentId,
+    state: "downloading",
+    ts: new Date().toISOString(),
+  }, timeoutMs);
+
+  const artifact = job.package && job.package.artifact ? job.package.artifact : {};
+  const urlStr = String(artifact.url || "");
+  const expectedSha = String(artifact.sha256 || "").toLowerCase().trim();
+  if (!urlStr || !expectedSha) throw new Error("missing_artifact");
+
+  const zipBuf = await fetchBinary(urlStr, Math.max(timeoutMs, 120000), token);
+  const gotSha = sha256Hex(zipBuf);
+  if (gotSha !== expectedSha) {
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      job_id: jobId,
+      agent_id: agentId,
+      state: "failed",
+      exit_code: null,
+      duration_seconds: Math.floor((Date.now() - t0) / 1000),
+      cancelled: false,
+      reason: "sha256_mismatch",
+    }, timeoutMs);
+    return { failed: true, reason: "sha256_mismatch" };
+  }
+
+  const workRoot = path.join(os.tmpdir(), "infra-agent-jobs", agentId, jobId);
+  await fs.promises.mkdir(workRoot, { recursive: true });
+  const extractRoot = path.join(workRoot, "pkg");
+  await fs.promises.rm(extractRoot, { recursive: true, force: true });
+  await fs.promises.mkdir(extractRoot, { recursive: true });
+
+  const zip = new AdmZip(zipBuf);
+  zip.extractAllTo(extractRoot, true);
+
+  const rel = String((job.entry && job.entry.relative_path) || "").replace(/\\/g, "/");
+  const entryAbs = safeResolveUnder(extractRoot, rel);
+  if (!fs.existsSync(entryAbs)) {
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      job_id: jobId,
+      agent_id: agentId,
+      state: "failed",
+      exit_code: null,
+      duration_seconds: Math.floor((Date.now() - t0) / 1000),
+      cancelled: false,
+      reason: "entry_missing",
+    }, timeoutMs);
+    return { failed: true, reason: "entry_missing" };
+  }
+
+  await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
+    job_id: jobId,
+    agent_id: agentId,
+    state: "running",
+    ts: new Date().toISOString(),
+  }, timeoutMs);
+
+  const argvExtra = job.entry && Array.isArray(job.entry.argv_extra) ? job.entry.argv_extra.map(String) : [];
+  const ext = path.extname(entryAbs).toLowerCase();
+  const useShell = ext === ".bat" || ext === ".cmd";
+
+  let seq = 0;
+  async function pushLog(stream, text) {
+    seq += 1;
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/logs`, token, {
+      job_id: jobId,
+      agent_id: agentId,
+      stream,
+      seq,
+      encoding: "utf8",
+      text: String(text || ""),
+      ts: new Date().toISOString(),
+    }, timeoutMs);
+  }
+
+  const exitCode = await new Promise((resolve) => {
+    const child = spawn(entryAbs, argvExtra, {
+      cwd: extractRoot,
+      shell: useShell,
+      windowsHide: true,
+    });
+    child.stdout.on("data", (d) => {
+      pushLog("stdout", d.toString("utf8")).catch(() => {});
+    });
+    child.stderr.on("data", (d) => {
+      pushLog("stderr", d.toString("utf8")).catch(() => {});
+    });
+    child.on("error", (err) => {
+      pushLog("stderr", err.message || String(err)).catch(() => {});
+      resolve(1);
+    });
+    child.on("close", (code) => resolve(code == null ? 1 : code));
+  });
+
+  const durationSeconds = Math.floor((Date.now() - t0) / 1000);
+  await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+    job_id: jobId,
+    agent_id: agentId,
+    state: exitCode === 0 ? "succeeded" : "failed",
+    exit_code: exitCode,
+    duration_seconds: durationSeconds,
+    cancelled: false,
+    reason: exitCode === 0 ? null : "non_zero_exit",
+  }, timeoutMs);
+
+  return { exitCode };
+}
+
+module.exports = { runPackageCommandJob, fetchBinary, sha256Hex };

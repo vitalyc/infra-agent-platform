@@ -5,6 +5,7 @@ const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
+const { runPackageCommandJob } = require("./packageCommandJobRunner");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -35,11 +36,11 @@ function requestJson(method, urlString, token, body, timeoutMs) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlString);
     const lib = u.protocol === "https:" ? https : http;
-    const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.from("", "utf8");
+    const payload = body != null ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.from("", "utf8");
     const headers = {
-      "Content-Type": "application/json; charset=utf-8",
       "Content-Length": payload.length,
     };
+    if (body != null) headers["Content-Type"] = "application/json; charset=utf-8";
     if (token) headers.Authorization = `Bearer ${token}`;
 
     const req = lib.request(
@@ -223,7 +224,41 @@ async function main() {
   }
   const controlPlaneTimeoutMs = config.CONTROL_PLANE_TIMEOUT_MS;
   const controlPlanePushMs = config.CONTROL_PLANE_PUSH_MS;
+  const packageCommandJobPollMs = config.PACKAGE_COMMAND_JOB_POLL_MS;
   const agentId = resolvedAgentId;
+  let packageJobInFlight = false;
+  async function pollPackageJobsTick() {
+    if (!controlPlaneBaseUrl || packageJobInFlight) return;
+    packageJobInFlight = true;
+    try {
+      await ensureEnrolled();
+      const data = await requestJson(
+        "GET",
+        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+        controlToken,
+        null,
+        controlPlaneTimeoutMs,
+      );
+      if (data && data.control_token) controlToken = data.control_token;
+      const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
+      const pkgJob = jobs.find((j) => j && j.type === "package_command");
+      if (!pkgJob) return;
+      await runPackageCommandJob({
+        job: pkgJob,
+        agentId,
+        controlPlaneBaseUrl,
+        controlToken,
+        requestJson,
+        timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+      });
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error("[package-jobs]", e && e.message ? e.message : e);
+    } finally {
+      packageJobInFlight = false;
+    }
+  }
+
   const hostFacts = {
     hostname: os.hostname(),
     os: process.platform,
@@ -496,6 +531,13 @@ async function main() {
   const pushTimer = setInterval(() => {
     pushInventoryTick().catch(() => {});
   }, controlPlanePushMs);
+  let packageJobTimer = null;
+  if (controlPlaneBaseUrl && packageCommandJobPollMs > 0) {
+    packageJobTimer = setInterval(() => {
+      pollPackageJobsTick().catch(() => {});
+    }, packageCommandJobPollMs);
+    pollPackageJobsTick().catch(() => {});
+  }
   processDiscovery.start();
   // initial push attempt
   pushInventoryTick().catch(() => {});
@@ -514,6 +556,7 @@ async function main() {
   process.on("SIGINT", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    if (packageJobTimer) clearInterval(packageJobTimer);
     processDiscovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
@@ -521,6 +564,7 @@ async function main() {
   process.on("SIGTERM", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    if (packageJobTimer) clearInterval(packageJobTimer);
     processDiscovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));

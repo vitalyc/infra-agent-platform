@@ -21,6 +21,7 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().optional().secret(),
   CONTROL_PLANE_TIMEOUT_MS: t.int().default(3000),
   CONTROL_PLANE_PUSH_MS: t.int().default(5000),
+  PACKAGE_COMMAND_JOB_POLL_MS: t.int().default(15_000),
   AGENT_ID: t.string().optional(),
 
   LOG_UPLOAD_S3_BUCKET: t.string().optional(),

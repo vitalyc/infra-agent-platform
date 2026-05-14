@@ -160,6 +160,8 @@ class Store {
     this.logUploadEventsMax = Number(o.logUploadEventsMax || 500);
     this.serverLogLines = [];
     this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
+    this.jobs = new Map();
+    this.jobSeq = 1;
     this.dirty = false;
   }
 
@@ -218,7 +220,187 @@ class Store {
         });
       }
     }
+    this.jobs = new Map();
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    for (const j of jobs) {
+      if (!j || !j.job_id) continue;
+      this.jobs.set(j.job_id, this._normalizeJobRecord(j));
+    }
+    let maxSeq = Number.isFinite(Number(data.job_seq)) ? Number(data.job_seq) : 1;
+    for (const j of this.jobs.values()) {
+      const m = String(j.job_id || "").match(/^job-(\d+)$/);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]) + 1);
+    }
+    this.jobSeq = Math.max(1, maxSeq);
     this.dirty = false;
+  }
+
+  _normalizeJobRecord(j) {
+    const out = { ...j };
+    out.target_agent_ids = Array.isArray(out.target_agent_ids) ? out.target_agent_ids.map(String) : [];
+    out.log_events = Array.isArray(out.log_events) ? out.log_events : [];
+    out.state_events = Array.isArray(out.state_events) ? out.state_events : [];
+    if (!out.created_at) out.created_at = new Date().toISOString();
+    if (!out.status) out.status = "queued";
+    return out;
+  }
+
+  _nextJobId() {
+    const id = `job-${this.jobSeq}`;
+    this.jobSeq += 1;
+    return id;
+  }
+
+  createPackageCommandJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "package_command") throw new Error("invalid_job_type");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    if (!agentIds.length) throw new Error("agent_ids_required");
+    const commandRef = String(payload.command_ref || "").trim();
+    if (!commandRef) throw new Error("command_ref_required");
+    const pkg = payload.package && typeof payload.package === "object" ? payload.package : {};
+    const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
+    const entry = payload.entry && typeof payload.entry === "object" ? payload.entry : {};
+    if (!artifact.url || !artifact.sha256) throw new Error("package_artifact_required");
+    if (!entry.relative_path) throw new Error("entry_relative_path_required");
+    const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "package_command",
+      status: "queued",
+      command_ref: commandRef,
+      package_key: String(pkg.package_key || "").trim() || null,
+      package_version: String(payload.package_version || pkg.package_version || "").trim() || null,
+      package: {
+        package_key: String(pkg.package_key || "").trim() || null,
+        package_version: String(pkg.package_version || "").trim() || null,
+        artifact: {
+          kind: String(artifact.kind || "zip"),
+          url: String(artifact.url),
+          sha256: String(artifact.sha256).toLowerCase().trim(),
+          size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+        },
+      },
+      entry: {
+        relative_path: String(entry.relative_path).replace(/\\/g, "/"),
+        argv_extra: Array.isArray(entry.argv_extra) ? entry.argv_extra.map(String) : [],
+        kind: String(entry.kind || "exe"),
+      },
+      policy: {
+        require_user_approval: Boolean(policy.require_user_approval),
+        materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
+        user_approval_timeout_seconds:
+          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 3600,
+      },
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+      disruptive: Boolean(payload.disruptive),
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((agent_id) => ({ agent_id, status: "queued" })),
+    };
+  }
+
+  getJob(jobId) {
+    return this.jobs.get(jobId) || null;
+  }
+
+  getJobsListForDebug(limit = 50) {
+    const lim = Math.max(1, Number(limit || 50));
+    return Array.from(this.jobs.values())
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+      .slice(0, lim);
+  }
+
+  getAssignmentsForAgent(agentId) {
+    const out = [];
+    const cursor = String(this.jobs.size);
+    for (const job of this.jobs.values()) {
+      if (job.status !== "queued") continue;
+      if (!job.target_agent_ids || !job.target_agent_ids.includes(agentId)) continue;
+      out.push(this._jobToAssignment(job));
+    }
+    return { cursor, pending_jobs: out };
+  }
+
+  _jobToAssignment(job) {
+    return {
+      job_id: job.job_id,
+      type: job.type,
+      created_at: job.created_at,
+      command_ref: job.command_ref,
+      package: job.package,
+      entry: job.entry,
+      policy: job.policy,
+      timeout_seconds: job.timeout_seconds,
+      disruptive: job.disruptive,
+    };
+  }
+
+  _assertJobAgent(jobId, agentId) {
+    const job = this.jobs.get(jobId);
+    if (!job) throw new Error("unknown_job");
+    if (!job.target_agent_ids || !job.target_agent_ids.includes(agentId)) throw new Error("job_agent_mismatch");
+    return job;
+  }
+
+  appendJobState(jobId, agentId, state, detail, ts) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const st = String(state || "").trim();
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+    const allowed = new Set(["queued", "awaiting_user", "downloading", "running"]);
+    if (!allowed.has(st)) throw new Error("invalid_state");
+    const nowIso = ts || new Date().toISOString();
+    job.state_events.push({ at: nowIso, state: st, detail: detail && typeof detail === "object" ? detail : {} });
+    job.status = st;
+    job.updated_at = nowIso;
+    this.markDirty();
+    return { ok: true };
+  }
+
+  appendJobLog(jobId, agentId, payload) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+    const ev = {
+      at: payload.ts || new Date().toISOString(),
+      stream: String(payload.stream || "stdout"),
+      seq: payload.seq != null ? Number(payload.seq) : null,
+      encoding: String(payload.encoding || "utf8"),
+      text: payload.text != null ? String(payload.text) : null,
+      chunk: payload.chunk != null ? String(payload.chunk) : null,
+    };
+    job.log_events.push(ev);
+    const max = 2000;
+    while (job.log_events.length > max) job.log_events.shift();
+    job.updated_at = new Date().toISOString();
+    this.markDirty();
+    return { ok: true };
+  }
+
+  finishJob(jobId, agentId, payload) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+    const st = String(payload.state || "").trim();
+    if (!terminal.has(st)) throw new Error("invalid_terminal_state");
+    job.status = st;
+    job.exit_code = payload.exit_code != null ? Number(payload.exit_code) : null;
+    job.duration_seconds = payload.duration_seconds != null ? Number(payload.duration_seconds) : null;
+    job.cancelled = Boolean(payload.cancelled);
+    job.reason = payload.reason != null ? String(payload.reason) : null;
+    job.result_at = new Date().toISOString();
+    job.updated_at = job.result_at;
+    this.markDirty();
+    return { ok: true };
   }
 
   issueControlToken(agentId) {
@@ -242,9 +424,11 @@ class Store {
     const dir = path.dirname(this.stateFile);
     fs.mkdirSync(dir, { recursive: true });
     const state = {
-      version: 1,
+      version: 2,
       saved_at: new Date().toISOString(),
       agents: Array.from(this.agents.values()),
+      jobs: Array.from(this.jobs.values()),
+      job_seq: this.jobSeq,
     };
     const tmpPath = `${this.stateFile}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf8");
@@ -1036,6 +1220,112 @@ async function main() {
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.heartbeat(hbMatch[1], payload, token);
         return sendJson(res, 200, result);
+      }
+
+      const assignmentsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/assignments$/);
+      if (method === "GET" && assignmentsMatch) {
+        const agentIdPath = decodeURIComponent(assignmentsMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const data = store.getAssignmentsForAgent(agentIdPath);
+        const resp = { ...data, desired_tags_revision: 0 };
+        if (tokenCheck.expires_at) {
+          const expMs = Date.parse(tokenCheck.expires_at);
+          const rotateBeforeMs = controlTokenRotateBeforeSeconds * 1000;
+          if (!Number.isNaN(expMs) && expMs - Date.now() <= rotateBeforeMs) {
+            const rotated = store.issueControlToken(agentIdPath);
+            resp.control_token = rotated.control_token;
+            resp.control_token_expires_at = rotated.control_token_expires_at;
+          }
+        }
+        return sendJson(res, 200, resp);
+      }
+
+      const smokeFixtureMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/fixtures\/package-command-smoke\.zip$/);
+      if (method === "GET" && smokeFixtureMatch) {
+        const agentIdPath = decodeURIComponent(smokeFixtureMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const zipPath = path.join(__dirname, "..", "..", "fixtures", "package-command-smoke.zip");
+        if (!fs.existsSync(zipPath)) return sendJson(res, 404, { error: "fixture_missing", path: zipPath });
+        const buf = fs.readFileSync(zipPath);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", buf.length);
+        return res.end(buf);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/jobs") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        try {
+          const raw = await readRequestBody(req, 2 * 1024 * 1024);
+          const payload = raw ? JSON.parse(raw) : {};
+          const result = store.createPackageCommandJob(payload);
+          return sendJson(res, 201, result);
+        } catch (e) {
+          const code = e && e.message ? String(e.message) : "invalid_request";
+          return sendJson(res, 400, { error: code });
+        }
+      }
+
+      const jobStateMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/state$/);
+      if (method === "POST" && jobStateMatch) {
+        const jobId = decodeURIComponent(jobStateMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.appendJobState(jobId, agentId, payload.state, payload.detail, payload.ts);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      const jobLogsMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/logs$/);
+      if (method === "POST" && jobLogsMatch) {
+        const jobId = decodeURIComponent(jobLogsMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.appendJobLog(jobId, agentId, payload);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      const jobResultMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/result$/);
+      if (method === "POST" && jobResultMatch) {
+        const jobId = decodeURIComponent(jobResultMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.finishJob(jobId, agentId, payload);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/debug/jobs") {
+        const token = getBearerToken(req);
+        if (token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
+        const limit = Number(url.searchParams.get("limit") || 50);
+        return sendJson(res, 200, { jobs: store.getJobsListForDebug(limit), server_time: new Date().toISOString() });
       }
 
       const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);
