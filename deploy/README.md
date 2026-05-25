@@ -9,9 +9,31 @@ push deploy-<env>  (or workflow_dispatch)
   → SSM AWS-RunShellScript on EC2 → pm2 reload
 ```
 
-## GitHub environment variables (per env, e.g. `dev`)
+Build uses **`vendor/@tgitech/config`** in this repo (no checkout of `tgitech-backend-kit` — avoids cross-repo permission errors).
 
-Set on **Settings → Environments → dev → Environment variables** (same as auth-service):
+## GitHub variables
+
+### Workaround: repository variables (no `dev` Environment yet)
+
+If you **cannot create** a GitHub Environment named `dev`, the workflow runs **without** `environment:` on the job. Set these under **Settings → Secrets and variables → Actions → Variables → Repository variables**:
+
+| Variable | Required | Example / notes |
+|----------|----------|-----------------|
+| `AWS_ROLE_TO_ASSUME` | yes | `arn:aws:iam::988025273188:role/GithubAction-run-command-dev` |
+| `EC2_INSTANCE_ID` | recommended | Comma-separated portal instance IDs (see below) |
+| `DEPLOY_TARGET_ENV` | optional | `dev` — used for S3 prefix and `tag:environment` (default: branch `deploy-dev` → `dev`, or workflow input) |
+| `EC2_NAME_TAG` | optional | Resolve by `tag:Name` instead of instance IDs |
+| `INFRA_AGENT_LOCAL_PORT` | optional | Health check port (default `42873`) |
+
+**Run deploy now:** Actions → **Deploy infra-agent-platform** → **Run workflow** → leave environment as `dev` (this is only a label, not a GitHub Environment).
+
+Or push branch `deploy-dev` after variables are set.
+
+When Environment access is granted later, add `environment: ${{ needs.resolve-env.outputs.env_name }}` to the workflow job and move variables to **Environments → dev** (same as auth-service).
+
+### With GitHub Environment (auth-service style)
+
+Set on **Settings → Environments → dev → Environment variables**:
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
@@ -24,6 +46,26 @@ If neither `EC2_INSTANCE_ID` nor `EC2_NAME_TAG` is set, instances are discovered
 
 - `tag:app` = `tgi-portal` (workflow constant `EC2_APP_TAG`)
 - `tag:environment` = resolved env name (`dev`, …)
+
+### Search by tag: app=tgi-portal
+
+PowerShell:
+
+```powershell
+aws ec2 describe-instances `
+  --filters "Name=tag:app,Values=tgi-portal" `
+  --query "Reservations[].Instances[].{Name:Tags[?Key=='Name']|[0].Value,InstanceId:InstanceId,PublicIP:PublicIpAddress,PrivateIP:PrivateIpAddress}" `
+  --output table
+```
+
+Bash:
+
+```bash
+aws ec2 describe-instances \
+  --filters "Name=tag:app,Values=tgi-portal" \
+  --query "Reservations[].Instances[].{Name:Tags[?Key=='Name']|[0].Value,InstanceId:InstanceId,PublicIP:PublicIpAddress,PrivateIP:PrivateIpAddress}" \
+  --output table
+```
 
 ### DEV portal instances (comma-separated `EC2_INSTANCE_ID`)
 
@@ -45,7 +87,7 @@ i-03c337fde87fde2f7,i-0a6b50f3abf56d3a3,i-0d3c00aca636c2d92,i-039f5b942f2fce65a,
 git push origin deploy-dev
 ```
 
-Or **Actions → Deploy infra-agent-platform → Run workflow** with environment `dev`.
+Or **Actions → Deploy infra-agent-platform → Run workflow** (input `dev` is the logical target name, not a GitHub Environment).
 
 ## Host layout (Amazon Linux, same pattern as auth-service)
 
