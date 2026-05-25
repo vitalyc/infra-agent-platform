@@ -17,12 +17,17 @@ resolve_config_src() {
     echo "$CONFIG_SRC"
     return
   fi
+  local vendored="$ROOT/vendor/@tgitech/config"
+  if [[ -d "$vendored" ]]; then
+    echo "$vendored"
+    return
+  fi
   local sibling="$ROOT/../tgitech-backend-kit/packages/config"
   if [[ -d "$sibling" ]]; then
     echo "$sibling"
     return
   fi
-  echo "Missing @tgitech/config source. Set TGITECH_CONFIG_SRC or checkout tgitech-backend-kit beside this repo." >&2
+  echo "Missing @tgitech/config. Expected vendor/@tgitech/config in this repo." >&2
   exit 1
 }
 

@@ -1,0 +1,19 @@
+{
+  "name": "@tgitech/config",
+  "version": "0.3.1",
+  "description": "Environment config loader + validator for TGITech services",
+  "main": "index.js",
+  "type": "commonjs",
+  "files": [
+    "index.js",
+    "dotenv.js",
+    "src"
+  ],
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5"
+  }
+}

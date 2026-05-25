@@ -63,13 +63,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout tgitech-backend-kit (config package)
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ format('{0}/tgitech-backend-kit', github.repository_owner) }}
-          path: tgitech-backend-kit
-          token: ${{ github.token }}
-
       - name: Compute release version
         id: ver
         run: |
@@ -82,8 +75,6 @@ jobs:
           echo "Version: $VERSION"
 
       - name: Build release tarball
-        env:
-          TGITECH_CONFIG_SRC: ${{ github.workspace }}/tgitech-backend-kit/packages/config
         run: |
           chmod +x deploy/build-artifact.sh
           RELEASE_VERSION="${{ steps.ver.outputs.release_version }}" \
