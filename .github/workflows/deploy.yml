@@ -7,8 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: "Target environment (e.g. dev, staging, prod)"
-        required: true
+        description: "Logical deploy target (e.g. dev) — used for S3 prefix and tag:environment, not a GitHub Environment"
+        required: false
+        default: dev
 
 concurrency:
   group: deploy-infra-agent-${{ github.ref_name }}
@@ -33,18 +34,28 @@ jobs:
     steps:
       - name: Resolve target environment
         id: env
+        env:
+          DEPLOY_TARGET_ENV: ${{ vars.DEPLOY_TARGET_ENV }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.environment }}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.environment }}" ]; then
+            NAME="${{ inputs.environment }}"
+          elif [ -n "${DEPLOY_TARGET_ENV}" ]; then
+            NAME="${DEPLOY_TARGET_ENV}"
           else
-            echo "name=${GITHUB_REF_NAME#deploy-}" >> "$GITHUB_OUTPUT"
+            NAME="${GITHUB_REF_NAME#deploy-}"
           fi
-          echo "Environment: $(cat "$GITHUB_OUTPUT" | sed -n 's/^name=//p')"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "Target env (logical): ${NAME}"
+          echo "Variables source: repository (no GitHub Environment required)"
 
   build-and-deploy:
     needs: resolve-env
     runs-on: ubuntu-latest
-    environment: ${{ needs.resolve-env.outputs.env_name }}
+    # return next line when env will be avalible
+    # environment: ${{ needs.resolve-env.outputs.env_name }}
+
+    # No `environment:` key — uses repository Variables until a GitHub Environment (e.g. dev) exists.
+    # When environments are available, add: environment: ${{ needs.resolve-env.outputs.env_name }}
     timeout-minutes: 30
     env:
       ENV_NAME: ${{ needs.resolve-env.outputs.env_name }}
@@ -86,7 +97,7 @@ jobs:
           AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME }}
         run: |
           if [ -z "$AWS_ROLE" ]; then
-            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is not set (Settings → Secrets and variables → Actions → Variables → Environment '${{ env.ENV_NAME }}')."
+            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is not set (Settings → Secrets and variables → Actions → Variables → Repository variables)."
             exit 1
           fi
 
@@ -108,7 +119,7 @@ jobs:
           if [ -n "$EC2_INSTANCE_ID" ]; then
             IDS="${EC2_INSTANCE_ID//[[:space:]]/}"
             echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
-            echo "Using EC2_INSTANCE_ID from GitHub environment (${IDS//,/, })"
+            echo "Using EC2_INSTANCE_ID from repository variables (${IDS//,/, })"
             exit 0
           fi
 
@@ -132,7 +143,7 @@ jobs:
             --query 'Reservations[*].Instances[*].InstanceId' \
             --output text | tr '\t' '\n' | sed '/^$/d')
           if [ "${#FOUND[@]}" -eq 0 ]; then
-            echo "::error::No EC2 with tag:app=${EC2_APP_TAG} and tag:environment=${ENV_NAME}. Set EC2_INSTANCE_ID (comma-separated) or EC2_NAME_TAG on environment '${{ env.ENV_NAME }}'."
+            echo "::error::No EC2 with tag:app=${EC2_APP_TAG} and tag:environment=${ENV_NAME}. Set repository variable EC2_INSTANCE_ID (comma-separated) or EC2_NAME_TAG."
             exit 1
           fi
           IDS=$(IFS=,; echo "${FOUND[*]}")
