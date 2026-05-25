@@ -18,6 +18,7 @@ concurrency:
 permissions:
   id-token: write
   contents: read
+  packages: read
 
 env:
   S3_BUCKET: deployment-storage-988025273188-us-east-1-an
@@ -74,7 +75,17 @@ jobs:
           echo "release_version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
 
+      - name: Configure npm (GitHub Packages @tgitech)
+        working-directory: agent-service
+        run: |
+          {
+            echo "@tgitech:registry=https://npm.pkg.github.com"
+            echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}"
+          } > .npmrc.ci
+
       - name: Build release tarball
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ github.workspace }}/agent-service/.npmrc.ci
         run: |
           chmod +x deploy/build-artifact.sh
           RELEASE_VERSION="${{ steps.ver.outputs.release_version }}" \
