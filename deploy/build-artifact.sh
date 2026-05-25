@@ -49,16 +49,20 @@ fi
 node -e "
 const fs = require('fs');
 const path = require('path');
-const pkgPath = path.join(process.argv[1], 'agent-service', 'package.json');
+const root = process.argv[1];
+const pkgPath = path.join(root, 'agent-service', 'package.json');
+const lockPath = path.join(root, 'agent-service', 'package-lock.json');
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 pkg.dependencies['@tgitech/config'] = 'file:../vendor/config';
 fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
+// Lock file still points at tgitech-backend-kit; refresh for vendored path.
+if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
 " "$STAGING"
 
-echo "Running npm ci in agent-service..."
+echo "Running npm install in agent-service (vendored @tgitech/config)..."
 (
   cd "$STAGING/agent-service"
-  npm ci --omit=dev
+  npm install --omit=dev --no-audit --no-fund
 )
 
 if [[ "$OUT_FORMAT" == "tgz" ]]; then
