@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.678.0",
-    "@tgitech/config": "file:../../tgitech-backend-kit/packages/config",
+    "@tgitech/config": "^0.3.1",
     "adm-zip": "^0.5.17",
     "fast-glob": "^3.3.2"
   },
