@@ -9,7 +9,9 @@ push deploy-<env>  (or workflow_dispatch)
   → SSM AWS-RunShellScript on EC2 → pm2 reload
 ```
 
-Build uses **`vendor/@tgitech/config`** in this repo (no checkout of `tgitech-backend-kit` — avoids cross-repo permission errors).
+Release tarball contains **`agent-service/` only** (with `node_modules` and embedded `src/logs-s3.js`). Not included: `lib/`, `agent-ui/`, `control-plane/`.
+
+Build runs `npm ci` in `agent-service` using **`@tgitech/config`** from GitHub Packages (`package.json` → `^0.3.1`).
 
 ## GitHub variables
 
@@ -109,9 +111,9 @@ sudo -u ec2-user cp /path/to/agent-service/.env.example /opt/infra-agent/shared/
 
 ## Architecture
 
-- **agent-service** on all five portal hosts (PM2 `infra-agent-service`)
-- **control-plane** on one host; set `CONTROL_PLANE_BASE_URL` in shared `.env`
-- Optional **agent-ui** is in the tarball; enable via logon/launcher on Windows hosts only
+- **agent-service** on all five portal hosts (PM2 `infra-agent-service`) — this is what the deploy tarball ships
+- **control-plane** on a separate host (deployed independently); set `CONTROL_PLANE_BASE_URL` in shared `.env`
+- **agent-ui** is not in the Linux deploy package; install manually on Windows hosts if needed (`agent-ui/launcher/`)
 
 ## Post-deploy
 
