@@ -296,11 +296,8 @@ async function main() {
     }
   }
 
-  const hostFacts = {
-    hostname: os.hostname(),
-    os: process.platform,
-    arch: process.arch,
-  };
+  const commandsPlatform = require("./commandsPlatform");
+  const hostFacts = commandsPlatform.detectLocalHostCommandsPlatform();
 
   let controlToken = null;
   let lastPushStatus = { enabled: Boolean(controlPlaneBaseUrl), enrolled: false, last_error: null, last_push_at: null };
@@ -444,6 +441,7 @@ async function main() {
         controlToken,
         {
           agent_id: agentId,
+          host_facts: hostFacts,
           host_status: {
             health: { status: "ok" },
             uptime_seconds: Math.floor(process.uptime()),

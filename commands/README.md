@@ -1,16 +1,48 @@
 # Command packages (catalog root)
 
-This directory is the **default local catalog** for `package_command` jobs.
+`CONTROL_PLANE_COMMANDS_DIR` points at this folder on the **control-plane** host.
 
-## Layout
+## Cross-platform packages (`commands/*.zip`)
 
-- **`{name}.zip`** — one package per zip; `{name}` becomes `package_key`. Only **root-level** `*.exe`, `*.bat`, `*.cmd` inside the zip are listed as runnable commands.
-- **`{name}/`** (optional) — a folder package for **discovery only** today: commands are listed from **non-recursive** files in that folder. The agent still downloads a **zip** artifact; for folder-only packages use a zip with the same stem (`{name}.zip`) next to the folder or instead of it.
+Zips at the **catalog root** are **cross-platform** (Node.js, Python, etc.). Each zip should include OS-specific install scripts:
 
-## Smoke test
+| OS | Scripts (root of zip) |
+|----|------------------------|
+| Linux | `install.sh` (or `*.sh` in `commands.json`) |
+| Windows | `install.ps1`, `install.cmd`, or `*.bat` |
 
-The in-repo smoke zip also lives under `fixtures/` for backwards compatibility. You can copy or symlink `fixtures/package-command-smoke.zip` to `commands/smoke.zip` to try the generic bundle URL:
+The **same** `reports.zip` is listed for **both** Linux and Windows agents. The UI shows only the install command that matches the host OS (`install.sh` on Linux, `install.ps1` on Windows).
 
-`GET /api/v1/agents/{agent_id}/command-bundles/smoke.zip`
+Recommended: `commands.json` with separate entries:
 
-Configure another root with **`CONTROL_PLANE_COMMANDS_DIR`** in control-plane `.env` (absolute path).
+```json
+{
+  "schema_version": 1,
+  "package_key": "myapp",
+  "commands": [
+    { "command_ref": "myapp/install-linux", "entry_relative": "install.sh" },
+    { "command_ref": "myapp/install-windows", "entry_relative": "install.ps1" }
+  ]
+}
+```
+
+Without a manifest, the catalog scans root-level `install.sh` / `install.ps1` / etc.
+
+## OS-only packages (optional)
+
+| Subfolder | Use |
+|-----------|-----|
+| `AL2023/` | Linux-only tools (no Windows script in zip) |
+| `win/` | Windows-only tools |
+
+## Build `reports.zip`
+
+```powershell
+.\commands\build-reports-package.ps1
+```
+
+→ `commands/reports.zip` (cross-platform: `install.sh` + `install.ps1`)
+
+## Agent / server
+
+Agents send `host_facts.commands_platform` (`AL2023` or `win`). The control-plane filters **commands** per host, not duplicate zips.

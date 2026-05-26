@@ -2,42 +2,50 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const AdmZip = require("adm-zip");
+const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
 const SAFE_KEY = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const RUNNABLE_EXT = /\.(exe|bat|cmd)$/i;
+
+function runnableExtPattern(platformKey) {
+  const exts = commandsPlatform.runnableExtensions(platformKey);
+  return new RegExp(`\\.(${exts.map((e) => e.replace(/^\./, "")).join("|")})$`, "i");
+}
 
 function isSafePackageKey(key) {
   return SAFE_KEY.test(String(key || ""));
 }
 
-function listPackages(commandsDir) {
-  const root = String(commandsDir || "").trim();
+/**
+ * Zip files in a directory (optionally skip AL2023/win subfolders when scanning catalog root).
+ */
+function listZipPackagesInDir(dir, opts) {
+  const root = String(dir || "").trim();
+  const skipPlatformSubdirs = Boolean(opts && opts.skipPlatformSubdirs);
   if (!root || !fs.existsSync(root)) return [];
-  const ents = fs.readdirSync(root, { withFileTypes: true });
-  const zipKeys = new Map();
-  for (const ent of ents) {
+  const out = [];
+  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
     if (!ent || ent.name.startsWith(".")) continue;
-    if (ent.isFile() && ent.name.toLowerCase().endsWith(".zip")) {
-      const stem = ent.name.slice(0, -4);
-      if (!stem || !isSafePackageKey(stem)) continue;
-      zipKeys.set(stem, {
-        package_key: stem,
-        kind: "zip",
-        filename: ent.name,
-        path: path.join(root, ent.name),
-      });
+    if (ent.isDirectory()) {
+      if (skipPlatformSubdirs && commandsPlatform.isPlatformSubdirName(ent.name)) continue;
+      if (!skipPlatformSubdirs && isSafePackageKey(ent.name)) {
+        out.push({
+          package_key: ent.name,
+          kind: "directory",
+          path: path.join(root, ent.name),
+          catalog_scope: opts.catalog_scope || "platform",
+        });
+      }
+      continue;
     }
-  }
-  const out = Array.from(zipKeys.values());
-  for (const ent of ents) {
-    if (!ent || ent.name.startsWith(".")) continue;
-    if (!ent.isDirectory()) continue;
-    if (!isSafePackageKey(ent.name)) continue;
-    if (zipKeys.has(ent.name)) continue;
+    if (!ent.isFile() || !ent.name.toLowerCase().endsWith(".zip")) continue;
+    const stem = ent.name.slice(0, -4);
+    if (!stem || !isSafePackageKey(stem)) continue;
     out.push({
-      package_key: ent.name,
-      kind: "directory",
+      package_key: stem,
+      kind: "zip",
+      filename: ent.name,
       path: path.join(root, ent.name),
+      catalog_scope: opts.catalog_scope || "platform",
     });
   }
   out.sort((a, b) => String(a.package_key).localeCompare(String(b.package_key)));
@@ -53,25 +61,85 @@ function resolveZipPath(commandsDir, packageKey) {
   return zipPath;
 }
 
+/**
+ * Find package zip: platform subdir first, then cross-platform root.
+ */
+function resolvePackageZipPath(commandsRoot, packageKey, platformKey) {
+  const root = String(commandsRoot || "").trim();
+  if (!root || !isSafePackageKey(packageKey)) return null;
+  const platform = String(platformKey || "").trim();
+  if (platform) {
+    const platformDir = commandsPlatform.resolvePlatformDir(root, platform);
+    if (platformDir !== root) {
+      const inPlatform = resolveZipPath(platformDir, packageKey);
+      if (inPlatform) {
+        return { zipPath: inPlatform, catalog_scope: "platform", commands_dir: platformDir };
+      }
+    }
+  }
+  const inRoot = resolveZipPath(root, packageKey);
+  if (!inRoot) return null;
+  const cmds = listCommandsInZip(inRoot, packageKey, platformKey);
+  if (!cmds.length) return null;
+  return { zipPath: inRoot, catalog_scope: "cross_platform", commands_dir: root };
+}
+
 function sha256File(filePath) {
   const h = crypto.createHash("sha256");
   h.update(fs.readFileSync(filePath));
   return h.digest("hex");
 }
 
-function listCommandsInZip(zipPath, packageKey) {
+function filterCommandsForPlatform(commands, platformKey) {
+  if (!platformKey) return commands;
+  return commands.filter((c) => commandsPlatform.entryMatchesPlatform(c.entry_relative_path, platformKey));
+}
+
+function listCommandsFromManifest(zip, packageKey, platformKey) {
+  const ent = zip.getEntry("commands.json");
+  if (!ent || ent.isDirectory) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(zip.readAsText(ent, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!manifest || manifest.schema_version !== 1) return null;
+  if (String(manifest.package_key || "") !== packageKey) return null;
+  if (!Array.isArray(manifest.commands) || manifest.commands.length === 0) return null;
+  const out = [];
+  for (const cmd of manifest.commands) {
+    if (!cmd || !cmd.command_ref || !cmd.entry_relative) continue;
+    const rel = String(cmd.entry_relative).replace(/\\/g, "/");
+    if (rel.includes("..") || rel.startsWith("/")) continue;
+    if (platformKey && !commandsPlatform.entryMatchesPlatform(rel, platformKey)) continue;
+    out.push({
+      command_ref: String(cmd.command_ref),
+      display_name: cmd.display_name ? String(cmd.display_name) : String(cmd.command_ref),
+      entry_relative_path: rel,
+      disruptive: cmd.disruptive !== false,
+    });
+  }
+  return out.length ? out.sort((a, b) => a.command_ref.localeCompare(b.command_ref)) : null;
+}
+
+function listCommandsInZip(zipPath, packageKey, platformKey) {
   const zip = new AdmZip(zipPath);
+  const fromManifest = listCommandsFromManifest(zip, packageKey, platformKey);
+  if (fromManifest) return fromManifest;
+  const extRe = runnableExtPattern(platformKey);
+  const sep = platformKey === commandsPlatform.PLATFORM_WIN ? "\\" : "/";
   const out = [];
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) continue;
     const name = String(entry.entryName || "").replace(/\\/g, "/");
     if (!name || name.includes("/") || name.includes("..")) continue;
-    if (!RUNNABLE_EXT.test(name)) continue;
-    const stem = name.replace(RUNNABLE_EXT, "");
+    if (!extRe.test(name)) continue;
+    const stem = name.replace(extRe, "");
     if (!stem) continue;
     out.push({
       command_ref: `${packageKey}/${stem}`,
-      display_name: `${packageKey}\\${stem}`,
+      display_name: `${packageKey}${sep}${stem}`,
       entry_relative_path: name,
       disruptive: true,
     });
@@ -80,17 +148,19 @@ function listCommandsInZip(zipPath, packageKey) {
   return out;
 }
 
-function listCommandsInDirectory(dirPath, packageKey) {
+function listCommandsInDirectory(dirPath, packageKey, platformKey) {
   if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) return [];
+  const extRe = runnableExtPattern(platformKey);
+  const sep = platformKey === commandsPlatform.PLATFORM_WIN ? "\\" : "/";
   const out = [];
   for (const name of fs.readdirSync(dirPath)) {
     if (name.startsWith(".") || name.includes("/") || name.includes("\\")) continue;
-    if (!RUNNABLE_EXT.test(name)) continue;
-    const stem = name.replace(RUNNABLE_EXT, "");
+    if (!extRe.test(name)) continue;
+    const stem = name.replace(extRe, "");
     if (!stem) continue;
     out.push({
       command_ref: `${packageKey}/${stem}`,
-      display_name: `${packageKey}\\${stem}`,
+      display_name: `${packageKey}${sep}${stem}`,
       entry_relative_path: name,
       disruptive: true,
     });
@@ -100,37 +170,103 @@ function listCommandsInDirectory(dirPath, packageKey) {
 }
 
 /**
- * @returns {{ kind: 'zip', commands: object[], zipPath: string, sha256: string, size_bytes: number } | { kind: 'directory', commands: object[] } | null}
+ * Cross-platform packages at catalog root: listed for Linux and Windows when the zip has install scripts for that OS.
  */
-function getPackageCommands(commandsDir, packageKey) {
+function listCrossPlatformPackages(commandsRoot, platformKey) {
+  const root = String(commandsRoot || "").trim();
+  const zips = listZipPackagesInDir(root, { skipPlatformSubdirs: true, catalog_scope: "cross_platform" });
+  const out = [];
+  for (const pkg of zips) {
+    if (pkg.kind !== "zip") continue;
+    const cmds = listCommandsInZip(pkg.path, pkg.package_key, platformKey);
+    if (!cmds.length) continue;
+    out.push({
+      ...pkg,
+      platform: platformKey || null,
+      install_entries: cmds.map((c) => c.entry_relative_path),
+    });
+  }
+  return out;
+}
+
+/**
+ * All packages visible for a host platform: cross-platform root zips + platform-only subfolder zips.
+ */
+function listPackagesForPlatform(commandsRoot, platformKey) {
+  const byKey = new Map();
+  for (const pkg of listCrossPlatformPackages(commandsRoot, platformKey)) {
+    byKey.set(pkg.package_key, pkg);
+  }
+  if (platformKey) {
+    const platformDir = commandsPlatform.resolvePlatformDir(commandsRoot, platformKey);
+    if (platformDir !== path.resolve(commandsRoot)) {
+      for (const pkg of listZipPackagesInDir(platformDir, { catalog_scope: "platform" })) {
+        if (pkg.kind !== "zip") {
+          byKey.set(pkg.package_key, { ...pkg, platform: platformKey });
+          continue;
+        }
+        const cmds = listCommandsInZip(pkg.path, pkg.package_key, platformKey);
+        if (!cmds.length) continue;
+        byKey.set(pkg.package_key, {
+          ...pkg,
+          platform: platformKey,
+          install_entries: cmds.map((c) => c.entry_relative_path),
+        });
+      }
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => String(a.package_key).localeCompare(String(b.package_key)));
+}
+
+function getPackageCommands(commandsRoot, packageKey, platformKey) {
   if (!isSafePackageKey(packageKey)) return null;
-  const root = String(commandsDir || "").trim();
-  if (!root) return null;
-  const zipPath = resolveZipPath(commandsDir, packageKey);
-  if (zipPath) {
-    const st = fs.statSync(zipPath);
+  const resolved = resolvePackageZipPath(commandsRoot, packageKey, platformKey);
+  if (resolved) {
+    const st = fs.statSync(resolved.zipPath);
     return {
       kind: "zip",
-      zipPath,
-      sha256: sha256File(zipPath),
+      zipPath: resolved.zipPath,
+      catalog_scope: resolved.catalog_scope,
+      commands_dir: resolved.commands_dir,
+      sha256: sha256File(resolved.zipPath),
       size_bytes: st.size,
-      commands: listCommandsInZip(zipPath, packageKey),
+      platform: platformKey || null,
+      commands: listCommandsInZip(resolved.zipPath, packageKey, platformKey),
     };
   }
-  const dirPath = path.join(root, packageKey);
+  const platformDir = platformKey
+    ? commandsPlatform.resolvePlatformDir(commandsRoot, platformKey)
+    : commandsRoot;
+  const dirPath = path.join(platformDir, packageKey);
   if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
+    const cmds = listCommandsInDirectory(dirPath, packageKey, platformKey);
+    if (!cmds.length) return null;
     return {
       kind: "directory",
-      commands: listCommandsInDirectory(dirPath, packageKey),
+      catalog_scope: "platform",
+      platform: platformKey || null,
+      commands: cmds,
     };
   }
   return null;
 }
 
+/** @deprecated use listPackagesForPlatform */
+function listPackages(commandsDir, platformKey) {
+  return listZipPackagesInDir(commandsDir, {
+    skipPlatformSubdirs: false,
+    catalog_scope: platformKey ? "platform" : "cross_platform",
+  });
+}
+
 module.exports = {
   listPackages,
+  listPackagesForPlatform,
+  listCrossPlatformPackages,
   resolveZipPath,
+  resolvePackageZipPath,
   getPackageCommands,
   sha256File,
   isSafePackageKey,
+  filterCommandsForPlatform,
 };

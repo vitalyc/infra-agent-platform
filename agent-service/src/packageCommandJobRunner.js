@@ -223,9 +223,18 @@ async function runPackageCommandJob(opts) {
   const argvExtra = job.entry && Array.isArray(job.entry.argv_extra) ? job.entry.argv_extra.map(String) : [];
   const ext = path.extname(entryAbs).toLowerCase();
   const useShell = ext === ".bat" || ext === ".cmd";
+  let spawnCmd = entryAbs;
+  let spawnArgs = argvExtra;
+  if (ext === ".sh") {
+    spawnCmd = process.platform === "win32" ? "bash" : "/bin/bash";
+    spawnArgs = [entryAbs, ...argvExtra];
+  } else if (ext === ".ps1") {
+    spawnCmd = process.platform === "win32" ? "powershell.exe" : "pwsh";
+    spawnArgs = ["-ExecutionPolicy", "Bypass", "-File", entryAbs, ...argvExtra];
+  }
 
   // eslint-disable-next-line no-console
-  console.log(`[package-jobs] job=${jobId} spawn cwd=${extractRoot} cmd=${entryAbs} shell=${useShell}`);
+  console.log(`[package-jobs] job=${jobId} spawn cwd=${extractRoot} cmd=${spawnCmd} args=${spawnArgs.join(" ")} shell=${useShell}`);
 
   let seq = 0;
   async function pushLog(stream, text) {
@@ -242,7 +251,7 @@ async function runPackageCommandJob(opts) {
   }
 
   const exitCode = await new Promise((resolve) => {
-    const child = spawn(entryAbs, argvExtra, {
+    const child = spawn(spawnCmd, spawnArgs, {
       cwd: extractRoot,
       shell: useShell,
       windowsHide: true,
