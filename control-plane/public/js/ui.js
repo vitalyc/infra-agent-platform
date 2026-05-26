@@ -108,6 +108,23 @@ function badge(v) {
   return "<span class='badge " + esc(cls) + "'>" + esc(label) + "</span>";
 }
 
+/** commands_platform (AL2023 / win) + os_family from agent host_facts */
+function formatHostOs(h) {
+  const platform = String((h && h.commands_platform) || "").trim();
+  const osFamily = String((h && h.os_family) || "").trim();
+  if (!platform && !osFamily) {
+    return "<span class='small muted' title='Agent has not reported host_facts yet'>—</span>";
+  }
+  let html = "";
+  if (platform) {
+    html += "<span class='badge live' title='commands_platform'>" + esc(platform) + "</span>";
+  }
+  if (osFamily) {
+    html += " <span class='small muted' title='os_family'>" + esc(osFamily) + "</span>";
+  }
+  return html;
+}
+
 function formatTags(tags) {
   if (!tags || typeof tags !== "object") return "-";
   const entries = Object.entries(tags);
@@ -340,6 +357,7 @@ function upsertHostsTable(hosts) {
       return {
         host: h.agent_id || "-",
         agent_status: badge(h.agent_status || "unknown"),
+        os: formatHostOs(h),
         tags: formatTags(h.tags),
         services: servicesHtml || "-",
         status: "live: " + (counters.live || 0) + ", missing: " + (counters.missing || 0) + ", dead: " + (counters.dead || 0),
@@ -351,7 +369,9 @@ function upsertHostsTable(hosts) {
           esc(h.agent_id || "") +
           "' data-commands-platform='" +
           esc(h.commands_platform || "") +
-          "' title='Queue a command from commands/{platform}/'>Package job</button>",
+          "' data-os-family='" +
+          esc(h.os_family || "") +
+          "' title='Queue a command package for this host OS'>Package job</button>",
         delete:
           "<button type='button' class='btn btn-xs btn-sm btn-outline-danger delete-host' data-host='" +
           esc(h.agent_id || "") +
@@ -365,6 +385,7 @@ function upsertHostsTable(hosts) {
       columns: [
         { data: "host" },
         { data: "agent_status" },
+        { data: "os" },
         { data: "tags" },
         { data: "services" },
         { data: "status" },
@@ -1422,8 +1443,18 @@ document.addEventListener("click", (e) => {
     if (!host) return;
     runSmokeHost = host;
     runSmokeHostPlatform = smokeBtn.getAttribute("data-commands-platform") || "";
+    const osFamily = smokeBtn.getAttribute("data-os-family") || "";
     const lbl = document.getElementById("smokeJobHostLabel");
-    if (lbl) lbl.textContent = host;
+    if (lbl) {
+      let hostLine = host;
+      if (runSmokeHostPlatform || osFamily) {
+        hostLine += " — ";
+        if (runSmokeHostPlatform) hostLine += runSmokeHostPlatform;
+        if (runSmokeHostPlatform && osFamily) hostLine += " / ";
+        if (osFamily) hostLine += osFamily;
+      }
+      lbl.textContent = hostLine;
+    }
     const out = document.getElementById("smokeJobResult");
     if (out) out.textContent = "Loading command catalog…";
     wireRunSmokeModalOnce();
