@@ -47,7 +47,7 @@
   </div>
   <div id="hostsView" class="view active">
     <table id="hostsTable" class="display" style="width:100%">
-      <thead><tr><th>Host</th><th>Agent Status</th><th>Tags</th><th>Services (with heartbeat + tags)</th><th>Status</th><th>Count</th><th>Log Upload</th><th>Last Seen</th><th>Package job</th><th>Invalidate</th></tr></thead>
+      <thead><tr><th>Host</th><th>Agent Status</th><th>OS</th><th>Tags</th><th>Services (with heartbeat + tags)</th><th>Status</th><th>Count</th><th>Log Upload</th><th>Last Seen</th><th>Package job</th><th>Invalidate</th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
@@ -228,7 +228,7 @@
               </div>
               <label class="form-label small mb-1">Queued / state updates (per job)</label>
               <pre id="hostJobsOverviewPre" class="small border rounded p-2 bg-light mb-2" style="max-height: 220px; overflow: auto;">—</pre>
-              <label for="hostJobsSelect" class="form-label small mb-1">Full job record (includes stdout/stderr chunks)</label>
+              <label for="hostJobsSelect" class="form-label small mb-1">Job console output</label>
               <select class="form-select form-select-sm mb-2" id="hostJobsSelect" disabled>
                 <option value="">Load list first…</option>
               </select>

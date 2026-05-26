@@ -236,16 +236,29 @@ async function runPackageCommandJob(opts) {
   // eslint-disable-next-line no-console
   console.log(`[package-jobs] job=${jobId} spawn cwd=${extractRoot} cmd=${spawnCmd} args=${spawnArgs.join(" ")} shell=${useShell}`);
 
+  const jobTimeoutSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
+  const jobRunTimeoutMs = Math.max(60_000, Math.min(jobTimeoutSec * 1000, 24 * 3600 * 1000));
+
+  const childEnv = { ...process.env };
+  // Install scripts default APP_NAME for their own PM2 app; agent runs under APP_NAME=infra-agent-service.
+  delete childEnv.APP_NAME;
+
   let seq = 0;
   async function pushLog(stream, text) {
     seq += 1;
+    const chunk = String(text || "");
+    if (chunk) {
+      const tag = stream === "stderr" ? "stderr" : "stdout";
+      // eslint-disable-next-line no-console
+      console.log(`[package-jobs] job=${jobId} ${tag}: ${chunk.replace(/\r?\n$/, "")}`);
+    }
     await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/logs`, token, {
       job_id: jobId,
       agent_id: agentId,
       stream,
       seq,
       encoding: "utf8",
-      text: String(text || ""),
+      text: chunk,
       ts: new Date().toISOString(),
     }, timeoutMs);
   }
@@ -255,7 +268,26 @@ async function runPackageCommandJob(opts) {
       cwd: extractRoot,
       shell: useShell,
       windowsHide: true,
+      env: childEnv,
     });
+    let timedOut = false;
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      pushLog("stderr", `[agent] Job exceeded timeout (${jobTimeoutSec}s); sending SIGTERM\n`).catch(() => {});
+      try {
+        child.kill("SIGTERM");
+      } catch (_) {
+        /* ignore */
+      }
+      setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch (_) {
+          /* ignore */
+        }
+      }, 5000);
+    }, jobRunTimeoutMs);
+
     child.stdout.on("data", (d) => {
       pushLog("stdout", d.toString("utf8")).catch(() => {});
     });
@@ -263,10 +295,18 @@ async function runPackageCommandJob(opts) {
       pushLog("stderr", d.toString("utf8")).catch(() => {});
     });
     child.on("error", (err) => {
+      clearTimeout(killTimer);
       pushLog("stderr", err.message || String(err)).catch(() => {});
       resolve(1);
     });
-    child.on("close", (code) => resolve(code == null ? 1 : code));
+    child.on("close", (code) => {
+      clearTimeout(killTimer);
+      if (timedOut) {
+        resolve(124);
+        return;
+      }
+      resolve(code == null ? 1 : code);
+    });
   });
 
   const durationSeconds = Math.floor((Date.now() - t0) / 1000);
