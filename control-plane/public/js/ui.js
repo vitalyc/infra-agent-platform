@@ -29,6 +29,7 @@ let editInstanceKey = "";
 let configModal = null;
 let runSmokeModal = null;
 let runSmokeHost = "";
+let runSmokeHostPlatform = "";
 /** Rows for #packageJobCommandSelect: { package_key, command_ref, entry_relative_path, sha256, size_bytes, disruptive } */
 let packageJobSelectOptions = [];
 
@@ -348,7 +349,9 @@ function upsertHostsTable(hosts) {
         commands:
           "<button type='button' class='btn btn-xs btn-sm btn-outline-primary queue-smoke-package-job' data-host='" +
           esc(h.agent_id || "") +
-          "' title='Queue a command from commands/'>Package job</button>",
+          "' data-commands-platform='" +
+          esc(h.commands_platform || "") +
+          "' title='Queue a command from commands/{platform}/'>Package job</button>",
         delete:
           "<button type='button' class='btn btn-xs btn-sm btn-outline-danger delete-host' data-host='" +
           esc(h.agent_id || "") +
@@ -689,6 +692,13 @@ function openConfigModal(opts) {
   modal.show();
 }
 
+function catalogPlatformFromModal() {
+  const el = document.getElementById("smokeJobPlatformLabel");
+  if (!el || !el.textContent) return "";
+  const m = el.textContent.match(/commands\/([^/]+)\//);
+  return m ? m[1] : "";
+}
+
 async function loadPackageJobCommandsForModal() {
   const sel = document.getElementById("packageJobCommandSelect");
   if (!sel) return;
@@ -700,18 +710,37 @@ async function loadPackageJobCommandsForModal() {
   sel.appendChild(optLoad);
   sel.disabled = true;
   try {
-    const pr = await fetch("/api/v1/packages", { credentials: "include" });
+    const pkgUrl =
+      runSmokeHost && runSmokeHost.length
+        ? "/api/v1/packages?agent_id=" + encodeURIComponent(runSmokeHost)
+        : "/api/v1/packages";
+    const pr = await fetch(pkgUrl, { credentials: "include" });
     const prText = await pr.text();
     if (!pr.ok) throw new Error("GET /packages HTTP " + pr.status + " " + prText.slice(0, 240));
     const pdata = JSON.parse(prText);
+    const catalogPlatform = pdata.platform || runSmokeHostPlatform || "";
+    const platformHint = document.getElementById("smokeJobPlatformLabel");
+    if (platformHint) {
+      platformHint.textContent = catalogPlatform
+        ? "Host OS: " +
+          catalogPlatform +
+          " — showing commands/*.zip (cross-platform) + commands/" +
+          catalogPlatform +
+          "/"
+        : "Select a host to filter install scripts (.sh vs .ps1/.cmd)";
+    }
     const packages = Array.isArray(pdata.packages) ? pdata.packages : [];
     const zipPackages = packages.filter((p) => p && p.kind === "zip" && p.package_key);
     const rows = [];
+    const platformQs = catalogPlatform ? "?platform=" + encodeURIComponent(catalogPlatform) : "";
+    const agentQs = runSmokeHost ? (platformQs ? "&" : "?") + "agent_id=" + encodeURIComponent(runSmokeHost) : "";
+    const metaQuery = platformQs + agentQs;
     for (const p of zipPackages) {
       const key = String(p.package_key);
+      const pkgPlatform = String(p.platform || catalogPlatform || "");
       const [cRes, mRes] = await Promise.all([
-        fetch("/api/v1/packages/" + encodeURIComponent(key) + "/commands", { credentials: "include" }),
-        fetch("/api/v1/packages/" + encodeURIComponent(key) + "/artifact-meta", { credentials: "include" }),
+        fetch("/api/v1/packages/" + encodeURIComponent(key) + "/commands" + metaQuery, { credentials: "include" }),
+        fetch("/api/v1/packages/" + encodeURIComponent(key) + "/artifact-meta" + metaQuery, { credentials: "include" }),
       ]);
       const cText = await cRes.text();
       const mText = await mRes.text();
@@ -723,6 +752,11 @@ async function loadPackageJobCommandsForModal() {
         if (!cmd || !cmd.command_ref || !cmd.entry_relative_path) continue;
         rows.push({
           package_key: key,
+          platform: pkgPlatform,
+          catalog_scope: String(mdata.catalog_scope || p.catalog_scope || "cross_platform"),
+          artifact_path_suffix_template: mdata.artifact_path_suffix_template
+            ? String(mdata.artifact_path_suffix_template)
+            : "",
           command_ref: String(cmd.command_ref),
           entry_relative_path: String(cmd.entry_relative_path),
           sha256: String(mdata.sha256 || ""),
@@ -736,7 +770,7 @@ async function loadPackageJobCommandsForModal() {
     if (!rows.length) {
       const o = document.createElement("option");
       o.value = "";
-      o.textContent = "(No commands — add commands/*.zip with root-level .exe/.bat/.cmd)";
+      o.textContent = "(No install script for this host — add commands/<pkg>.zip with install.sh and/or install.ps1)";
       sel.appendChild(o);
       sel.disabled = true;
       return;
@@ -796,15 +830,34 @@ function wireRunSmokeModalOnce() {
       const rel = String(choice.entry_relative_path || "");
       const dot = rel.lastIndexOf(".");
       const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : "";
-      const entryKind = ext === ".bat" || ext === ".cmd" ? "bat_cmd" : "exe";
+      let entryKind = "exe";
+      if (ext === ".bat" || ext === ".cmd") entryKind = "bat_cmd";
+      else if (ext === ".sh" || ext === ".bash") entryKind = "shell";
+      else if (ext === ".ps1") entryKind = "powershell";
       const base = window.location.origin;
-      const artifactUrl =
-        base +
-        "/api/v1/agents/" +
-        encodeURIComponent(host) +
-        "/command-bundles/" +
-        encodeURIComponent(choice.package_key) +
-        ".zip";
+      let artifactUrl = "";
+      if (choice.artifact_path_suffix_template) {
+        artifactUrl = base + choice.artifact_path_suffix_template.replace("{agent_id}", encodeURIComponent(host));
+      } else if (choice.catalog_scope === "platform") {
+        const plat = String(choice.platform || runSmokeHostPlatform || "");
+        artifactUrl =
+          base +
+          "/api/v1/agents/" +
+          encodeURIComponent(host) +
+          "/command-bundles/" +
+          encodeURIComponent(plat) +
+          "/" +
+          encodeURIComponent(choice.package_key) +
+          ".zip";
+      } else {
+        artifactUrl =
+          base +
+          "/api/v1/agents/" +
+          encodeURIComponent(host) +
+          "/command-bundles/" +
+          encodeURIComponent(choice.package_key) +
+          ".zip";
+      }
       const body = {
         type: "package_command",
         targets: { agent_ids: [host] },
@@ -1368,6 +1421,7 @@ document.addEventListener("click", (e) => {
     const host = smokeBtn.getAttribute("data-host") || "";
     if (!host) return;
     runSmokeHost = host;
+    runSmokeHostPlatform = smokeBtn.getAttribute("data-commands-platform") || "";
     const lbl = document.getElementById("smokeJobHostLabel");
     if (lbl) lbl.textContent = host;
     const out = document.getElementById("smokeJobResult");

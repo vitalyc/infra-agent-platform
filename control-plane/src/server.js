@@ -16,6 +16,40 @@ try {
 }
 const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
+const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
+
+function resolveCommandsCatalogContext(store, commandsRoot, reqUrl) {
+  const url = new URL(reqUrl, "http://localhost");
+  const agentId = String(url.searchParams.get("agent_id") || "").trim() || null;
+  let platform = String(url.searchParams.get("platform") || "").trim() || null;
+  if (!platform && agentId) {
+    const rec = store.agents.get(agentId);
+    platform = commandsPlatform.platformFromHostFacts(rec && rec.host_facts ? rec.host_facts : null);
+  }
+  const platforms = commandsPlatform.listAvailablePlatforms(commandsRoot);
+  return {
+    agent_id: agentId,
+    platform,
+    platforms,
+    commands_root: commandsRoot,
+    commands_dir: commandsRoot,
+    platform_dir: platform ? commandsPlatform.resolvePlatformDir(commandsRoot, platform) : commandsRoot,
+  };
+}
+
+function listPackagesForContext(commandsRoot, ctx) {
+  if (ctx.platform) {
+    return commandsCatalog.listPackagesForPlatform(commandsRoot, ctx.platform);
+  }
+  const platforms = ctx.platforms.length ? ctx.platforms : commandsPlatform.KNOWN_PLATFORMS;
+  const byKey = new Map();
+  for (const p of platforms) {
+    for (const pkg of commandsCatalog.listPackagesForPlatform(commandsRoot, p)) {
+      byKey.set(pkg.package_key, pkg);
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => String(a.package_key).localeCompare(String(b.package_key)));
+}
 
 function readRequestBody(req, maxBytes = 25 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -591,6 +625,9 @@ class Store {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     rec.last_seen_at = nowIso;
+    if (payload.host_facts && typeof payload.host_facts === "object") {
+      rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
+    }
     rec.host_status = payload.host_status || {};
     this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
@@ -825,6 +862,9 @@ class Store {
       const agentStatus = hostHeartbeatFresh ? (hostHealth || "live") : "dead";
       hosts.push({
         agent_id: rec.agent_id,
+        host_facts: rec.host_facts || {},
+        commands_platform: commandsPlatform.platformFromHostFacts(rec.host_facts),
+        os_family: rec.host_facts && rec.host_facts.os_family ? rec.host_facts.os_family : null,
         tags: rec.tags || {},
         service_count: services.length,
         services,
@@ -1470,10 +1510,21 @@ async function main() {
 
       if (method === "GET" && pathname === "/api/v1/packages") {
         if (!(await authorizeUiRequest(req, res))) return;
-        const list = commandsCatalog.listPackages(commandsDirResolved);
+        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
+        const list = listPackagesForContext(commandsDirResolved, ctx);
         return sendJson(res, 200, {
-          commands_dir: commandsDirResolved,
-          packages: list.map((p) => ({ package_key: p.package_key, kind: p.kind })),
+          commands_root: ctx.commands_root,
+          commands_dir: ctx.commands_dir,
+          platform: ctx.platform,
+          platforms: ctx.platforms,
+          agent_id: ctx.agent_id,
+          packages: list.map((p) => ({
+            package_key: p.package_key,
+            kind: p.kind,
+            platform: p.platform || ctx.platform || null,
+            catalog_scope: p.catalog_scope || null,
+            install_entries: Array.isArray(p.install_entries) ? p.install_entries : [],
+          })),
           server_time: new Date().toISOString(),
         });
       }
@@ -1482,10 +1533,13 @@ async function main() {
       if (method === "GET" && pkgCommandsMatch) {
         if (!(await authorizeUiRequest(req, res))) return;
         const packageKey = decodeURIComponent(pkgCommandsMatch[1]);
-        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey);
+        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
+        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey, ctx.platform);
         if (!info) return sendJson(res, 404, { error: "unknown_package" });
         return sendJson(res, 200, {
           package_key: packageKey,
+          platform: ctx.platform,
+          catalog_scope: info.catalog_scope || null,
           kind: info.kind,
           commands: info.commands,
           server_time: new Date().toISOString(),
@@ -1496,23 +1550,53 @@ async function main() {
       if (method === "GET" && pkgArtifactMetaMatch) {
         if (!(await authorizeUiRequest(req, res))) return;
         const packageKey = decodeURIComponent(pkgArtifactMetaMatch[1]);
-        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey);
+        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
+        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey, ctx.platform);
         if (!info) return sendJson(res, 404, { error: "unknown_package" });
         if (info.kind !== "zip") {
           return sendJson(res, 400, {
             error: "artifact_zip_required",
             message:
-              "This package is a directory listing only. Add commands/<name>.zip for the same name so the agent can download a bundle.",
+              "This package is a directory listing only. Add commands/<platform>/<name>.zip so the agent can download a bundle.",
           });
         }
+        const bundleSuffix =
+          info.catalog_scope === "platform" && ctx.platform
+            ? `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(ctx.platform)}/${encodeURIComponent(packageKey)}.zip`
+            : `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(packageKey)}.zip`;
         return sendJson(res, 200, {
           package_key: packageKey,
+          platform: ctx.platform,
+          catalog_scope: info.catalog_scope || null,
           kind: "zip",
           sha256: info.sha256,
           size_bytes: info.size_bytes,
-          artifact_path_suffix_template: `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(packageKey)}.zip`,
+          artifact_path_suffix_template: bundleSuffix,
           server_time: new Date().toISOString(),
         });
+      }
+
+      const commandBundlePlatformMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/command-bundles\/([^/]+)\/([^/]+)\.zip$/,
+      );
+      if (method === "GET" && commandBundlePlatformMatch) {
+        const agentIdPath = decodeURIComponent(commandBundlePlatformMatch[1]);
+        const platformKey = decodeURIComponent(commandBundlePlatformMatch[2]);
+        const packageKey = decodeURIComponent(commandBundlePlatformMatch[3]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!commandsPlatform.isSafePlatformKey(platformKey)) return sendJson(res, 400, { error: "invalid_platform" });
+        if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
+        const resolved = commandsCatalog.resolvePackageZipPath(commandsDirResolved, packageKey, platformKey);
+        if (!resolved) return sendJson(res, 404, { error: "unknown_zip_package" });
+        const buf = fs.readFileSync(resolved.zipPath);
+        // eslint-disable-next-line no-console
+        console.log(`[commands] bundle ${platformKey}/${packageKey}.zip agent=${agentIdPath} bytes=${buf.length}`);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", buf.length);
+        return res.end(buf);
       }
 
       const commandBundleMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/command-bundles\/([^/]+)\.zip$/);
@@ -1523,11 +1607,15 @@ async function main() {
         const tokenCheck = store.validateControlToken(token, agentIdPath);
         if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
         if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
-        const zipPath = commandsCatalog.resolveZipPath(commandsDirResolved, packageKey);
-        if (!zipPath) return sendJson(res, 404, { error: "unknown_zip_package" });
-        const buf = fs.readFileSync(zipPath);
+        const rec = store.agents.get(agentIdPath);
+        const platformKey = commandsPlatform.platformFromHostFacts(rec && rec.host_facts ? rec.host_facts : null);
+        const resolved = commandsCatalog.resolvePackageZipPath(commandsDirResolved, packageKey, platformKey);
+        if (!resolved) return sendJson(res, 404, { error: "unknown_zip_package" });
+        const buf = fs.readFileSync(resolved.zipPath);
         // eslint-disable-next-line no-console
-        console.log(`[commands] bundle ${packageKey}.zip agent=${agentIdPath} bytes=${buf.length}`);
+        console.log(
+          `[commands] bundle ${packageKey}.zip scope=${resolved.catalog_scope} platform=${platformKey || "-"} agent=${agentIdPath} bytes=${buf.length}`,
+        );
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Length", buf.length);

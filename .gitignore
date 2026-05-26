@@ -3,6 +3,7 @@ node_modules/
 dist/
 .deploy-staging/
 agent-service/.npmrc.ci
+commands/.reports-package-staging/
 
 # Runtime / local state
 control-plane/data/

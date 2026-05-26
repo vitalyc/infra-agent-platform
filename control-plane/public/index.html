@@ -149,8 +149,10 @@
         </div>
         <div class="modal-body">
           <p class="small mb-2">Host <strong id="smokeJobHostLabel"></strong></p>
+          <p class="small text-muted mb-1" id="smokeJobPlatformLabel">Catalog: …</p>
           <p class="small text-muted mb-2">
-            Commands come from <code>commands/*.zip</code> on the control-plane host (<code>CONTROL_PLANE_COMMANDS_DIR</code>).
+            Cross-platform zips live in <code>commands/*.zip</code> (each zip should contain <code>install.sh</code> and <code>install.ps1</code> or <code>.cmd</code>).
+            OS-only extras may use <code>commands/AL2023/</code> or <code>commands/win/</code>.
             The agent downloads the bundle with its control token and runs the selected entry. Requires
             <code>agent-service</code> with <code>CONTROL_PLANE_BASE_URL</code> and package job polling.
           </p>
