@@ -183,12 +183,29 @@ function tailTextLines(text, lineCount) {
 const JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS = 150;
 const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
 
-/** Deep clone job for API / stdout; drops internal counters. */
+/** Concatenate streamed stdout/stderr chunks into one plain-text console log. */
+function formatJobLogText(job) {
+  const events = job && Array.isArray(job.log_events) ? job.log_events : [];
+  return events
+    .map((ev) => {
+      if (!ev || ev.text == null) return "";
+      const chunk = String(ev.text);
+      if (ev.stream === "stderr" && chunk && !chunk.startsWith("[stderr]")) {
+        return "[stderr] " + chunk;
+      }
+      return chunk;
+    })
+    .join("");
+}
+
+/** Deep clone job for API / stdout; drops internal counters and structured log chunks. */
 function publicJobSnapshot(job) {
   if (!job || !job.job_id) return null;
   try {
     const o = JSON.parse(JSON.stringify(job));
     delete o._logPreviewPrinted;
+    o.log_text = formatJobLogText(job);
+    delete o.log_events;
     return o;
   } catch {
     return null;
@@ -199,31 +216,22 @@ function publicJobSnapshot(job) {
 function buildJobRunHistoryConsoleRecord(job) {
   const pub = publicJobSnapshot(job);
   if (!pub) return null;
-  const logs = Array.isArray(pub.log_events) ? pub.log_events : [];
-  const dropped = Math.max(0, logs.length - JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS);
-  const slice = dropped ? logs.slice(-JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS) : logs;
-  const tail = slice.map((ev) => {
-    if (!ev || typeof ev !== "object") return ev;
-    const copy = { ...ev };
-    if (copy.text != null && String(copy.text).length > JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS) {
-      copy.text = String(copy.text).slice(0, JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS) + "\n…[truncated]";
-    }
-    return copy;
-  });
-  return {
-    ...pub,
-    log_events: tail,
-    log_chunks_omitted_from_console: dropped,
-  };
+  const full = pub.log_text != null ? String(pub.log_text) : "";
+  const maxChars = JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS * JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS;
+  if (full.length > maxChars) {
+    pub.log_text = full.slice(-maxChars);
+    pub.log_text_truncated_chars = full.length - maxChars;
+  }
+  return pub;
 }
 
 /** Job summary for host activity lists (drops log payload; keeps state timeline). */
 function summarizeJobForHostPanel(job) {
   const o = publicJobSnapshot(job);
   if (!o) return null;
-  const logCount = Array.isArray(o.log_events) ? o.log_events.length : 0;
-  delete o.log_events;
+  const logCount = Array.isArray(job.log_events) ? job.log_events.length : 0;
   o.log_event_count = logCount;
+  o.log_text = formatJobLogText(job);
   return o;
 }
 

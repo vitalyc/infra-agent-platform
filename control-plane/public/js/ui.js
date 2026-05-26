@@ -938,22 +938,18 @@ function wireRunSmokeModalOnce() {
         try {
           const qj = JSON.parse(qText);
           const found = qj && qj.job ? qj.job : null;
-          thisJobPretty =
-            "\n\nFull job (GET " +
-            detailUrl +
-            "):\n" +
-            (found ? JSON.stringify(found, null, 2) : qText.slice(0, 2000));
+          thisJobPretty = "\n\n" + (found ? formatJobRecordForDisplay(found) : qText.slice(0, 2000));
         } catch (_) {
-          thisJobPretty = "\n\nFull job: (parse error)\n" + qText.slice(0, 400);
+          thisJobPretty = "\n\nJob detail: (parse error)\n" + qText.slice(0, 400);
         }
       }
       if (out) {
         out.textContent =
-          "Queued:\n" +
-          JSON.stringify(jobPayload, null, 2) +
-          thisJobPretty +
-          "\n\nRecent jobs:\n" +
-          recentPretty;
+          "Queued job_id=" +
+          (jobPayload.job_id || "?") +
+          " status=" +
+          (jobPayload.per_target && jobPayload.per_target[0] ? jobPayload.per_target[0].status : "queued") +
+          thisJobPretty;
       }
       setStatus("Package job queued: " + (jobPayload.job_id || "?"), "ok");
     } catch (e) {
@@ -961,6 +957,27 @@ function wireRunSmokeModalOnce() {
       setStatus("Package job queue failed", "err");
     }
   });
+}
+
+function formatJobRecordForDisplay(job) {
+  if (!job || typeof job !== "object") return "(empty job)";
+  const lines = [];
+  lines.push("job_id: " + (job.job_id || "?"));
+  lines.push("status: " + (job.status || "?") + "  command_ref: " + (job.command_ref || ""));
+  lines.push("created: " + (job.created_at || "-") + "  updated: " + (job.updated_at || "-"));
+  if (job.result_at) lines.push("finished: " + job.result_at + "  exit_code: " + (job.exit_code != null ? job.exit_code : "-"));
+  if (job.reason) lines.push("reason: " + job.reason);
+  const states = Array.isArray(job.state_events) ? job.state_events : [];
+  if (states.length) {
+    lines.push("state:");
+    states.forEach((s) => {
+      lines.push("  " + (s.at || "") + " → " + (s.state || ""));
+    });
+  }
+  const logText = job.log_text != null ? String(job.log_text) : "";
+  lines.push("--- console output ---");
+  lines.push(logText.length ? logText : "(no output yet)");
+  return lines.join("\n");
 }
 
 function formatHostJobsOverviewText(jobs) {
@@ -992,7 +1009,14 @@ function formatHostJobsOverviewText(jobs) {
           "  reason=" +
           (j.reason || "-"),
       );
-      lines.push("  log_chunks: " + (j.log_event_count != null ? j.log_event_count : "?"));
+      const tail = j.log_text != null ? String(j.log_text).trim() : "";
+      if (tail) {
+        const preview = tail.length > 600 ? "…\n" + tail.slice(-600) : tail;
+        lines.push("  console (tail):");
+        preview.split("\n").forEach((ln) => lines.push("    | " + ln));
+      } else {
+        lines.push("  console: (no output yet)");
+      }
       return lines.join("\n");
     })
     .join("\n\n");
@@ -1072,7 +1096,8 @@ async function loadHostJobDetail(jobId) {
       data = {};
     }
     if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
-    detail.textContent = JSON.stringify(data.job != null ? data.job : data, null, 2);
+    const job = data.job != null ? data.job : data;
+    detail.textContent = formatJobRecordForDisplay(job);
   } catch (e) {
     detail.textContent = "Error: " + (e && e.message ? e.message : e);
   }
@@ -1088,7 +1113,10 @@ async function loadHostJobsPanel() {
   const prev = sel.value || "";
   if (statusEl) statusEl.textContent = "Loading…";
   try {
-    const res = await fetch("/api/v1/ui/agents/" + encodeURIComponent(agentId) + "/jobs?limit=40", { credentials: "include" });
+    const res = await fetch(
+      "/api/v1/ui/agents/" + encodeURIComponent(agentId) + "/jobs?limit=40&full=1",
+      { credentials: "include" },
+    );
     const text = await res.text();
     let data = {};
     try {
