@@ -169,7 +169,7 @@
               Require approval on host (<code>agent-ui</code> at <code>http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>)
             </label>
           </div>
-          <pre id="smokeJobResult" class="small border rounded p-2 bg-light mb-0" style="max-height: 220px; overflow: auto;"></pre>
+          <div id="smokeJobResult" class="small border rounded p-2 bg-light mb-0" style="max-height: 220px; overflow: auto;"></div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
@@ -226,12 +226,14 @@
               <div class="job-runner-layout">
                 <aside class="job-runner-sidebar">
                   <div class="job-runner-toolbar">
-                    <button type="button" class="btn btn-sm btn-outline-primary" id="hostJobsRefreshBtn">Refresh</button>
-                    <label class="job-runner-follow mb-0">
-                      <input type="checkbox" id="hostJobRunFollowToggle" checked />
-                      Follow log
-                    </label>
-                    <span id="hostJobsStatusLabel" class="small text-muted"></span>
+                    <div class="job-runner-toolbar-actions">
+                      <button type="button" class="btn btn-sm btn-outline-primary" id="hostJobsRefreshBtn">Refresh</button>
+                      <span class="job-runner-auto-refresh">
+                        <input type="checkbox" id="hostJobRunAutoRefreshToggle" checked title="Reload job list and log every few seconds" />
+                        <label for="hostJobRunAutoRefreshToggle" class="job-runner-auto-refresh-label">Auto-refresh</label>
+                      </span>
+                    </div>
+                    <div id="hostJobsStatusLabel" class="job-runner-toolbar-status small text-muted"></div>
                   </div>
                   <ul id="hostJobRunList" class="job-runner-run-list" role="listbox" aria-label="Job runs">
                     <li class="job-run-empty px-3 py-2 small text-muted">Load list…</li>

@@ -41,9 +41,16 @@ let hostLogTextAutoStartedAt = 0;
 const HOST_LOG_TEXT_AUTO_MS = 15000;
 
 let hostJobRunAutoTimer = null;
+let hostJobRunCountdownTimer = null;
+let hostJobRunAutoNextAt = 0;
 let hostJobRunsCache = [];
 let hostJobRunSelectedId = "";
-const JOB_RUNNER_AUTO_MS = 2500;
+let hostJobRunnerDetailSignature = "";
+let hostJobRunnerListSignature = "";
+/** @type {Record<string, Record<string, boolean>>} */
+const hostJobRunExpandState = {};
+let hostJobRunnerMainWired = false;
+const JOB_RUNNER_AUTO_MS = 3000;
 const JOB_TERMINAL = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
 
 const editProductInput = document.getElementById("editProduct");
@@ -929,10 +936,21 @@ function wireRunSmokeModalOnce() {
       }
       const jobId = jobPayload.job_id || "";
       if (out) {
-        out.textContent =
-          "Queued package job " +
-          (jobId || "?") +
-          " — open Host activity → Job runs to watch progress.";
+        out.innerHTML = "";
+        const msg = document.createElement("div");
+        msg.className = "mb-2";
+        msg.textContent = "Queued package job " + (jobId || "?") + ".";
+        out.appendChild(msg);
+        const linkRow = document.createElement("div");
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "btn btn-link btn-sm p-0";
+        link.textContent = "Open Job runs →";
+        link.addEventListener("click", () => {
+          openHostActivityJobRuns(host, jobId);
+        });
+        linkRow.appendChild(link);
+        out.appendChild(linkRow);
       }
       setStatus("Package job queued: " + (jobPayload.job_id || "?"), "ok");
     } catch (e) {
@@ -997,6 +1015,58 @@ function classifyLogLine(line) {
   return "";
 }
 
+function stripAnsi(text) {
+  return String(text || "").replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+/** Plain console log from API log_text or raw log_events. */
+function getJobLogText(job) {
+  if (!job) return "";
+  const fromText = job.log_text != null ? String(job.log_text) : "";
+  if (fromText.trim()) return stripAnsi(fromText);
+  const events = Array.isArray(job.log_events) ? job.log_events : [];
+  if (!events.length) return "";
+  return stripAnsi(
+    events
+      .map((ev) => {
+        if (!ev || ev.text == null) return "";
+        let chunk = String(ev.text);
+        if (ev.stream === "stderr" && chunk && !chunk.startsWith("[stderr]")) {
+          chunk = "[stderr] " + chunk;
+        }
+        return chunk;
+      })
+      .join(""),
+  );
+}
+
+function jobDetailSignature(job) {
+  if (!job) return "";
+  const log = getJobLogText(job);
+  return [
+    job.job_id,
+    job.status,
+    job.updated_at,
+    job.result_at,
+    job.exit_code,
+    log.length,
+    Array.isArray(job.log_events) ? job.log_events.length : 0,
+  ].join("|");
+}
+
+function jobListSignature(jobs) {
+  if (!Array.isArray(jobs)) return "";
+  return jobs.map((j) => (j ? [j.job_id, j.status, j.updated_at].join(":") : "")).join("|");
+}
+
+function getStepExpanded(jobId, stepId, defaultExpanded) {
+  const perJob = hostJobRunExpandState[jobId];
+  if (perJob && Object.prototype.hasOwnProperty.call(perJob, stepId)) {
+    return Boolean(perJob[stepId]);
+  }
+  return defaultExpanded;
+}
+
 function buildJobSteps(job) {
   const states = Array.isArray(job.state_events) ? job.state_events : [];
   const status = String(job.status || "queued");
@@ -1019,6 +1089,8 @@ function buildJobSteps(job) {
   const runFailed =
     status === "failed" || (terminal && status !== "succeeded" && status !== "deferred" && job.exit_code != null && job.exit_code !== 0);
   const runSucceeded = status === "succeeded";
+  const jobId = job.job_id || "";
+  const runLog = getJobLogText(job);
 
   return [
     {
@@ -1027,7 +1099,7 @@ function buildJobSteps(job) {
       status: created ? "completed" : "pending",
       duration_ms: msBetween(created, downloadAt || runningAt),
       log: "",
-      expanded: false,
+      expanded: getStepExpanded(jobId, "setup", false),
     },
     {
       id: "download",
@@ -1035,15 +1107,15 @@ function buildJobSteps(job) {
       status: downloadActive ? "in_progress" : downloadDone ? "completed" : "pending",
       duration_ms: msBetween(downloadAt, runningAt),
       log: "",
-      expanded: false,
+      expanded: getStepExpanded(jobId, "download", false),
     },
     {
       id: "run",
       name: runName,
       status: runActive ? "in_progress" : runFailed ? "failed" : runSucceeded ? "completed" : terminal ? "failed" : "pending",
       duration_ms: msBetween(runningAt, finished),
-      log: job.log_text != null ? String(job.log_text) : "",
-      expanded: runActive || runFailed || !terminal,
+      log: runLog,
+      expanded: getStepExpanded(jobId, "run", runActive || runFailed || !!runLog.trim()),
     },
     {
       id: "complete",
@@ -1054,7 +1126,7 @@ function buildJobSteps(job) {
         terminal && job.reason
           ? "reason: " + job.reason + (job.exit_code != null ? "\nexit_code: " + job.exit_code : "")
           : "",
-      expanded: terminal && !!job.reason,
+      expanded: getStepExpanded(jobId, "complete", terminal && !!job.reason),
     },
   ];
 }
@@ -1080,13 +1152,77 @@ function renderJobLogLines(logText) {
   return html;
 }
 
-function renderJobRunnerDetail(job) {
+function wireJobRunnerMainOnce() {
+  if (hostJobRunnerMainWired) return;
   const main = document.getElementById("hostJobRunnerMain");
   if (!main) return;
+  hostJobRunnerMainWired = true;
+  main.addEventListener("click", (e) => {
+    const copyBtn = e.target.closest(".job-run-copy-btn");
+    if (copyBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const pre = copyBtn.closest(".job-run-details")?.querySelector("pre[data-job-meta]");
+      const text = pre ? pre.textContent : "";
+      copyTextToClipboard(text)
+        .then(() => {
+          const prev = copyBtn.textContent;
+          copyBtn.textContent = "Copied";
+          setTimeout(() => {
+            copyBtn.textContent = prev;
+          }, 1500);
+        })
+        .catch(() => {});
+      return;
+    }
+    const btn = e.target.closest(".job-step-header");
+    if (!btn) return;
+    const section = btn.closest(".job-step");
+    const jobId = main.dataset.jobId;
+    const stepId = section && section.dataset.stepId;
+    if (!section || !jobId || !stepId) return;
+    section.classList.toggle("job-step-expanded");
+    btn.setAttribute("aria-expanded", section.classList.contains("job-step-expanded") ? "true" : "false");
+    hostJobRunExpandState[jobId] = hostJobRunExpandState[jobId] || {};
+    hostJobRunExpandState[jobId][stepId] = section.classList.contains("job-step-expanded");
+  });
+}
+
+function renderJobRunnerDetail(job, opts) {
+  const preserve = !!(opts && opts.preserveUi);
+  const sig = jobDetailSignature(job);
+  const main = document.getElementById("hostJobRunnerMain");
+  if (!main) return;
+  wireJobRunnerMainOnce();
+
   if (!job) {
+    main.removeAttribute("data-job-id");
     main.innerHTML = '<div class="job-run-empty">Select a job run on the left.</div>';
+    hostJobRunnerDetailSignature = "";
     return;
   }
+
+  const sameJob = main.dataset.jobId === job.job_id;
+  if (preserve && sameJob && main.querySelector(".job-run-steps") && sig !== hostJobRunnerDetailSignature) {
+    updateJobRunnerDetailInPlace(job);
+    hostJobRunnerDetailSignature = sig;
+    return;
+  }
+  if (preserve && sameJob && sig === hostJobRunnerDetailSignature) {
+    return;
+  }
+
+  renderJobRunnerDetailFull(job);
+  hostJobRunnerDetailSignature = sig;
+}
+
+function renderJobRunnerDetailFull(job) {
+  const main = document.getElementById("hostJobRunnerMain");
+  if (!main || !job) return;
+
+  const detailsOpen = main.querySelector(".job-run-details")?.open;
+  const stepsEl = main.querySelector(".job-run-steps");
+  const scrollTop = stepsEl ? stepsEl.scrollTop : 0;
 
   const status = String(job.status || "?");
   const duration = formatJobDuration(job);
@@ -1103,6 +1239,8 @@ function renderJobRunnerDetail(job) {
       '<section class="job-step job-step-' +
       step.status +
       expanded +
+      '" data-step-id="' +
+      escapeHtml(step.id) +
       '">' +
       '<button type="button" class="job-step-header" aria-expanded="' +
       (step.expanded ? "true" : "false") +
@@ -1121,7 +1259,16 @@ function renderJobRunnerDetail(job) {
       "</div></section>";
   }
 
+  const metaJob = { ...job, log_text: getJobLogText(job) };
+  delete metaJob.log_events;
+  const metaJson = JSON.stringify(metaJob, null, 2);
+  const staleMsg = staleJobMessage(job);
+
+  main.dataset.jobId = job.job_id;
   main.innerHTML =
+    (staleMsg
+      ? '<div class="job-run-stale-banner">' + escapeHtml(staleMsg) + "</div>"
+      : "") +
     '<header class="job-run-header">' +
     '<h6 class="job-run-title">' +
     escapeHtml(job.command_ref || job.job_id || "Job") +
@@ -1136,24 +1283,107 @@ function renderJobRunnerDetail(job) {
     (duration ? " · " + escapeHtml(duration) : "") +
     (job.exit_code != null ? " · exit " + escapeHtml(job.exit_code) : "") +
     escapeHtml(truncNote) +
-    "</span></div></header>" +
+    '</span><span class="job-run-follow-inline" title="Scroll log to bottom on update">' +
+    '<input type="checkbox" id="hostJobRunFollowToggle" checked />' +
+    '<label for="hostJobRunFollowToggle" class="job-run-follow-label">Follow log</label></span></div></header>' +
     '<div class="job-run-steps">' +
     stepsHtml +
     "</div>" +
-    '<details class="job-run-details"><summary>Job details (metadata)</summary><pre>' +
-    escapeHtml(JSON.stringify(job, null, 2)) +
+    '<details class="job-run-details">' +
+    '<summary class="job-run-details-summary">' +
+    "<span>Job details (metadata)</span>" +
+    '<button type="button" class="job-run-copy-btn btn btn-sm btn-outline-secondary" title="Copy JSON to clipboard">Copy</button>' +
+    "</summary>" +
+    '<pre data-job-meta="1">' +
+    escapeHtml(metaJson) +
     "</pre></details>";
 
-  main.querySelectorAll(".job-step-header").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const section = btn.closest(".job-step");
-      if (!section) return;
-      section.classList.toggle("job-step-expanded");
-      btn.setAttribute("aria-expanded", section.classList.contains("job-step-expanded") ? "true" : "false");
-    });
-  });
+  const details = main.querySelector(".job-run-details");
+  if (details && detailsOpen) details.open = true;
 
-  scrollJobRunnerToBottom(main);
+  const newStepsEl = main.querySelector(".job-run-steps");
+  if (newStepsEl) {
+    const follow = document.getElementById("hostJobRunFollowToggle");
+    if (follow && follow.checked) scrollJobRunnerToBottom(main);
+    else newStepsEl.scrollTop = scrollTop;
+  }
+}
+
+function updateJobRunnerDetailInPlace(job) {
+  const main = document.getElementById("hostJobRunnerMain");
+  if (!main || !job) return;
+
+  const status = String(job.status || "?");
+  const duration = formatJobDuration(job);
+  const steps = buildJobSteps(job);
+  const truncNote =
+    job.log_text_truncated_chars != null && job.log_text_truncated_chars > 0
+      ? " · log truncated (" + job.log_text_truncated_chars + " chars omitted)"
+      : "";
+
+  let staleBanner = main.querySelector(".job-run-stale-banner");
+  const staleMsg = staleJobMessage(job);
+  if (staleMsg) {
+    if (!staleBanner) {
+      staleBanner = document.createElement("div");
+      staleBanner.className = "job-run-stale-banner";
+      main.insertBefore(staleBanner, main.firstChild);
+    }
+    staleBanner.textContent = staleMsg;
+  } else if (staleBanner) {
+    staleBanner.remove();
+  }
+
+  const badge = main.querySelector(".job-run-badge");
+  if (badge) {
+    badge.className = "job-run-badge " + (job.stale ? "failed" : status);
+    badge.textContent = job.stale ? "stale?" : status;
+  }
+  const metaSpan = main.querySelector(".job-run-header-meta span:last-child");
+  if (metaSpan) {
+    metaSpan.textContent =
+      (job.job_id || "") +
+      (duration ? " · " + duration : "") +
+      (job.exit_code != null ? " · exit " + job.exit_code : "") +
+      truncNote;
+  }
+
+  const stepsEl = main.querySelector(".job-run-steps");
+  const scrollTop = stepsEl ? stepsEl.scrollTop : 0;
+  const wasNearBottom = stepsEl ? stepsEl.scrollHeight - stepsEl.scrollTop - stepsEl.clientHeight < 80 : false;
+
+  for (const step of steps) {
+    const section = main.querySelector('.job-step[data-step-id="' + step.id + '"]');
+    if (!section) continue;
+    const expanded = step.expanded;
+    section.className = "job-step job-step-" + step.status + (expanded ? " job-step-expanded" : "");
+    const btn = section.querySelector(".job-step-header");
+    if (btn) btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    const icon = section.querySelector(".job-step-icon");
+    if (icon) icon.textContent = stepIcon(step.status);
+    const dur = section.querySelector(".job-step-duration");
+    if (dur) dur.textContent = formatStepDuration(step.duration_ms);
+    const logEl = section.querySelector(".job-step-log");
+    if (logEl && (step.id === "run" || step.log)) {
+      logEl.innerHTML = renderJobLogLines(step.log);
+    }
+  }
+
+  const metaPre = main.querySelector("pre[data-job-meta]");
+  if (metaPre) {
+    const metaJob = { ...job, log_text: getJobLogText(job) };
+    delete metaJob.log_events;
+    metaPre.textContent = JSON.stringify(metaJob, null, 2);
+  }
+
+  if (stepsEl) {
+    const follow = document.getElementById("hostJobRunFollowToggle");
+    if (follow && follow.checked && (wasNearBottom || jobNeedsPolling(job))) {
+      scrollJobRunnerToBottom(main);
+    } else {
+      stepsEl.scrollTop = scrollTop;
+    }
+  }
 }
 
 function scrollJobRunnerToBottom(main) {
@@ -1163,9 +1393,19 @@ function scrollJobRunnerToBottom(main) {
   if (steps) steps.scrollTop = steps.scrollHeight;
 }
 
-function renderJobRunnerList(jobs, selectedId) {
+function renderJobRunnerList(jobs, selectedId, opts) {
   const list = document.getElementById("hostJobRunList");
   if (!list) return;
+  const preserve = !!(opts && opts.preserveUi);
+  const sig = jobListSignature(jobs);
+  if (preserve && sig === hostJobRunnerListSignature && list.querySelector(".job-run-item")) {
+    list.querySelectorAll(".job-run-item").forEach((li) => {
+      li.classList.toggle("active", li.getAttribute("data-job-id") === selectedId);
+    });
+    return;
+  }
+  hostJobRunnerListSignature = sig;
+
   if (!Array.isArray(jobs) || !jobs.length) {
     list.innerHTML = '<li class="job-run-empty">No package_command jobs for this host yet.</li>';
     return;
@@ -1195,7 +1435,8 @@ function renderJobRunnerList(jobs, selectedId) {
       "</div></div>";
     li.addEventListener("click", () => {
       hostJobRunSelectedId = j.job_id;
-      renderJobRunnerList(hostJobRunsCache, hostJobRunSelectedId);
+      hostJobRunnerDetailSignature = "";
+      renderJobRunnerList(hostJobRunsCache, hostJobRunSelectedId, { preserveUi: true });
       renderJobRunnerDetail(j);
       fetchHostJobDetail(j.job_id).catch(() => {});
     });
@@ -1219,26 +1460,105 @@ async function fetchHostJobDetail(jobId) {
   const idx = hostJobRunsCache.findIndex((j) => j && j.job_id === jid);
   if (idx >= 0) hostJobRunsCache[idx] = job;
   else hostJobRunsCache.unshift(job);
-  if (hostJobRunSelectedId === jid) renderJobRunnerDetail(job);
+  if (hostJobRunSelectedId === jid) renderJobRunnerDetail(job, { preserveUi: true });
   return job;
 }
 
-function stopHostJobRunAuto() {
-  if (hostJobRunAutoTimer) clearInterval(hostJobRunAutoTimer);
-  hostJobRunAutoTimer = null;
+function isJobRunsTabActive() {
+  const pane = document.getElementById("host-pane-jobs");
+  return !!(pane && pane.classList.contains("active") && pane.classList.contains("show"));
 }
 
-function startHostJobRunAuto() {
-  stopHostJobRunAuto();
-  hostJobRunAutoTimer = setInterval(() => {
-    if (!hostActivityAgentId) return;
-    loadHostJobsPanel({ silent: true }).catch(() => {});
-  }, JOB_RUNNER_AUTO_MS);
+function isJobRunAutoRefreshEnabled() {
+  const t = document.getElementById("hostJobRunAutoRefreshToggle");
+  return !t || t.checked;
 }
 
 function jobNeedsPolling(job) {
   if (!job) return false;
   return !JOB_TERMINAL.has(String(job.status || ""));
+}
+
+function staleJobMessage(job) {
+  if (!job || !job.stale) return "";
+  if (job.stale_reason === "no_log_activity") {
+    return "No log output for 3+ minutes — install process may have hung or the agent lost track of it.";
+  }
+  if (job.stale_reason === "exceeded_timeout") {
+    return "Job exceeded timeout without completing — check the host or re-queue.";
+  }
+  return "Job appears stuck.";
+}
+
+async function copyTextToClipboard(text) {
+  const s = String(text || "");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(s);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = s;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
+}
+
+function stopHostJobRunAuto() {
+  if (hostJobRunAutoTimer) clearInterval(hostJobRunAutoTimer);
+  if (hostJobRunCountdownTimer) clearInterval(hostJobRunCountdownTimer);
+  hostJobRunAutoTimer = null;
+  hostJobRunCountdownTimer = null;
+}
+
+function updateHostJobRunStatusLabel(extra) {
+  const statusEl = document.getElementById("hostJobsStatusLabel");
+  if (!statusEl) return;
+  const n = hostJobRunsCache.length;
+  const selected = hostJobRunsCache.find((j) => j && j.job_id === hostJobRunSelectedId);
+  const live = jobNeedsPolling(selected) || hostJobRunsCache.some(jobNeedsPolling);
+  let text = n ? n + " run(s)" : "No jobs";
+  if (live) text += " · active";
+  if (isJobRunAutoRefreshEnabled() && hostJobRunAutoTimer) {
+    const sec = Math.max(0, Math.ceil((hostJobRunAutoNextAt - Date.now()) / 1000));
+    text += " · refresh in " + sec + "s";
+  } else if (isJobRunAutoRefreshEnabled() && isJobRunsTabActive()) {
+    text += " · auto-refresh on";
+  }
+  if (extra) text += extra;
+  statusEl.textContent = text;
+}
+
+function startHostJobRunAuto() {
+  if (!isJobRunAutoRefreshEnabled() || !isJobRunsTabActive()) {
+    stopHostJobRunAuto();
+    return;
+  }
+  stopHostJobRunAuto();
+  hostJobRunAutoNextAt = Date.now() + JOB_RUNNER_AUTO_MS;
+  hostJobRunAutoTimer = setInterval(() => {
+    if (!hostActivityAgentId || !isJobRunsTabActive() || !isJobRunAutoRefreshEnabled()) {
+      stopHostJobRunAuto();
+      updateHostJobRunStatusLabel();
+      return;
+    }
+    hostJobRunAutoNextAt = Date.now() + JOB_RUNNER_AUTO_MS;
+    loadHostJobsPanel({ silent: true }).catch(() => {});
+  }, JOB_RUNNER_AUTO_MS);
+  hostJobRunCountdownTimer = setInterval(() => updateHostJobRunStatusLabel(), 250);
+  updateHostJobRunStatusLabel();
+}
+
+function syncHostJobRunAutoTimer() {
+  if (isJobRunAutoRefreshEnabled() && isJobRunsTabActive() && hostActivityAgentId) {
+    startHostJobRunAuto();
+  } else {
+    stopHostJobRunAuto();
+    updateHostJobRunStatusLabel();
+  }
 }
 
 function stopHostLogTextAuto() {
@@ -1324,25 +1644,20 @@ async function loadHostJobsPanel(opts) {
       selected = hostJobRunsCache[0] && hostJobRunsCache[0].job_id ? hostJobRunsCache[0].job_id : "";
     }
     hostJobRunSelectedId = selected;
-    renderJobRunnerList(hostJobRunsCache, hostJobRunSelectedId);
+    renderJobRunnerList(hostJobRunsCache, hostJobRunSelectedId, { preserveUi: silent });
     const selectedJob = hostJobRunsCache.find((j) => j && j.job_id === hostJobRunSelectedId) || null;
     if (selectedJob) {
       if (jobNeedsPolling(selectedJob)) {
         await fetchHostJobDetail(hostJobRunSelectedId);
       } else {
-        renderJobRunnerDetail(selectedJob);
+        renderJobRunnerDetail(selectedJob, { preserveUi: silent });
       }
     } else if (main) {
       main.innerHTML = '<div class="job-run-empty">Select a job run on the left.</div>';
+      hostJobRunnerDetailSignature = "";
     }
-    const polling = hostJobRunsCache.some(jobNeedsPolling);
-    if (polling) startHostJobRunAuto();
-    else stopHostJobRunAuto();
-    if (statusEl) {
-      statusEl.textContent = hostJobRunsCache.length
-        ? hostJobRunsCache.length + " run(s)" + (polling ? " · live" : "")
-        : "No jobs";
-    }
+    syncHostJobRunAutoTimer();
+    updateHostJobRunStatusLabel();
   } catch (e) {
     if (list) list.innerHTML = '<li class="job-run-empty">Error: ' + escapeHtml(e.message || e) + "</li>";
     if (main) main.innerHTML = '<div class="job-run-empty">Failed to load jobs.</div>';
@@ -1357,6 +1672,27 @@ function ensureHostActivityModal() {
   if (!el) return null;
   hostActivityModal = new bootstrap.Modal(el);
   return hostActivityModal;
+}
+
+function openHostActivityJobRuns(agentId, jobId) {
+  const id = String(agentId || "").trim();
+  if (!id) return;
+  const jid = String(jobId || "").trim();
+  if (jid) {
+    hostJobRunSelectedId = jid;
+    hostJobRunnerDetailSignature = "";
+  }
+  const smokeModal = ensureRunSmokeModal();
+  if (smokeModal) smokeModal.hide();
+  openHostActivityModal(id);
+  const jobTab = document.getElementById("host-tab-jobs");
+  if (jobTab && typeof bootstrap !== "undefined" && bootstrap.Tab) {
+    bootstrap.Tab.getOrCreateInstance(jobTab).show();
+  }
+  syncHostJobRunAutoTimer();
+  if (jid) {
+    fetchHostJobDetail(jid).catch(() => {});
+  }
 }
 
 function openHostActivityModal(agentId) {
@@ -1375,6 +1711,7 @@ function openHostActivityModal(agentId) {
     link.href = u.toString();
   }
   wireHostActivityModalOnce();
+  wireJobRunnerMainOnce();
   const modal = ensureHostActivityModal();
   loadHostLogTextPanel().catch(() => {});
   loadHostJobsPanel().catch(() => {});
@@ -1422,7 +1759,19 @@ function wireHostActivityModalOnce() {
   const jobTabBtn = document.getElementById("host-tab-jobs");
   if (jobTabBtn) {
     jobTabBtn.addEventListener("shown.bs.tab", () => {
-      if (hostActivityAgentId) loadHostJobsPanel().catch(() => {});
+      if (hostActivityAgentId) {
+        loadHostJobsPanel().catch(() => {});
+        syncHostJobRunAutoTimer();
+      }
+    });
+    jobTabBtn.addEventListener("hidden.bs.tab", () => {
+      stopHostJobRunAuto();
+    });
+  }
+  const jobAutoRefresh = document.getElementById("hostJobRunAutoRefreshToggle");
+  if (jobAutoRefresh) {
+    jobAutoRefresh.addEventListener("change", () => {
+      syncHostJobRunAutoTimer();
     });
   }
 }

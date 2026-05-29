@@ -68,6 +68,36 @@ async function postJson(requestJson, url, token, body, timeoutMs) {
   return requestJson("POST", url, token, body, timeoutMs);
 }
 
+/** Returns true if a process id still exists (Unix signal 0 / Windows noop). */
+function isProcessAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (e) {
+    return e && e.code === "EPERM";
+  }
+}
+
+function killProcessTree(child, signal) {
+  if (!child || child.pid == null) return;
+  const sig = signal || "SIGTERM";
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, sig);
+      return;
+    } catch (_) {
+      /* fall through */
+    }
+  }
+  try {
+    child.kill(sig);
+  } catch (_) {
+    /* ignore */
+  }
+}
+
 /**
  * Runs one package_command job: download zip, verify sha256, extract, spawn entry.
  * @param {object} opts
@@ -263,30 +293,45 @@ async function runPackageCommandJob(opts) {
     }, timeoutMs);
   }
 
+  const useProcessGroup = process.platform !== "win32" && ext === ".sh";
   const exitCode = await new Promise((resolve) => {
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      clearInterval(livenessTimer);
+      resolve(code);
+    };
+
     const child = spawn(spawnCmd, spawnArgs, {
       cwd: extractRoot,
       shell: useShell,
       windowsHide: true,
       env: childEnv,
+      detached: useProcessGroup,
     });
+
     let timedOut = false;
+    pushLog("stdout", `[agent] install process pid=${child.pid || "?"}\n`).catch(() => {});
+
     const killTimer = setTimeout(() => {
       timedOut = true;
       pushLog("stderr", `[agent] Job exceeded timeout (${jobTimeoutSec}s); sending SIGTERM\n`).catch(() => {});
-      try {
-        child.kill("SIGTERM");
-      } catch (_) {
-        /* ignore */
-      }
-      setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch (_) {
-          /* ignore */
-        }
-      }, 5000);
+      killProcessTree(child, "SIGTERM");
+      setTimeout(() => killProcessTree(child, "SIGKILL"), 5000);
     }, jobRunTimeoutMs);
+
+    const livenessTimer = setInterval(() => {
+      if (settled || timedOut) return;
+      if (child.pid && !isProcessAlive(child.pid)) {
+        pushLog(
+          "stderr",
+          `[agent] Install process pid=${child.pid} is no longer running (exited without close event); marking failed\n`,
+        ).catch(() => {});
+        finish(1);
+      }
+    }, 5000);
 
     child.stdout.on("data", (d) => {
       pushLog("stdout", d.toString("utf8")).catch(() => {});
@@ -295,17 +340,15 @@ async function runPackageCommandJob(opts) {
       pushLog("stderr", d.toString("utf8")).catch(() => {});
     });
     child.on("error", (err) => {
-      clearTimeout(killTimer);
       pushLog("stderr", err.message || String(err)).catch(() => {});
-      resolve(1);
+      finish(1);
     });
     child.on("close", (code) => {
-      clearTimeout(killTimer);
       if (timedOut) {
-        resolve(124);
+        finish(124);
         return;
       }
-      resolve(code == null ? 1 : code);
+      finish(code == null ? 1 : code);
     });
   });
 

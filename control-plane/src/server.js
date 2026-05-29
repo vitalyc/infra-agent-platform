@@ -183,6 +183,26 @@ function tailTextLines(text, lineCount) {
 const JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS = 150;
 const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
 
+const JOB_ACTIVE_STATUSES = new Set(["queued", "awaiting_user", "downloading", "running"]);
+
+/** Detect jobs stuck in a non-terminal state (agent lost, hung script, no logs). */
+function assessJobStale(job) {
+  if (!job || !JOB_ACTIVE_STATUSES.has(String(job.status || ""))) {
+    return { stale: false, stale_reason: null };
+  }
+  const timeoutSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
+  const createdMs = Date.parse(job.created_at || "");
+  const lastLogMs = Date.parse(job.last_log_at || job.updated_at || job.created_at || "");
+  const now = Date.now();
+  if (Number.isFinite(createdMs) && now - createdMs > (timeoutSec + 60) * 1000) {
+    return { stale: true, stale_reason: "exceeded_timeout" };
+  }
+  if (Number.isFinite(lastLogMs) && now - lastLogMs > 3 * 60 * 1000) {
+    return { stale: true, stale_reason: "no_log_activity" };
+  }
+  return { stale: false, stale_reason: null };
+}
+
 /** Concatenate streamed stdout/stderr chunks into one plain-text console log. */
 function formatJobLogText(job) {
   const events = job && Array.isArray(job.log_events) ? job.log_events : [];
@@ -206,6 +226,9 @@ function publicJobSnapshot(job) {
     delete o._logPreviewPrinted;
     o.log_text = formatJobLogText(job);
     delete o.log_events;
+    const staleInfo = assessJobStale(job);
+    o.stale = staleInfo.stale;
+    o.stale_reason = staleInfo.stale_reason;
     return o;
   } catch {
     return null;
@@ -489,7 +512,9 @@ class Store {
     job.log_events.push(ev);
     const max = 2000;
     while (job.log_events.length > max) job.log_events.shift();
-    job.updated_at = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    job.updated_at = nowIso;
+    job.last_log_at = nowIso;
     if (typeof job._logPreviewPrinted !== "number") job._logPreviewPrinted = 0;
     if (job._logPreviewPrinted < 15) {
       job._logPreviewPrinted += 1;
@@ -1468,13 +1493,15 @@ async function main() {
         const token = getBearerToken(req);
         if (token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
         const limit = Number(url.searchParams.get("limit") || 50);
-        return sendJson(res, 200, { jobs: store.getJobsListForDebug(limit), server_time: new Date().toISOString() });
+        const jobs = store.getJobsListForDebug(limit).map((j) => publicJobSnapshot(j)).filter(Boolean);
+        return sendJson(res, 200, { jobs, server_time: new Date().toISOString() });
       }
 
       if (method === "GET" && pathname === "/api/v1/ui/jobs") {
         if (!(await authorizeUiRequest(req, res))) return;
         const limit = Number(url.searchParams.get("limit") || 50);
-        return sendJson(res, 200, { jobs: store.getJobsListForDebug(limit), server_time: new Date().toISOString() });
+        const jobs = store.getJobsListForDebug(limit).map((j) => publicJobSnapshot(j)).filter(Boolean);
+        return sendJson(res, 200, { jobs, server_time: new Date().toISOString() });
       }
 
       const uiJobDetailMatch = pathname.match(/^\/api\/v1\/ui\/jobs\/([^/]+)$/);
