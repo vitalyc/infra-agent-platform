@@ -272,6 +272,8 @@ async function runPackageCommandJob(opts) {
   const childEnv = { ...process.env };
   // Install scripts default APP_NAME for their own PM2 app; agent runs under APP_NAME=infra-agent-service.
   delete childEnv.APP_NAME;
+  // Job id for install scripts (e.g. RELEASE_VERSION suffix); not set on the agent process itself.
+  childEnv.RUN_ID = String(jobId);
 
   let seq = 0;
   async function pushLog(stream, text) {
