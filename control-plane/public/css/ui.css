@@ -91,10 +91,11 @@ h1 {
   text-overflow: ellipsis;
 }
 
-input {
+input:not([type='checkbox']):not([type='radio']) {
   padding: 6px 8px;
   min-width: 320px;
 }
+
 
 button {
   padding: 6px 12px;
