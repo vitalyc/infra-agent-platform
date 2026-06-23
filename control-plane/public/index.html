@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Control Plane MVP</title>
+  <link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <link rel="stylesheet" href="/public/css/common.css" />
+  <link rel="stylesheet" href="/public/css/ui.css" />
+  <link rel="stylesheet" href="/public/css/job-runner.css" />
+</head>
+<body>
+  <div class="top-row">
+    <h1>Control Plane MVP</h1>
+    <div class="top-right">
+      <span id="status" class="small muted"></span>
+      <details class="account-menu">
+        <summary id="accountSummary">
+          <span id="accountAvatar" class="account-avatar">A</span>
+          <span id="accountName">Account</span>
+        </summary>
+        <div class="account-panel">
+          <div id="userInfo" class="small muted"></div>
+          <button id="logoutBtn">Logout</button>
+        </div>
+      </details>
+    </div>
+  </div>
+  <div class="tabs">
+    <div class="tabs-left">
+      <button class="tab-btn active" data-view="hostsView">Hosts</button>
+      <button class="tab-btn" data-view="servicesView">Services</button>
+      <button class="tab-btn" data-view="envView">Environment</button>
+    </div>
+    <div class="tabs-right">
+      <div class="filter-row environment-filter-row">
+        <span class="small muted">Environment:</span>
+        <button type="button" class="env-toggle env-all active" id="envAllBtn">all</button>
+        <span id="envFilters" class="env-filter-wrap"></span>
+      </div>
+      <div class="filter-row product-filter-row">
+        <span class="small muted">Product:</span>
+        <button type="button" class="env-toggle env-all active" id="productAllBtn">all</button>
+        <span id="productFilters" class="env-filter-wrap"></span>
+      </div>
+    </div>
+  </div>
+  <div id="hostsView" class="view active">
+    <table id="hostsTable" class="display" style="width:100%">
+      <thead><tr><th>Host</th><th>Agent Status</th><th>OS</th><th>Tags</th><th>Services (with heartbeat + tags)</th><th>Status</th><th>Count</th><th>Log Upload</th><th>Last Seen</th><th>Package job</th><th>Invalidate</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div id="servicesView" class="view">
+    <table id="servicesTable" class="display" style="width:100%">
+      <thead><tr><th>Service</th><th>Host</th><th>PID</th><th>Tags</th><th>Groups</th><th>Links</th><th>Status</th><th>Heartbeat</th><th>Logs</th><th>Config</th><th>Edit</th><th>Delete</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div id="envView" class="view">
+    <table id="envTable" class="display" style="width:100%">
+      <thead><tr><th>Environment</th><th>Service</th><th>Host</th><th>PID</th><th>Tags</th><th>Groups</th><th>Links</th><th>Status</th><th>Heartbeat</th><th>Logs</th><th>Config</th><th>Edit</th><th>Delete</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="modal fade" id="editServiceModal" tabindex="-1" aria-labelledby="editServiceModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="editServiceModalLabel">Edit groups & links</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <form id="editServiceForm" class="needs-validation" novalidate>
+            <div class="mb-3">
+              <label for="editProduct" class="form-label small mb-1">Product</label>
+              <input type="text" class="form-control form-control-sm" id="editProduct" placeholder="e.g. renderbox">
+            </div>
+            <div class="mb-3">
+              <label for="editClient" class="form-label small mb-1">Client</label>
+              <input type="text" class="form-control form-control-sm" id="editClient" placeholder="e.g. acme-prod">
+            </div>
+            <div class="mb-2 d-flex align-items-center justify-content-between">
+              <span class="small fw-semibold">Links</span>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="addLinkRowBtn">Add link</button>
+            </div>
+            <div class="table-responsive border rounded">
+              <table class="table table-sm mb-0">
+                <thead class="table-light">
+                  <tr class="small">
+                    <th style="width: 25%;">Label</th>
+                    <th style="width: 60%;">URL</th>
+                    <th style="width: 15%;"></th>
+                  </tr>
+                </thead>
+                <tbody id="linksTableBody"></tbody>
+              </table>
+            </div>
+          </form>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-sm btn-primary" id="saveServiceMetaBtn">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal fade" id="viewConfigModal" tabindex="-1" aria-labelledby="viewConfigModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="viewConfigModalLabel">Service config</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label small mb-1">Install root</label>
+            <pre id="cfgInstallRoot" class="small border rounded p-2 bg-light"></pre>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small mb-1">Config roots</label>
+            <pre id="cfgConfigRoots" class="small border rounded p-2 bg-light"></pre>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small mb-1">Config files</label>
+            <pre id="cfgConfigFiles" class="small border rounded p-2 bg-light"></pre>
+          </div>
+          <div class="mb-0">
+            <label class="form-label small mb-1">Log targets</label>
+            <pre id="cfgLogTargets" class="small border rounded p-2 bg-light"></pre>
+          </div>
+          <div class="mb-0 mt-3">
+            <label class="form-label small mb-1">Safe config (sanitized values)</label>
+            <pre id="cfgSafeConfig" class="small border rounded p-2 bg-light"></pre>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal fade" id="runSmokeCommandModal" tabindex="-1" aria-labelledby="runSmokeCommandModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="runSmokeCommandModalLabel">Queue package job</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small mb-2">Host <strong id="smokeJobHostLabel"></strong></p>
+          <p class="small text-muted mb-1" id="smokeJobPlatformLabel">Catalog: …</p>
+          <p class="small text-muted mb-2">
+            Cross-platform zips live in <code>commands/*.zip</code> (each zip should contain <code>install.sh</code> and <code>install.ps1</code> or <code>.cmd</code>).
+            OS-only extras may use <code>commands/AL2023/</code> or <code>commands/win/</code>.
+            The agent downloads the bundle with its control token and runs the selected entry. Requires
+            <code>agent-service</code> with <code>CONTROL_PLANE_BASE_URL</code> and package job polling.
+          </p>
+          <div class="mb-2">
+            <label for="packageJobCommandSelect" class="form-label small mb-1">Command</label>
+            <select class="form-select form-select-sm" id="packageJobCommandSelect" disabled>
+              <option value="">Open dialog to load catalog…</option>
+            </select>
+          </div>
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" id="packageJobRequireApproval" />
+            <label class="form-check-label small" for="packageJobRequireApproval">
+              Require approval on host (<code>agent-ui</code> at <code>http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>)
+            </label>
+          </div>
+          <div id="smokeJobResult" class="small border rounded p-2 bg-light mb-0" style="max-height: 220px; overflow: auto;"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-sm btn-primary" id="confirmSmokeJobBtn">Queue job</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal fade" id="hostActivityModal" tabindex="-1" aria-labelledby="hostActivityModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="hostActivityModalLabel">Host activity — <span id="hostActivityHostLabel"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted mb-2">
+            <a id="hostActivityOpenTabLink" href="/log-upload-viewer" target="_blank" rel="noopener noreferrer">Open log upload viewer in new tab</a>
+          </p>
+          <ul class="nav nav-tabs" id="hostActivityTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+              <button class="nav-link active" id="host-tab-log" data-bs-toggle="tab" data-bs-target="#host-pane-log" type="button" role="tab" aria-controls="host-pane-log" aria-selected="true">Log upload viewer</button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button class="nav-link" id="host-tab-jobs" data-bs-toggle="tab" data-bs-target="#host-pane-jobs" type="button" role="tab" aria-controls="host-pane-jobs" aria-selected="false">Job runs</button>
+            </li>
+          </ul>
+          <div class="tab-content border border-top-0 rounded-bottom p-3" id="hostActivityTabContent">
+            <div class="tab-pane fade show active" id="host-pane-log" role="tabpanel" aria-labelledby="host-tab-log" tabindex="0">
+              <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                <label class="small mb-0" for="hostLogTextTypeSel">Type</label>
+                <select id="hostLogTextTypeSel" class="form-select form-select-sm" style="width:auto;">
+                  <option value="host_events" selected>host_events</option>
+                  <option value="file_upload">file_upload</option>
+                  <option value="server">server</option>
+                </select>
+                <label class="small mb-0" for="hostLogTextModeSel">Mode</label>
+                <select id="hostLogTextModeSel" class="form-select form-select-sm" style="width:auto;">
+                  <option value="tail" selected>tail</option>
+                  <option value="full">full</option>
+                </select>
+                <label class="small mb-0" for="hostLogTextLinesInp">Lines</label>
+                <input type="number" id="hostLogTextLinesInp" class="form-control form-control-sm" value="200" min="1" max="10000" style="width:100px;" />
+                <button type="button" class="btn btn-sm btn-primary" id="hostLogTextLoadBtn">Load</button>
+                <div class="form-check form-switch ms-1">
+                  <input class="form-check-input" type="checkbox" id="hostLogTextAutoToggle" />
+                  <label class="form-check-label small" for="hostLogTextAutoToggle">Auto refresh</label>
+                </div>
+                <span id="hostLogTextStatusLabel" class="small text-muted"></span>
+              </div>
+              <pre id="hostLogTextBody" class="small border rounded p-2 bg-light mb-0" style="max-height: 420px; overflow: auto;">—</pre>
+            </div>
+            <div class="tab-pane fade" id="host-pane-jobs" role="tabpanel" aria-labelledby="host-tab-jobs" tabindex="0">
+              <div class="job-runner-layout">
+                <aside class="job-runner-sidebar">
+                  <div class="job-runner-toolbar">
+                    <div class="job-runner-toolbar-actions">
+                      <button type="button" class="btn btn-sm btn-outline-primary" id="hostJobsRefreshBtn">Refresh</button>
+                      <span class="job-runner-auto-refresh">
+                        <input type="checkbox" id="hostJobRunAutoRefreshToggle" checked title="Reload job list and log every few seconds" />
+                        <label for="hostJobRunAutoRefreshToggle" class="job-runner-auto-refresh-label">Auto-refresh</label>
+                      </span>
+                    </div>
+                    <div id="hostJobsStatusLabel" class="job-runner-toolbar-status small text-muted"></div>
+                  </div>
+                  <ul id="hostJobRunList" class="job-runner-run-list" role="listbox" aria-label="Job runs">
+                    <li class="job-run-empty px-3 py-2 small text-muted">Load list…</li>
+                  </ul>
+                </aside>
+                <main class="job-runner-main" id="hostJobRunnerMain">
+                  <div class="job-run-empty">Select a job run on the left.</div>
+                </main>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+  <script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="/public/js/ui.js"></script>
+</body>
+</html>

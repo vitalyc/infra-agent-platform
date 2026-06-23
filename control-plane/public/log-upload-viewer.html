@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Log Upload Viewer - Control Plane</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <link rel="stylesheet" href="/public/css/common.css" />
+  <link rel="stylesheet" href="/public/css/log-upload-viewer.css" />
+</head>
+<body>
+  <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+    <h4 class="mb-0">Log Upload Viewer</h4>
+    <a class="btn btn-sm btn-outline-secondary" href="/">Main UI</a>
+  </div>
+  <p class="small text-muted mb-2" id="ctxLabel"></p>
+  <div class="d-flex gap-2 align-items-center mb-2 flex-wrap">
+    <label class="small mb-0" for="typeSel">Type</label>
+    <select id="typeSel" class="form-select form-select-sm" style="width:auto;">
+      <option value="file_upload" selected>file_upload</option>
+      <option value="host_events">host_events</option>
+      <option value="server">server</option>
+    </select>
+    <label class="small mb-0" for="modeSel">Mode</label>
+    <select id="modeSel" class="form-select form-select-sm" style="width:auto;">
+      <option value="tail" selected>tail</option>
+      <option value="full">full</option>
+    </select>
+    <label class="small mb-0" for="linesInp">Lines</label>
+    <input type="number" id="linesInp" class="form-control form-control-sm" value="200" min="1" max="10000" style="width:100px;" />
+    <button type="button" class="btn btn-sm btn-primary" id="btnLoad">Load</button>
+    <div class="form-check form-switch ms-1">
+      <input class="form-check-input" type="checkbox" id="autoRefreshToggle">
+      <label class="form-check-label small" for="autoRefreshToggle">Auto refresh</label>
+    </div>
+    <span id="statusLabel" class="small text-muted"></span>
+  </div>
+  <pre id="logBody" class="viewer-body">Loading...</pre>
+  <script src="/public/js/log-upload-viewer.js"></script>
+</body>
+</html>
+

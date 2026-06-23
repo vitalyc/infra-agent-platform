@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>infra-agent-ui (local)</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+</head>
+<body class="p-3">
+  <h5 class="mb-2">Agent local UI</h5>
+  <p class="small text-muted mb-2">
+    Served by <code>agent-service</code> on loopback. When a package job is queued with <strong>require user approval</strong>,
+    approve or reject here so the job can download and run.
+  </p>
+  <p class="small mb-3" id="agentUiMeta"></p>
+  <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+    <button type="button" class="btn btn-sm btn-outline-primary" id="btnRefresh">Refresh now</button>
+    <div class="form-check form-switch mb-0">
+      <input class="form-check-input" type="checkbox" id="autoPoll" checked />
+      <label class="form-check-label small" for="autoPoll">Auto refresh (3s)</label>
+    </div>
+    <span class="small text-muted" id="pollStatus"></span>
+  </div>
+  <div id="actionsRoot"></div>
+  <script>
+    window.__AGENT_UI_BOOTSTRAP__ = __AGENT_UI_BOOTSTRAP_JSON__;
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="/v1/ui/app.js"></script>
+</body>
+</html>

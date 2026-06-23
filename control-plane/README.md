@@ -11,25 +11,48 @@ Minimal server for integration testing:
 - `PUT /api/v1/agents/{agent_id}/tags` (set host tags)
 - `PUT /api/v1/agents/{agent_id}/services/tags` (set tags for a service instance)
 - `PUT /api/v1/agents/{agent_id}/services/metadata` (set product/client grouping + external links)
+- `GET /api/v1/agents/{agent_id}/services/logs` (read log snapshot from S3: full file or tail; requires S3 env on control-plane)
+- `GET /api/v1/agents/{agent_id}/services/log-files` (list log object basenames under the service prefix in S3)
+- `GET /log-viewer` (standalone log viewer page; opened from main UI **Logs** button)
 - `GET /api/v1/tags/hosts` (hosts with tags and services)
+
+Agent API auth notes:
+
+- `POST /api/v1/agents/enroll` requires `Authorization: Bearer <CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN>`
+- `POST /api/v1/agents/{agent_id}/heartbeat` requires an agent `control_token` from enroll
+- `control_token` is short-lived and rotates before expiry; agent should replace it when returned in heartbeat response
+
+UI auth notes:
+
+- If `COGNITO_POOL_ID` and `COGNITO_CLIENT_ID` are set, UI/API auth uses Cognito cookies (`/auth/login`, `/auth/me`, `/auth/refresh`, `/auth/logout`).
+- UI/API access requires membership in `COGNITO_ADMIN_GROUP` (default `ADMIN`).
+- If Cognito env vars are not set, legacy bearer-token auth remains available via `CONTROL_PLANE_UI_TOKEN` / `CONTROL_PLANE_DEBUG_TOKEN`.
 
 ## Run
 
 ```powershell
 cd C:\work\infra-agent-platform\control-plane
-$env:CONTROL_PLANE_PORT="8090"
-$env:CONTROL_PLANE_DEBUG_TOKEN="debug-token"
-$env:CONTROL_PLANE_UI_TOKEN="debug-token"
-$env:CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS="90000"
-$env:CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS="600000"
-$env:CONTROL_PLANE_STATE_FILE="C:\work\infra-agent-platform\control-plane\data\state.json"
-$env:CONTROL_PLANE_STATE_FLUSH_MS="5000"
+# Edit .env (or set ENV_FILE to another file), then:
 node .\src\server.js
 ```
 
 Open UI:
 
-- [http://127.0.0.1:8090/ui](http://127.0.0.1:8090/ui)
+- [http://127.0.0.1:8090/](http://127.0.0.1:8090/)
+- Log viewer (new tab): **Logs** on Services / Environment rows, or [http://127.0.0.1:8090/log-viewer?agent_id=Host1&service_type=RenderBox&instance_key=...](http://127.0.0.1:8090/log-viewer) (query params required)
+- Health/config trace: [http://127.0.0.1:8090/health](http://127.0.0.1:8090/health)
+
+Key env vars:
+
+- `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` (required; enroll auth shared with agent-service)
+- `CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS` (default `900`)
+- `CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS` (default `120`)
+- `AWS_REGION` (for Cognito + S3 integrations)
+- `COGNITO_POOL_ID` (optional; enables Cognito UI auth when set with client ID)
+- `COGNITO_CLIENT_ID` (optional; enables Cognito UI auth when set with pool ID)
+- `COGNITO_CLIENT_SECRET` (optional; only if your Cognito app client uses a secret)
+- `COGNITO_ADMIN_GROUP` (default `ADMIN`)
+- `COGNITO_COOKIE_SECURE` (default `false`; set `true` behind HTTPS)
 
 UI features:
 
@@ -51,32 +74,48 @@ Persistence behavior:
 - state is flushed periodically by `CONTROL_PLANE_STATE_FLUSH_MS`
 - host tags, service tags, product/client grouping, and links survive restart
 
+## Logs in S3 (optional)
+
+Set the same bucket/prefix as on `agent-service` (`LOG_UPLOAD_S3_*`):
+
+- `CONTROL_PLANE_LOGS_S3_BUCKET` — if unset, `GET .../services/logs` returns `503 logs_s3_not_configured`
+- `CONTROL_PLANE_LOGS_S3_REGION` or `AWS_REGION`
+- `CONTROL_PLANE_LOGS_S3_PREFIX` (default `infra-agent-logs`)
+
+Example (tail, plain text):
+
+`GET /api/v1/agents/{agent_id}/services/logs?service_type=RenderBox&instance_key=C%3A%5CRBJobber&file=app.log&mode=tail&lines=200&max_bytes=1048576`
+
+- `mode=full` — whole object up to `max_bytes` (from start); if larger, returns the last `max_bytes` with `X-Log-Truncated: true`
+- `mode=tail` — reads a trailing window of at most `max_bytes`, then returns the last `lines` lines
+- `format=json` — JSON body with `content` field instead of raw text
+
 ## Check hosts view
 
 ```powershell
 Invoke-RestMethod -Method Get `
   -Uri "http://127.0.0.1:8090/api/v1/debug/hosts" `
-  -Headers @{ Authorization = "Bearer debug-token" }
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" }
 
 Invoke-RestMethod -Method Get `
   -Uri "http://127.0.0.1:8090/api/v1/hosts/summary" `
-  -Headers @{ Authorization = "Bearer debug-token" }
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" }
 
 Invoke-RestMethod -Method Put `
   -Uri "http://127.0.0.1:8090/api/v1/agents/Host1/tags" `
-  -Headers @{ Authorization = "Bearer debug-token" } `
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" } `
   -ContentType "application/json" `
   -Body '{"tags":{"environment":"prod","role":"render","name":"host1-main"}}'
 
 Invoke-RestMethod -Method Put `
   -Uri "http://127.0.0.1:8090/api/v1/agents/Host1/services/tags" `
-  -Headers @{ Authorization = "Bearer debug-token" } `
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" } `
   -ContentType "application/json" `
   -Body '{"service_type":"RenderBox","instance_key":"C:\\RBJobber","tags":{"environment":"prod","role":"render","name":"rb-main"}}'
 
 Invoke-RestMethod -Method Put `
   -Uri "http://127.0.0.1:8090/api/v1/agents/Host1/services/metadata" `
-  -Headers @{ Authorization = "Bearer debug-token" } `
+  -Headers @{ Authorization = "Bearer sample-ui-token-dev" } `
   -ContentType "application/json" `
   -Body '{"service_type":"RenderBox","instance_key":"C:\\RBJobber","group":{"product":"RenderSuite","client":"ClientA"},"links":[{"label":"Service UI","url":"https://example.local/renderbox"},{"label":"Grafana","url":"https://grafana.local/d/renderbox"}]}'
 ```

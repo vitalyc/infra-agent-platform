@@ -1,0 +1,8 @@
+{
+  "name": "@infra-agent-platform/agent-ui",
+  "private": true,
+  "description": "Local UI for package-job approval; launcher opens Edge/Chrome app window on pending actions.",
+  "scripts": {
+    "launcher": "node launcher/poll-open.mjs"
+  }
+}

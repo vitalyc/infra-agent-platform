@@ -86,6 +86,8 @@ Examples:
 - restart service
 - restart host
 
+Package-based install commands (artifact layout, command index, job lifecycle) are specified in the repository design doc: [`docs/install-operations-design.md`](../../docs/install-operations-design.md).
+
 ### Ingestion
 
 Accepts:

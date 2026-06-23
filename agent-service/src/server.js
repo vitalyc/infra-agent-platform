@@ -1,7 +1,14 @@
 const http = require("http");
 const https = require("https");
 const os = require("os");
+const fs = require("fs");
+const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
+const { LogUploader } = require("./logUploader");
+const { ProcessDiscoveryMonitor } = require("./processDiscovery");
+const { runPackageCommandJob } = require("./packageCommandJobRunner");
+const { LocalUiBridge } = require("./localUiBridge");
+const config = require("./config");
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -27,20 +34,84 @@ function sendJson(res, status, obj) {
   res.end(payload);
 }
 
-function getBearerToken(req) {
-  const auth = req.headers["authorization"];
-  if (!auth) return null;
-  const m = String(auth).match(/^Bearer\s+(.+)$/i);
-  return m ? m[1] : null;
+function getBearerTokenHeader(req) {
+  const auth = req.headers && req.headers.authorization ? String(req.headers.authorization) : "";
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : "";
+}
+
+function isLoopbackSocket(req) {
+  const ra = req.socket && req.socket.remoteAddress ? String(req.socket.remoteAddress) : "";
+  return ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
+}
+
+function allowAgentUi(req, expectedBearer) {
+  if (!isLoopbackSocket(req)) return false;
+  if (!expectedBearer) return true;
+  return getBearerTokenHeader(req) === expectedBearer;
+}
+
+function agentUiPublicDir() {
+  return path.join(__dirname, "..", "..", "agent-ui", "public");
 }
 
 function requestJson(method, urlString, token, body, timeoutMs) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlString);
     const lib = u.protocol === "https:" ? https : http;
-    const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.from("", "utf8");
+    const payload = body != null ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.from("", "utf8");
     const headers = {
-      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": payload.length,
+    };
+    if (body != null) headers["Content-Type"] = "application/json; charset=utf-8";
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const req = lib.request(
+      {
+        method,
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + (u.search || ""),
+        headers,
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          data += chunk;
+        });
+        res.on("end", () => {
+          const statusCode = res.statusCode || 0;
+          let parsed = {};
+          try {
+            parsed = data ? JSON.parse(data) : {};
+          } catch {
+            parsed = { raw: data };
+          }
+          if (statusCode >= 200 && statusCode < 300) return resolve(parsed);
+          const err = new Error(`http ${statusCode}`);
+          err.statusCode = statusCode;
+          err.body = parsed;
+          reject(err);
+        });
+      },
+    );
+
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
+    if (payload.length) req.write(payload);
+    req.end();
+  });
+}
+
+function requestBinaryForJson(method, urlString, token, body, contentType, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlString);
+    const lib = u.protocol === "https:" ? https : http;
+    const payload = Buffer.isBuffer(body) ? body : Buffer.from(body || "");
+    const headers = {
+      "Content-Type": contentType || "application/octet-stream",
       "Content-Length": payload.length,
     };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -84,37 +155,242 @@ function requestJson(method, urlString, token, body, timeoutMs) {
   });
 }
 
-async function main() {
-  const port = Number(process.env.AGENT_LOCAL_PORT || 42873);
-  const host = process.env.AGENT_LOCAL_BIND || "127.0.0.1";
+function requestText(method, urlString, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlString);
+    const lib = u.protocol === "https:" ? https : http;
+    const req = lib.request(
+      {
+        method,
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + (u.search || ""),
+        headers: headers || {},
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          data += chunk;
+        });
+        res.on("end", () => {
+          const statusCode = res.statusCode || 0;
+          if (statusCode >= 200 && statusCode < 300) return resolve(String(data || "").trim());
+          const err = new Error(`http ${statusCode}`);
+          err.statusCode = statusCode;
+          reject(err);
+        });
+      },
+    );
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
+    req.end();
+  });
+}
 
-  const token = process.env.AGENT_LOCAL_TOKEN;
-  if (!token) {
-    // Agent should not start without local auth token.
-    // In production, fail-fast to avoid accidentally exposing the endpoint.
-    throw new Error("agent-service: AGENT_LOCAL_TOKEN env var is required");
+async function resolveAgentId() {
+  const explicit = String(config.AGENT_ID || "").trim();
+  if (explicit) return explicit;
+
+  const metadataHost = "http://169.254.169.254";
+  try {
+    const token = await requestText(
+      "PUT",
+      `${metadataHost}/latest/api/token`,
+      {
+        "X-aws-ec2-metadata-token-ttl-seconds": "21600",
+      },
+      800,
+    );
+    if (token) {
+      const tokenHeaders = { "X-aws-ec2-metadata-token": token };
+      const instanceId = await requestText("GET", `${metadataHost}/latest/meta-data/instance-id`, tokenHeaders, 800);
+      if (instanceId) return instanceId;
+      const publicIp = await requestText("GET", `${metadataHost}/latest/meta-data/public-ipv4`, tokenHeaders, 800);
+      if (publicIp) return publicIp;
+    }
+  } catch (_) {
+    // not running on EC2 or metadata unavailable; fall through
   }
 
-  const leaseSecondsDefault = Number(process.env.LEASE_SECONDS_DEFAULT || 120);
-  const nextHeartbeatSecondsDefault = Number(process.env.NEXT_HEARTBEAT_SECONDS_DEFAULT || 30);
+  return os.hostname();
+}
+
+async function main() {
+  const port = config.AGENT_LOCAL_PORT;
+  const host = config.AGENT_LOCAL_BIND;
+
+  const leaseSecondsDefault = config.LEASE_SECONDS_DEFAULT;
+  const nextHeartbeatSecondsDefault = config.NEXT_HEARTBEAT_SECONDS_DEFAULT;
 
   const store = new InMemoryInventoryStore({
     leaseSecondsDefault,
     nextHeartbeatSecondsDefault,
   });
+  const resolvedAgentId = await resolveAgentId();
+  const processDiscovery = new ProcessDiscoveryMonitor({
+    store,
+    agentId: resolvedAgentId,
+    enabled: config.PROCESS_DISCOVERY_ENABLED,
+    configPath: config.PROCESS_DISCOVERY_CONFIG ? String(config.PROCESS_DISCOVERY_CONFIG).trim() : null,
+    pollMs: config.PROCESS_DISCOVERY_POLL_MS,
+    debug: config.PROCESS_DISCOVERY_DEBUG,
+  });
 
-  const controlPlaneBaseUrl = (process.env.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
-  const controlPlaneTimeoutMs = Number(process.env.CONTROL_PLANE_TIMEOUT_MS || 3000);
-  const controlPlanePushMs = Number(process.env.CONTROL_PLANE_PUSH_MS || 5000);
-  const agentId = process.env.AGENT_ID || os.hostname();
-  const hostFacts = {
-    hostname: os.hostname(),
-    os: process.platform,
-    arch: process.arch,
-  };
+  const controlPlaneBaseUrl = String(config.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
+  const controlPlaneBootstrapToken = String(config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN || "").trim() || null;
+  if (controlPlaneBaseUrl && !controlPlaneBootstrapToken) {
+    throw new Error(
+      "agent-service: CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN is required when CONTROL_PLANE_BASE_URL is configured",
+    );
+  }
+  const controlPlaneTimeoutMs = config.CONTROL_PLANE_TIMEOUT_MS;
+  const controlPlanePushMs = config.CONTROL_PLANE_PUSH_MS;
+  const packageCommandJobPollMs = config.PACKAGE_COMMAND_JOB_POLL_MS;
+  const agentId = resolvedAgentId;
+  let packageJobInFlight = false;
+  let lastPackageJobIdleLogMs = 0;
+  async function pollPackageJobsTick() {
+    if (!controlPlaneBaseUrl || packageJobInFlight) return;
+    packageJobInFlight = true;
+    try {
+      await ensureEnrolled();
+      const data = await requestJson(
+        "GET",
+        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+        controlToken,
+        null,
+        controlPlaneTimeoutMs,
+      );
+      if (data && data.control_token) controlToken = data.control_token;
+      const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
+      const pkgJob = jobs.find((j) => j && j.type === "package_command");
+      if (!pkgJob) {
+        const now = Date.now();
+        if (now - lastPackageJobIdleLogMs > 60_000) {
+          lastPackageJobIdleLogMs = now;
+          // eslint-disable-next-line no-console
+          console.log("[package-jobs] poll: no queued package_command jobs for agent_id=" + agentId);
+        }
+        return;
+      }
+      // eslint-disable-next-line no-console
+      console.log("[package-jobs] picked job " + pkgJob.job_id + " ref=" + (pkgJob.command_ref || ""));
+      await runPackageCommandJob({
+        job: pkgJob,
+        agentId,
+        controlPlaneBaseUrl,
+        controlToken,
+        requestJson,
+        timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+        localUiBridge,
+      });
+      // eslint-disable-next-line no-console
+      console.log("[package-jobs] finished job " + pkgJob.job_id);
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error("[package-jobs]", e && e.message ? e.message : e);
+    } finally {
+      packageJobInFlight = false;
+    }
+  }
+
+  const commandsPlatform = require("./commandsPlatform");
+  const hostFacts = commandsPlatform.detectLocalHostCommandsPlatform();
 
   let controlToken = null;
   let lastPushStatus = { enabled: Boolean(controlPlaneBaseUrl), enrolled: false, last_error: null, last_push_at: null };
+
+  const logBucketRaw = config.LOG_UPLOAD_S3_BUCKET;
+  const logUploadMode = String(config.LOG_UPLOAD_MODE || "s3").trim().toLowerCase();
+  const logBucket = (logBucketRaw || "").trim() || null;
+  const logRegion = (config.LOG_UPLOAD_S3_REGION || config.AWS_REGION || "us-east-1").trim();
+  const logPrefix = config.LOG_UPLOAD_S3_PREFIX.replace(/^\/+|\/+$/g, "");
+  const logIntervalMs = config.LOG_UPLOAD_INTERVAL_MS;
+  const logMaxBytes = config.LOG_UPLOAD_MAX_BYTES;
+  const logVerbose = config.LOG_UPLOAD_VERBOSE;
+
+  if (logUploadMode === "s3" && !logBucket && String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim()) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      "[log-upload] LOG_UPLOAD_S3_BUCKET is not set, but CONTROL_PLANE_LOGS_S3_BUCKET is. " +
+        "The agent reads only LOG_UPLOAD_* (same bucket/prefix as control-plane). Set LOG_UPLOAD_S3_BUCKET.",
+    );
+  }
+  // eslint-disable-next-line no-console
+  console.log(
+    `[log-upload] configured: mode=${logUploadMode} bucket=${logBucket || "(none)"} region=${logRegion} prefix=${logPrefix} interval_ms=${logIntervalMs} max_bytes=${logMaxBytes} verbose=${logVerbose}`,
+  );
+
+  async function uploadLogViaControlPlane(args) {
+    if (!controlPlaneBaseUrl) throw new Error("control_plane_base_url_required");
+    await ensureEnrolled();
+    const qs = new URLSearchParams({
+      agent_id: agentId,
+      service_type: String(args.serviceType || ""),
+      instance_key: String(args.instanceKey || ""),
+      file_basename: path.basename(args.absPath),
+      source_path: String(args.absPath || "").slice(0, 1024),
+      upload_truncated: Boolean(args.truncated) ? "true" : "false",
+      original_size: String(Number(args.size || 0)),
+      mtime_ms: String(Number(args.mtimeMs || 0)),
+    });
+    const resp = await requestBinaryForJson(
+      "POST",
+      `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/logs/upload?${qs.toString()}`,
+      controlToken,
+      args.body,
+      "text/plain; charset=utf-8",
+      controlPlaneTimeoutMs,
+    );
+    if (resp && resp.control_token) controlToken = resp.control_token;
+    return resp;
+  }
+
+  const logUploader = new LogUploader({
+    store,
+    agentId,
+    mode: logUploadMode,
+    bucket: logBucket,
+    region: logRegion,
+    prefix: logPrefix,
+    intervalMs: logIntervalMs,
+    maxUploadBytes: logMaxBytes,
+    verbose: logVerbose,
+    uploadViaControlPlane: uploadLogViaControlPlane,
+  });
+  let logUploadTimer = null;
+  let logUploadTickInFlight = false;
+  async function runLogUploadTick() {
+    if (logUploadTickInFlight) {
+      if (logVerbose) {
+        // eslint-disable-next-line no-console
+        console.log("[log-upload] skip tick: previous tick still in progress");
+      }
+      return;
+    }
+    logUploadTickInFlight = true;
+    try {
+      await logUploader.tick();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[log-upload] tick failed:", err && err.message ? err.message : err);
+    } finally {
+      logUploadTickInFlight = false;
+    }
+  }
+  if (logUploader.enabled()) {
+    // eslint-disable-next-line no-console
+    console.log(`[log-upload] started: first tick now, then every ${logIntervalMs}ms`);
+    logUploadTimer = setInterval(() => {
+      runLogUploadTick().catch(() => {});
+    }, logIntervalMs);
+    runLogUploadTick().catch(() => {});
+  } else {
+    // eslint-disable-next-line no-console
+    console.warn("[log-upload] disabled (set LOG_UPLOAD_S3_BUCKET to enable S3 uploads)");
+  }
 
   async function ensureEnrolled() {
     if (!controlPlaneBaseUrl) return;
@@ -122,7 +398,7 @@ async function main() {
     const resp = await requestJson(
       "POST",
       `${controlPlaneBaseUrl}/api/v1/agents/enroll`,
-      null,
+      controlPlaneBootstrapToken,
       {
         agent_id: agentId,
         host_facts: hostFacts,
@@ -144,34 +420,154 @@ async function main() {
         version: x.version,
         pid: x.pid,
         tags: x.meta && x.meta.tags && typeof x.meta.tags === "object" ? x.meta.tags : {},
+        group: x.meta && x.meta.group && typeof x.meta.group === "object" ? x.meta.group : undefined,
+        links: x.meta && Array.isArray(x.meta.links) ? x.meta.links : undefined,
+        counters: x.meta && x.meta.counters && typeof x.meta.counters === "object" ? x.meta.counters : {},
+        health: x.meta && x.meta.health && typeof x.meta.health === "object" ? x.meta.health : undefined,
         install_root: x.meta && x.meta.install_root ? x.meta.install_root : null,
         config_roots: x.meta && Array.isArray(x.meta.config_roots) ? x.meta.config_roots : [],
         config_files: x.meta && Array.isArray(x.meta.config_files) ? x.meta.config_files : [],
         log_targets: x.meta && Array.isArray(x.meta.log_targets) ? x.meta.log_targets : [],
+        safe_config:
+          x.meta && x.meta.safe_config && typeof x.meta.safe_config === "object"
+            ? x.meta.safe_config
+            : (x.meta && x.meta.meta && x.meta.meta.safe_config && typeof x.meta.meta.safe_config === "object" ? x.meta.meta.safe_config : {}),
         last_started_at: x.meta && x.meta.started_at ? x.meta.started_at : null,
       }));
 
-      await requestJson(
+      const hbResp = await requestJson(
         "POST",
         `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/heartbeat`,
         controlToken,
         {
           agent_id: agentId,
-          host_status: { health: { status: "ok" }, uptime_seconds: Math.floor(process.uptime()) },
+          host_facts: hostFacts,
+          host_status: {
+            health: { status: "ok" },
+            uptime_seconds: Math.floor(process.uptime()),
+            log_upload: {
+              mode: logUploadMode,
+              last_run: logUploader.lastRun || null,
+              last_error: logUploader.lastError || null,
+            },
+          },
           service_instances: inventory,
         },
         controlPlaneTimeoutMs,
       );
+      if (hbResp && hbResp.control_token) {
+        controlToken = hbResp.control_token;
+      }
       lastPushStatus.last_push_at = new Date().toISOString();
       lastPushStatus.last_error = null;
     } catch (e) {
-      // token may be stale after server restart
-      if (e && e.statusCode === 401) {
+      // token may be stale after server restart or host can be invalidated on control-plane
+      const statusCode = e && e.statusCode ? Number(e.statusCode) : 0;
+      const errorCode = e && e.body && e.body.error ? String(e.body.error) : "";
+      if (statusCode === 401 || (statusCode === 404 && errorCode === "unknown_agent")) {
         controlToken = null;
         lastPushStatus.enrolled = false;
       }
       lastPushStatus.last_error = e && e.message ? e.message : String(e);
     }
+  }
+
+  const localUiBridge = new LocalUiBridge();
+  const agentUiBearer = String(config.AGENT_UI_BEARER_TOKEN || "").trim();
+
+  function allowUiLoopback(req) {
+    return isLoopbackSocket(req);
+  }
+
+  function allowUiApi(req) {
+    if (!isLoopbackSocket(req)) return false;
+    if (!agentUiBearer) return true;
+    return getBearerTokenHeader(req) === agentUiBearer;
+  }
+
+  function serveAgentUiStatic(res, pathnameUrl) {
+    const base = agentUiPublicDir();
+    let rel = pathnameUrl.replace(/^\/v1\/ui\/?/, "");
+    if (!rel || rel === "") rel = "index.html";
+    if (rel.includes("..") || rel.includes("\\")) return sendJson(res, 404, { error: "not_found" });
+    const full = path.resolve(path.join(base, rel));
+    const baseResolved = path.resolve(base);
+    if (!full.startsWith(baseResolved + path.sep) && full !== baseResolved) return sendJson(res, 404, { error: "not_found" });
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return sendJson(res, 404, { error: "not_found" });
+    const ext = path.extname(full).toLowerCase();
+    let text = fs.readFileSync(full, "utf8");
+    if (ext === ".html") {
+      const bootstrap = JSON.stringify({ bearer_token: agentUiBearer || null, agent_id: agentId });
+      text = text.replace("__AGENT_UI_BOOTSTRAP_JSON__", bootstrap);
+    }
+    const types = {
+      ".html": "text/html; charset=utf-8",
+      ".js": "application/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+    };
+    const ct = types[ext] || "application/octet-stream";
+    const buf = Buffer.from(text, "utf8");
+    res.statusCode = 200;
+    res.setHeader("Content-Type", ct);
+    res.setHeader("Content-Length", buf.length);
+    res.setHeader("Cache-Control", "no-store");
+    return res.end(buf);
+  }
+
+  async function fetchQueuedPackageJobsFromControlPlane() {
+    if (!controlPlaneBaseUrl) return [];
+    try {
+      await ensureEnrolled();
+      const data = await requestJson(
+        "GET",
+        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+        controlToken,
+        null,
+        controlPlaneTimeoutMs,
+      );
+      if (data && data.control_token) controlToken = data.control_token;
+      const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
+      return jobs
+        .filter((j) => j && j.type === "package_command")
+        .map((j) => ({
+          job_id: j.job_id,
+          command_ref: j.command_ref || null,
+          disruptive: Boolean(j.disruptive),
+          created_at: j.created_at || null,
+          package_key: j.package && j.package.package_key ? j.package.package_key : null,
+          ui_status: "queued_on_control_plane",
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function buildPendingActionsResponse() {
+    const st = localUiBridge.getPendingState();
+    let queued_package_jobs = await fetchQueuedPackageJobsFromControlPlane();
+    const activeUiJobIds = new Set((st.actions || []).map((a) => String(a.job_id || "")).filter(Boolean));
+    queued_package_jobs = queued_package_jobs.filter((q) => !activeUiJobIds.has(String(q.job_id)));
+
+    const awaiting_ui_count = st.awaiting_count;
+    const queued_control_plane_count = queued_package_jobs.length;
+    const total_package_backlog = awaiting_ui_count + queued_control_plane_count;
+    const backlogFingerprint = [
+      ...Array.from(activeUiJobIds),
+      ...queued_package_jobs.map((q) => String(q.job_id)),
+    ]
+      .filter(Boolean)
+      .sort()
+      .join("|");
+
+    return {
+      ...st,
+      queued_package_jobs,
+      awaiting_ui_count,
+      queued_control_plane_count,
+      total_package_backlog,
+      awaiting_count: total_package_backlog,
+      awaiting_fingerprint: backlogFingerprint,
+    };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -186,10 +582,17 @@ async function main() {
         }
       })();
 
-      // All local endpoints require auth; apply it before routing.
-      const bearer = getBearerToken(req);
-      if (!bearer || bearer !== token) {
-        return sendJson(res, 401, { error: "unauthorized" });
+      if (method === "GET" && pathname === "/health") {
+        return sendJson(res, 200, {
+          status: "ok",
+          service: "agent-service",
+          uptime: { seconds: process.uptime() },
+          time: new Date().toISOString(),
+          // config: {
+          //   safe: config.safe(),
+          //   trace: config.trace(),
+          // },
+        });
       }
 
       // Debug endpoint
@@ -203,6 +606,72 @@ async function main() {
           control_plane_base_url: controlPlaneBaseUrl || null,
           status: lastPushStatus,
         });
+      }
+      if (method === "GET" && pathname === "/v1/debug/log-upload") {
+        return sendJson(res, 200, {
+          enabled: logUploader.enabled(),
+          bucket: logBucket,
+          prefix: logPrefix,
+          region: logRegion,
+          interval_ms: logIntervalMs,
+          max_upload_bytes: logMaxBytes,
+          last_run: logUploader.lastRun,
+          last_error: logUploader.lastError,
+        });
+      }
+
+      if (method === "GET" && pathname === "/v1/ui/pending-actions") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const payload = await buildPendingActionsResponse();
+        return sendJson(res, 200, { ...payload, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && (pathname === "/v1/ui" || pathname === "/v1/ui/" || pathname.startsWith("/v1/ui/"))) {
+        if (!allowUiLoopback(req)) return sendJson(res, 403, { error: "forbidden" });
+        return serveAgentUiStatic(res, pathname);
+      }
+
+      if (method === "POST" && pathname === "/v1/ui/postpone-queue") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        let raw = "";
+        try {
+          raw = await readRequestBody(req);
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "payload_too_large") return sendJson(res, 413, { error: "payload_too_large" });
+          throw e;
+        }
+        let minutes = 10;
+        try {
+          const p = raw ? JSON.parse(raw) : {};
+          if (p && p.minutes != null) minutes = Number(p.minutes);
+        } catch (_) {
+          minutes = 10;
+        }
+        const result = localUiBridge.postponeEntireQueue(minutes);
+        if (!result.ok) {
+          return sendJson(res, 400, { error: result.error || "postpone_failed" });
+        }
+        const m = Math.max(1, Math.min(120, Number.isFinite(minutes) ? minutes : 10));
+        return sendJson(res, 200, {
+          ok: true,
+          postponed_minutes: m,
+          postponed_until: result.postponed_until,
+          awaiting_count: result.awaiting_count,
+        });
+      }
+
+      const uiActionPost = pathname.match(/^\/v1\/ui\/actions\/([^/]+)\/(approve|cancel|defer)$/);
+      if (method === "POST" && uiActionPost) {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const actionId = decodeURIComponent(uiActionPost[1]);
+        const verb = uiActionPost[2];
+        let ok = false;
+        if (verb === "approve") ok = localUiBridge.approve(actionId);
+        else if (verb === "cancel") ok = localUiBridge.cancel(actionId);
+        else ok = localUiBridge.defer(actionId);
+        if (!ok) return sendJson(res, 404, { error: "unknown_action", action_id: actionId });
+        return sendJson(res, 200, { ok: true, action_id: actionId, decision: verb });
       }
 
       // Only allow POST with JSON for the app endpoints.
@@ -244,11 +713,19 @@ async function main() {
   });
 
   // Clean up periodically to avoid stale entries.
-  const cleanupMs = Number(process.env.INVENTORY_CLEANUP_MS || 10 * 1000);
+  const cleanupMs = config.INVENTORY_CLEANUP_MS;
   const cleanupTimer = setInterval(() => store.cleanupExpired(Date.now()), cleanupMs);
   const pushTimer = setInterval(() => {
     pushInventoryTick().catch(() => {});
   }, controlPlanePushMs);
+  let packageJobTimer = null;
+  if (controlPlaneBaseUrl && packageCommandJobPollMs > 0) {
+    packageJobTimer = setInterval(() => {
+      pollPackageJobsTick().catch(() => {});
+    }, packageCommandJobPollMs);
+    pollPackageJobsTick().catch(() => {});
+  }
+  processDiscovery.start();
   // initial push attempt
   pushInventoryTick().catch(() => {});
 
@@ -256,17 +733,29 @@ async function main() {
     // eslint-disable-next-line no-console
     console.log(`agent-service listening on http://${host}:${port} (loopback only)`);
     // eslint-disable-next-line no-console
+    console.log(`[agent-ui] open http://${host}:${port}/v1/ui/ when jobs use require_user_approval (API needs Bearer if AGENT_UI_BEARER_TOKEN is set)`);
+    // eslint-disable-next-line no-console
     console.log(`agent-service pid=${process.pid}`);
+    // eslint-disable-next-line no-console
+    //console.log(`[config] safe=${JSON.stringify(config.safe())}`);
+    // eslint-disable-next-line no-console
+    console.table(config.trace());
   });
 
   process.on("SIGINT", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    if (packageJobTimer) clearInterval(packageJobTimer);
+    processDiscovery.stop();
+    if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });
   process.on("SIGTERM", () => {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
+    if (packageJobTimer) clearInterval(packageJobTimer);
+    processDiscovery.stop();
+    if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });
 }

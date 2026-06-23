@@ -1,0 +1,35 @@
+{
+  "version": "1",
+  "rules": [
+    {
+      "rule_id": "test-app-node",
+      "service_type": "test-app-node",
+      "match": {
+        "process_name": "node.exe",
+        "executable_path_contains": "node.exe"
+      },
+      "min_instances": 1,
+      "max_instances": 1,
+      "tags": {
+        "env": "dev",
+        "runtime": "nodejs",
+        "app_root": "C:\\work\\infra-agent-platform\\test-app"
+      },
+      "config_roots": [
+        "C:\\work\\infra-agent-platform\\test-app"
+      ],
+      "config_files": [
+        "C:\\work\\infra-agent-platform\\test-app\\package.json"
+      ],
+      "log_targets": [
+        "C:\\work\\infra-agent-platform\\test-app\\logs\\*"
+      ],
+      "links": [
+        {
+          "rel": "runbook",
+          "href": "file:///C:/work/infra-agent-platform/test-app/README.md"
+        }
+      ]
+    }
+  ]
+}

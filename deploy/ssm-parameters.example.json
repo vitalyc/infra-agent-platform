@@ -1,0 +1,5 @@
+{
+  "commands": [
+    "$ErrorActionPreference = 'Stop'\naws s3 cp 's3://YOUR_DEPLOY_BUCKET/infra-agent/dev/scripts/install-agent.ps1' \"$env:TEMP\\infra-agent-install.ps1\"\n& \"$env:TEMP\\infra-agent-install.ps1\" -S3ArtifactUri 's3://YOUR_DEPLOY_BUCKET/infra-agent/dev/agent-service/manual.zip' -InstallRoot 'C:\\infra-agent' -ControlPlaneBaseUrl 'http://YOUR_CONTROL_PLANE:8090' -AgentBootstrapToken 'YOUR_TOKEN' -LogsS3Bucket 'YOUR_LOGS_BUCKET' -LogsS3Region 'us-east-1'"
+  ]
+}
