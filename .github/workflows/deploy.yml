@@ -24,7 +24,9 @@ env:
   S3_BUCKET: deployment-storage-988025273188-us-east-1-an
   AWS_REGION: us-east-1
   APP_NAME: infra-agent-platform
-  # SSM target when EC2_INSTANCE_ID / EC2_NAME_TAG are not set on the GitHub environment
+  # SSM target when EC2_INSTANCE_ID / EC2_NAME_TAG are not set.
+  # For VirtualOTT prod tag-based deployment, this resolves EC2 instances with:
+  #   tag:app=virtualott AND tag:environment=<ENV_NAME>
   EC2_APP_TAG: tgi-portal
 
 jobs:
@@ -118,10 +120,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "Target resolution priority: EC2_INSTANCE_ID -> EC2_NAME_TAG -> tag:app=$EC2_APP_TAG + tag:environment=$ENV_NAME"
+
           if [ -n "$EC2_INSTANCE_ID" ]; then
             IDS="${EC2_INSTANCE_ID//[[:space:]]/}"
             echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
             echo "Using EC2_INSTANCE_ID from repository variables (${IDS//,/, })"
+            echo "Note: EC2_INSTANCE_ID overrides tag-based discovery. Clear this variable to deploy by tags."
             exit 0
           fi
 
