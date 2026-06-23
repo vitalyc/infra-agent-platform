@@ -9,7 +9,7 @@ on:
       environment:
         description: "Logical deploy target (e.g. dev) — used for S3 prefix and tag:environment, not a GitHub Environment"
         required: false
-        default: dev
+        default: ""
 
 concurrency:
   group: deploy-infra-agent-${{ github.ref_name }}
@@ -27,7 +27,7 @@ env:
   # SSM target when EC2_INSTANCE_ID / EC2_NAME_TAG are not set.
   # For VirtualOTT prod tag-based deployment, this resolves EC2 instances with:
   #   tag:app=virtualott AND tag:environment=<ENV_NAME>
-  EC2_APP_TAG: tgi-portal
+  EC2_APP_TAG: ${{ vars.EC2_APP_TAG }}
 
 jobs:
   resolve-env:
@@ -54,6 +54,7 @@ jobs:
   build-and-deploy:
     needs: resolve-env
     runs-on: ubuntu-latest
+    
     # return next line when env will be avalible
     # environment: ${{ needs.resolve-env.outputs.env_name }}
 
