@@ -9,7 +9,7 @@ on:
       environment:
         description: "Logical deploy target (e.g. dev) — used for S3 prefix and tag:environment, not a GitHub Environment"
         required: false
-        default: dev
+        default: ""
 
 concurrency:
   group: deploy-infra-agent-${{ github.ref_name }}
@@ -54,6 +54,7 @@ jobs:
   build-and-deploy:
     needs: resolve-env
     runs-on: ubuntu-latest
+    
     # return next line when env will be avalible
     # environment: ${{ needs.resolve-env.outputs.env_name }}
 
