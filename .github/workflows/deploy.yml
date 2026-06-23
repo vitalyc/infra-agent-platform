@@ -27,7 +27,7 @@ env:
   # SSM target when EC2_INSTANCE_ID / EC2_NAME_TAG are not set.
   # For VirtualOTT prod tag-based deployment, this resolves EC2 instances with:
   #   tag:app=virtualott AND tag:environment=<ENV_NAME>
-  EC2_APP_TAG: tgi-portal
+  EC2_APP_TAG: ${{ vars.EC2_APP_TAG }}
 
 jobs:
   resolve-env:
