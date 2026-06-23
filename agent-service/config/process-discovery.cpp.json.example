@@ -1,0 +1,44 @@
+{
+  "version": "1",
+  "rules": [
+    {
+      "rule_id": "dtcad-cpp-main",
+      "service_type": "api.dtcadserver.com",
+      "match": {
+        "process_name": "dtcadserver.exe",
+        "executable_path_contains": "\\dtcad\\bin\\"
+      },
+      "min_instances": 1,
+      "max_instances": 2,
+      "tags": {
+        "environment": "prod",
+        "product": "dtcadserver",
+        "role": "api",
+        "name": "dtcad-api-main",
+        "client": "internal"
+      },
+      "config_roots": [
+        "C:\\work\\www.dtcadserver.com"
+      ],
+      "config_files": [
+        "C:\\work\\www.dtcadserver.com\\.env"
+      ],
+      "log_targets": [
+        {
+          "kind": "file_glob",
+          "value": "C:/work/www.dtcadserver.com/logs/*.log"
+        }
+      ],
+      "links": [
+        {
+          "label": "Main UI",
+          "url": "http://dev.dtcadserver.com/"
+        },
+        {
+          "label": "Internal UI",
+          "url": "https://dev.dtcadserver.com/internal"
+        }
+      ]
+    }
+  ]
+}

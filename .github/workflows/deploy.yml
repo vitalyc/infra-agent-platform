@@ -1,0 +1,260 @@
+name: Deploy infra-agent-platform
+
+on:
+  push:
+    branches:
+      - deploy-*
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Logical deploy target (e.g. dev) — used for S3 prefix and tag:environment, not a GitHub Environment"
+        required: false
+        default: dev
+
+concurrency:
+  group: deploy-infra-agent-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  id-token: write
+  contents: read
+  packages: read
+
+env:
+  S3_BUCKET: deployment-storage-988025273188-us-east-1-an
+  AWS_REGION: us-east-1
+  APP_NAME: infra-agent-platform
+  # SSM target when EC2_INSTANCE_ID / EC2_NAME_TAG are not set on the GitHub environment
+  EC2_APP_TAG: tgi-portal
+
+jobs:
+  resolve-env:
+    runs-on: ubuntu-latest
+    outputs:
+      env_name: ${{ steps.env.outputs.name }}
+    steps:
+      - name: Resolve target environment
+        id: env
+        env:
+          DEPLOY_TARGET_ENV: ${{ vars.DEPLOY_TARGET_ENV }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.environment }}" ]; then
+            NAME="${{ inputs.environment }}"
+          elif [ -n "${DEPLOY_TARGET_ENV}" ]; then
+            NAME="${DEPLOY_TARGET_ENV}"
+          else
+            NAME="${GITHUB_REF_NAME#deploy-}"
+          fi
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "Target env (logical): ${NAME}"
+          echo "Variables source: repository (no GitHub Environment required)"
+
+  build-and-deploy:
+    needs: resolve-env
+    runs-on: ubuntu-latest
+    # return next line when env will be avalible
+    # environment: ${{ needs.resolve-env.outputs.env_name }}
+
+    # No `environment:` key — uses repository Variables until a GitHub Environment (e.g. dev) exists.
+    # When environments are available, add: environment: ${{ needs.resolve-env.outputs.env_name }}
+    timeout-minutes: 30
+    env:
+      ENV_NAME: ${{ needs.resolve-env.outputs.env_name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute release version
+        id: ver
+        run: |
+          BASE="0.1.0"
+          if [ -f agent-service/package.json ]; then
+            BASE=$(node -p "require('./agent-service/package.json').version")
+          fi
+          VERSION="${BASE}.${{ github.run_number }}"
+          echo "release_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Configure npm (GitHub Packages @tgitech)
+        working-directory: agent-service
+        run: |
+          {
+            echo "@tgitech:registry=https://npm.pkg.github.com"
+            echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}"
+          } > .npmrc.ci
+
+      - name: Build release tarball
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ github.workspace }}/agent-service/.npmrc.ci
+        run: |
+          chmod +x deploy/build-artifact.sh
+          RELEASE_VERSION="${{ steps.ver.outputs.release_version }}" \
+          OUT_FORMAT=tgz \
+          ./deploy/build-artifact.sh
+          mv dist/release.tgz release.tgz
+          sha256sum release.tgz > release.tgz.sha256
+
+      - name: Validate deploy configuration
+        env:
+          AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME }}
+        run: |
+          if [ -z "$AWS_ROLE" ]; then
+            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is not set (Settings → Secrets and variables → Actions → Variables → Repository variables)."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: infra-agent-deploy-${{ github.run_id }}
+
+      - name: Resolve EC2 instances
+        id: ec2
+        env:
+          EC2_NAME_TAG: ${{ vars.EC2_NAME_TAG }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$EC2_INSTANCE_ID" ]; then
+            IDS="${EC2_INSTANCE_ID//[[:space:]]/}"
+            echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
+            echo "Using EC2_INSTANCE_ID from repository variables (${IDS//,/, })"
+            exit 0
+          fi
+
+          if [ -n "$EC2_NAME_TAG" ]; then
+            mapfile -t FOUND < <(aws ec2 describe-instances \
+              --filters "Name=tag:Name,Values=${EC2_NAME_TAG}" "Name=instance-state-name,Values=running,pending" \
+              --query 'Reservations[*].Instances[*].InstanceId' \
+              --output text | tr '\t' '\n' | sed '/^$/d')
+            if [ "${#FOUND[@]}" -eq 0 ]; then
+              echo "::error::No EC2 with tag Name=${EC2_NAME_TAG}."
+              exit 1
+            fi
+            IDS=$(IFS=,; echo "${FOUND[*]}")
+            echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
+            echo "Resolved by Name=${EC2_NAME_TAG}: $IDS"
+            exit 0
+          fi
+
+          mapfile -t FOUND < <(aws ec2 describe-instances \
+            --filters "Name=tag:app,Values=${EC2_APP_TAG}" "Name=tag:environment,Values=${ENV_NAME}" "Name=instance-state-name,Values=running,pending" \
+            --query 'Reservations[*].Instances[*].InstanceId' \
+            --output text | tr '\t' '\n' | sed '/^$/d')
+          if [ "${#FOUND[@]}" -eq 0 ]; then
+            echo "::error::No EC2 with tag:app=${EC2_APP_TAG} and tag:environment=${ENV_NAME}. Set repository variable EC2_INSTANCE_ID (comma-separated) or EC2_NAME_TAG."
+            exit 1
+          fi
+          IDS=$(IFS=,; echo "${FOUND[*]}")
+          echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
+          echo "Resolved by app=${EC2_APP_TAG}, environment=${ENV_NAME}: $IDS"
+
+      - name: Compute S3 prefix
+        id: s3
+        run: |
+          PREFIX="${APP_NAME}/${ENV_NAME}/${{ steps.ver.outputs.release_version }}"
+          echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+          echo "S3 prefix: $PREFIX"
+
+      - name: Upload to S3
+        run: |
+          P="s3://$S3_BUCKET/${{ steps.s3.outputs.prefix }}"
+          aws s3 cp release.tgz "$P/release.tgz"
+          aws s3 cp release.tgz.sha256 "$P/release.tgz.sha256"
+          aws s3 cp .github/scripts/ecosystem.config.cjs "$P/ecosystem.config.cjs"
+          aws s3 cp .github/scripts/deploy_ec2.sh "$P/deploy_ec2.sh"
+
+      - name: Deploy via SSM
+        id: deploy
+        env:
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
+          PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S3_PREFIX: ${{ steps.s3.outputs.prefix }}
+          AGENT_LOCAL_PORT: ${{ vars.INFRA_AGENT_LOCAL_PORT }}
+        run: |
+          set -euo pipefail
+          AGENT_LOCAL_PORT="${AGENT_LOCAL_PORT:-42873}"
+          HEALTH_URL="http://127.0.0.1:${AGENT_LOCAL_PORT}/health"
+
+          SSM_COMMANDS=(
+            "set -euo pipefail"
+            "mkdir -p /opt/infra-agent/releases /opt/infra-agent/shared/logs /opt/infra-agent/shared/data"
+            "chown -R ec2-user:ec2-user /opt/infra-agent"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz           /tmp/release.tgz"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz.sha256    /tmp/release.tgz.sha256"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/ecosystem.config.cjs  /tmp/ecosystem.config.cjs"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/deploy_ec2.sh         /tmp/deploy_ec2.sh"
+            "chmod +x /tmp/deploy_ec2.sh"
+            "runuser -l ec2-user -c 'bash -lc \"
+              APP_NAME=infra-agent-service \
+              RELEASE_VERSION=$RELEASE_VERSION \
+              TARBALL_PATH=/tmp/release.tgz \
+              TARBALL_SHA=/tmp/release.tgz.sha256 \
+              ECOSYSTEM=/tmp/ecosystem.config.cjs \
+              KEEP_RELEASES=10 \
+              HEALTH_URL=$HEALTH_URL \
+              PIPELINE=$PIPELINE \
+              bash /tmp/deploy_ec2.sh
+            \"'"
+            "rm -f /tmp/release.tgz /tmp/release.tgz.sha256 /tmp/ecosystem.config.cjs /tmp/deploy_ec2.sh || true"
+            "echo Current: \$(readlink -f /opt/infra-agent/current 2>/dev/null || echo N/A)"
+            "runuser -l ec2-user -c 'pm2 ls || true'"
+          )
+
+          COMMANDS_JSON=$(printf '%s\n' "${SSM_COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${ID_ARR[@]}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy infra-agent-platform $RELEASE_VERSION" \
+            --timeout-seconds 900 \
+            --max-concurrency "5" \
+            --max-errors "0" \
+            --parameters "$COMMANDS_JSON" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM CommandId: $COMMAND_ID (${#ID_ARR[@]} instance(s))"
+
+      - name: Wait for SSM deploy and show output
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          FAIL=0
+
+          for IID in "${ID_ARR[@]}"; do
+            echo "===== $IID ====="
+            set +e
+            aws ssm wait command-executed \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$IID"
+            set -e
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$IID" \
+              --output json)
+
+            STATUS=$(echo "$RESULT" | jq -r '.Status')
+            echo "Status: $STATUS"
+            echo "----- STDOUT -----"
+            echo "$RESULT" | jq -r '.StandardOutputContent'
+            echo "----- STDERR -----"
+            echo "$RESULT" | jq -r '.StandardErrorContent'
+            if [ "$STATUS" != "Success" ]; then
+              FAIL=1
+            fi
+          done
+
+          if [ "$FAIL" -ne 0 ]; then
+            exit 1
+          fi

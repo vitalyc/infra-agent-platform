@@ -2,16 +2,82 @@ const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { S3Client, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } = require("@aws-sdk/client-s3");
+const { createAuthFacade } = require("@tgitech/cognito-auth");
+let buildLogObjectKey;
+let buildServiceLogsPrefix;
+let instanceKeyHash;
+try {
+  // Repo-root version (dev)
+  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js")));
+} catch {
+  // Standalone deploy version (production)
+  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require("./logs-s3"));
+}
+const config = require("./config");
+const commandsCatalog = require("./commandsCatalog");
+const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
-function readRequestBody(req) {
+function resolveCommandsCatalogContext(store, commandsRoot, reqUrl) {
+  const url = new URL(reqUrl, "http://localhost");
+  const agentId = String(url.searchParams.get("agent_id") || "").trim() || null;
+  let platform = String(url.searchParams.get("platform") || "").trim() || null;
+  if (!platform && agentId) {
+    const rec = store.agents.get(agentId);
+    platform = commandsPlatform.platformFromHostFacts(rec && rec.host_facts ? rec.host_facts : null);
+  }
+  const platforms = commandsPlatform.listAvailablePlatforms(commandsRoot);
+  return {
+    agent_id: agentId,
+    platform,
+    platforms,
+    commands_root: commandsRoot,
+    commands_dir: commandsRoot,
+    platform_dir: platform ? commandsPlatform.resolvePlatformDir(commandsRoot, platform) : commandsRoot,
+  };
+}
+
+function listPackagesForContext(commandsRoot, ctx) {
+  if (ctx.platform) {
+    return commandsCatalog.listPackagesForPlatform(commandsRoot, ctx.platform);
+  }
+  const platforms = ctx.platforms.length ? ctx.platforms : commandsPlatform.KNOWN_PLATFORMS;
+  const byKey = new Map();
+  for (const p of platforms) {
+    for (const pkg of commandsCatalog.listPackagesForPlatform(commandsRoot, p)) {
+      byKey.set(pkg.package_key, pkg);
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => String(a.package_key).localeCompare(String(b.package_key)));
+}
+
+function readRequestBody(req, maxBytes = 25 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let body = "";
     req.setEncoding("utf8");
     req.on("data", (chunk) => {
       body += chunk;
-      if (body.length > 5 * 1024 * 1024) reject(new Error("payload_too_large"));
+      if (body.length > maxBytes) reject(new Error("payload_too_large"));
     });
     req.on("end", () => resolve(body));
+    req.on("error", reject);
+  });
+}
+
+function readRequestBuffer(req, maxBytes = 25 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        reject(new Error("payload_too_large"));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
 }
@@ -24,12 +90,31 @@ function sendJson(res, status, obj) {
   res.end(data);
 }
 
-function sendHtml(res, status, html) {
-  const data = Buffer.from(html, "utf8");
+function sendBytes(res, status, contentType, data) {
   res.statusCode = status;
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Content-Type", contentType);
   res.setHeader("Content-Length", data.length);
   res.end(data);
+}
+
+function setNoStoreHeaders(res) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Surrogate-Control", "no-store");
+}
+
+function getContentType(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".html") return "text/html; charset=utf-8";
+  if (ext === ".css") return "text/css; charset=utf-8";
+  if (ext === ".js") return "application/javascript; charset=utf-8";
+  if (ext === ".json") return "application/json; charset=utf-8";
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".svg") return "image/svg+xml";
+  if (ext === ".ico") return "image/x-icon";
+  return "application/octet-stream";
 }
 
 function getBearerToken(req) {
@@ -39,8 +124,138 @@ function getBearerToken(req) {
   return m ? m[1] : null;
 }
 
+function parseCookies(req) {
+  const raw = req.headers && req.headers.cookie ? String(req.headers.cookie) : "";
+  const out = {};
+  if (!raw) return out;
+  const parts = raw.split(";");
+  for (const p of parts) {
+    const idx = p.indexOf("=");
+    if (idx <= 0) continue;
+    const key = p.slice(0, idx).trim();
+    const val = p.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function appendSetCookie(res, cookieValue) {
+  const existing = res.getHeader("Set-Cookie");
+  if (!existing) {
+    res.setHeader("Set-Cookie", [cookieValue]);
+    return;
+  }
+  const arr = Array.isArray(existing) ? existing : [String(existing)];
+  arr.push(cookieValue);
+  res.setHeader("Set-Cookie", arr);
+}
+
+function cookieLine(name, value, opts) {
+  const secure = opts && opts.secure ? "; Secure" : "";
+  const maxAge = opts && typeof opts.maxAge === "number" ? `; Max-Age=${Math.max(0, Math.floor(opts.maxAge))}` : "";
+  return `${name}=${encodeURIComponent(value || "")}; Path=/; HttpOnly; SameSite=Lax${secure}${maxAge}`;
+}
+
 function randomToken() {
   return crypto.randomBytes(24).toString("hex");
+}
+
+function pushBounded(arr, item, maxItems) {
+  const out = Array.isArray(arr) ? arr : [];
+  out.push(item);
+  const max = Math.max(1, Number(maxItems || 1));
+  while (out.length > max) out.shift();
+  return out;
+}
+
+function tailTextLines(text, lineCount) {
+  const s = String(text || "");
+  const lines = s.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  if (lines.length <= lineCount) return lines.join("\n");
+  return lines.slice(-lineCount).join("\n");
+}
+
+const JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS = 150;
+const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
+
+const JOB_ACTIVE_STATUSES = new Set(["queued", "awaiting_user", "downloading", "running"]);
+
+/** Detect jobs stuck in a non-terminal state (agent lost, hung script, no logs). */
+function assessJobStale(job) {
+  if (!job || !JOB_ACTIVE_STATUSES.has(String(job.status || ""))) {
+    return { stale: false, stale_reason: null };
+  }
+  const timeoutSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
+  const createdMs = Date.parse(job.created_at || "");
+  const lastLogMs = Date.parse(job.last_log_at || job.updated_at || job.created_at || "");
+  const now = Date.now();
+  if (Number.isFinite(createdMs) && now - createdMs > (timeoutSec + 60) * 1000) {
+    return { stale: true, stale_reason: "exceeded_timeout" };
+  }
+  if (Number.isFinite(lastLogMs) && now - lastLogMs > 3 * 60 * 1000) {
+    return { stale: true, stale_reason: "no_log_activity" };
+  }
+  return { stale: false, stale_reason: null };
+}
+
+/** Concatenate streamed stdout/stderr chunks into one plain-text console log. */
+function formatJobLogText(job) {
+  const events = job && Array.isArray(job.log_events) ? job.log_events : [];
+  return events
+    .map((ev) => {
+      if (!ev || ev.text == null) return "";
+      const chunk = String(ev.text);
+      if (ev.stream === "stderr" && chunk && !chunk.startsWith("[stderr]")) {
+        return "[stderr] " + chunk;
+      }
+      return chunk;
+    })
+    .join("");
+}
+
+/** Deep clone job for API / stdout; drops internal counters and structured log chunks. */
+function publicJobSnapshot(job) {
+  if (!job || !job.job_id) return null;
+  try {
+    const o = JSON.parse(JSON.stringify(job));
+    delete o._logPreviewPrinted;
+    o.log_text = formatJobLogText(job);
+    delete o.log_events;
+    const staleInfo = assessJobStale(job);
+    o.stale = staleInfo.stale;
+    o.stale_reason = staleInfo.stale_reason;
+    return o;
+  } catch {
+    return null;
+  }
+}
+
+/** Snapshot for server console after a job reaches a terminal state (truncates log volume). */
+function buildJobRunHistoryConsoleRecord(job) {
+  const pub = publicJobSnapshot(job);
+  if (!pub) return null;
+  const full = pub.log_text != null ? String(pub.log_text) : "";
+  const maxChars = JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS * JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS;
+  if (full.length > maxChars) {
+    pub.log_text = full.slice(-maxChars);
+    pub.log_text_truncated_chars = full.length - maxChars;
+  }
+  return pub;
+}
+
+/** Job summary for host activity lists (drops log payload; keeps state timeline). */
+function summarizeJobForHostPanel(job) {
+  const o = publicJobSnapshot(job);
+  if (!o) return null;
+  const logCount = Array.isArray(job.log_events) ? job.log_events.length : 0;
+  o.log_event_count = logCount;
+  o.log_text = formatJobLogText(job);
+  return o;
 }
 
 class Store {
@@ -51,12 +266,44 @@ class Store {
     this.stateFile = o.stateFile || null;
     this.flushIntervalMs = Number(o.flushIntervalMs || 5000);
     this.agents = new Map(); // agent_id -> agent record
-    this.tokens = new Map(); // token -> agent_id
+    this.controlTokenTtlSeconds = Math.max(30, Number(o.controlTokenTtlSeconds || 900));
+    this.controlTokenRotateBeforeSeconds = Math.max(5, Number(o.controlTokenRotateBeforeSeconds || 120));
+    this.tokens = new Map(); // token -> { agent_id, expires_at }
+    this.serverLogUploadEvents = [];
+    this.logUploadEventsMax = Number(o.logUploadEventsMax || 500);
+    this.serverLogLines = [];
+    this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
+    this.jobs = new Map();
+    this.jobSeq = 1;
     this.dirty = false;
   }
 
   _serviceKey(serviceType, instanceKey) {
     return `${String(serviceType || "").toLowerCase()}::${String(instanceKey || "").toLowerCase()}`;
+  }
+
+  _normalizeLinks(links) {
+    if (!Array.isArray(links)) return [];
+    return links
+      .map((lnk) => ({
+        label: lnk && lnk.label != null ? String(lnk.label).trim() : "",
+        url: lnk && lnk.url != null ? String(lnk.url).trim() : "",
+      }))
+      .filter((lnk) => lnk.url);
+  }
+
+  _mergeLinks(agentLinks, existingLinks) {
+    const merged = [];
+    const seen = new Set();
+    const pushUnique = (lnk) => {
+      const key = `${String(lnk.url || "").toLowerCase()}::${String(lnk.label || "").toLowerCase()}`;
+      if (!lnk.url || seen.has(key)) return;
+      seen.add(key);
+      merged.push(lnk);
+    };
+    this._normalizeLinks(agentLinks).forEach(pushUnique);
+    this._normalizeLinks(existingLinks).forEach(pushUnique);
+    return merged;
   }
 
   markDirty() {
@@ -76,10 +323,252 @@ class Store {
       if (!rec || !rec.agent_id) continue;
       rec.tags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
       rec.service_instances = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+      rec.log_upload_events = Array.isArray(rec.log_upload_events) ? rec.log_upload_events : [];
       this.agents.set(rec.agent_id, rec);
-      if (rec.control_token) this.tokens.set(rec.control_token, rec.agent_id);
+      if (rec.control_token) {
+        const expiresAt = rec.control_token_expires_at || null;
+        this.tokens.set(rec.control_token, {
+          agent_id: rec.agent_id,
+          expires_at: expiresAt,
+        });
+      }
     }
+    this.jobs = new Map();
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    for (const j of jobs) {
+      if (!j || !j.job_id) continue;
+      this.jobs.set(j.job_id, this._normalizeJobRecord(j));
+    }
+    let maxSeq = Number.isFinite(Number(data.job_seq)) ? Number(data.job_seq) : 1;
+    for (const j of this.jobs.values()) {
+      const m = String(j.job_id || "").match(/^job-(\d+)$/);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]) + 1);
+    }
+    this.jobSeq = Math.max(1, maxSeq);
     this.dirty = false;
+  }
+
+  _normalizeJobRecord(j) {
+    const out = { ...j };
+    out.target_agent_ids = Array.isArray(out.target_agent_ids) ? out.target_agent_ids.map(String) : [];
+    out.log_events = Array.isArray(out.log_events) ? out.log_events : [];
+    out.state_events = Array.isArray(out.state_events) ? out.state_events : [];
+    if (!out.created_at) out.created_at = new Date().toISOString();
+    if (!out.status) out.status = "queued";
+    return out;
+  }
+
+  _nextJobId() {
+    const id = `job-${this.jobSeq}`;
+    this.jobSeq += 1;
+    return id;
+  }
+
+  createPackageCommandJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "package_command") throw new Error("invalid_job_type");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    if (!agentIds.length) throw new Error("agent_ids_required");
+    const commandRef = String(payload.command_ref || "").trim();
+    if (!commandRef) throw new Error("command_ref_required");
+    const pkg = payload.package && typeof payload.package === "object" ? payload.package : {};
+    const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
+    const entry = payload.entry && typeof payload.entry === "object" ? payload.entry : {};
+    if (!artifact.url || !artifact.sha256) throw new Error("package_artifact_required");
+    if (!entry.relative_path) throw new Error("entry_relative_path_required");
+    const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "package_command",
+      status: "queued",
+      command_ref: commandRef,
+      package_key: String(pkg.package_key || "").trim() || null,
+      package_version: String(payload.package_version || pkg.package_version || "").trim() || null,
+      package: {
+        package_key: String(pkg.package_key || "").trim() || null,
+        package_version: String(pkg.package_version || "").trim() || null,
+        artifact: {
+          kind: String(artifact.kind || "zip"),
+          url: String(artifact.url),
+          sha256: String(artifact.sha256).toLowerCase().trim(),
+          size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+        },
+      },
+      entry: {
+        relative_path: String(entry.relative_path).replace(/\\/g, "/"),
+        argv_extra: Array.isArray(entry.argv_extra) ? entry.argv_extra.map(String) : [],
+        kind: String(entry.kind || "exe"),
+      },
+      policy: {
+        require_user_approval: Boolean(policy.require_user_approval),
+        materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
+        user_approval_timeout_seconds:
+          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 3600,
+      },
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+      disruptive: Boolean(payload.disruptive),
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} package_command targets=${agentIds.join(",")} ref=${commandRef}`);
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((agent_id) => ({ agent_id, status: "queued" })),
+    };
+  }
+
+  getJob(jobId) {
+    return this.jobs.get(jobId) || null;
+  }
+
+  getJobsListForDebug(limit = 50) {
+    const lim = Math.max(1, Number(limit || 50));
+    return Array.from(this.jobs.values())
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+      .slice(0, lim);
+  }
+
+  getJobsForAgent(agentId, limit = 50) {
+    const lim = Math.max(1, Number(limit || 50));
+    const id = String(agentId || "").trim();
+    if (!id) return [];
+    const out = [];
+    for (const job of this.jobs.values()) {
+      if (!job.target_agent_ids || !job.target_agent_ids.includes(id)) continue;
+      out.push(job);
+    }
+    return out
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+      .slice(0, lim);
+  }
+
+  getAssignmentsForAgent(agentId) {
+    const out = [];
+    const cursor = String(this.jobs.size);
+    for (const job of this.jobs.values()) {
+      if (job.status !== "queued") continue;
+      if (!job.target_agent_ids || !job.target_agent_ids.includes(agentId)) continue;
+      out.push(this._jobToAssignment(job));
+    }
+    return { cursor, pending_jobs: out };
+  }
+
+  _jobToAssignment(job) {
+    return {
+      job_id: job.job_id,
+      type: job.type,
+      created_at: job.created_at,
+      command_ref: job.command_ref,
+      package: job.package,
+      entry: job.entry,
+      policy: job.policy,
+      timeout_seconds: job.timeout_seconds,
+      disruptive: job.disruptive,
+    };
+  }
+
+  _assertJobAgent(jobId, agentId) {
+    const job = this.jobs.get(jobId);
+    if (!job) throw new Error("unknown_job");
+    if (!job.target_agent_ids || !job.target_agent_ids.includes(agentId)) throw new Error("job_agent_mismatch");
+    return job;
+  }
+
+  appendJobState(jobId, agentId, state, detail, ts) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const st = String(state || "").trim();
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+    const allowed = new Set(["queued", "awaiting_user", "downloading", "running"]);
+    if (!allowed.has(st)) throw new Error("invalid_state");
+    const nowIso = ts || new Date().toISOString();
+    job.state_events.push({ at: nowIso, state: st, detail: detail && typeof detail === "object" ? detail : {} });
+    job.status = st;
+    job.updated_at = nowIso;
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] ${jobId} agent=${agentId} state=${st}`);
+    return { ok: true };
+  }
+
+  appendJobLog(jobId, agentId, payload) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+    const ev = {
+      at: payload.ts || new Date().toISOString(),
+      stream: String(payload.stream || "stdout"),
+      seq: payload.seq != null ? Number(payload.seq) : null,
+      encoding: String(payload.encoding || "utf8"),
+      text: payload.text != null ? String(payload.text) : null,
+      chunk: payload.chunk != null ? String(payload.chunk) : null,
+    };
+    job.log_events.push(ev);
+    const max = 2000;
+    while (job.log_events.length > max) job.log_events.shift();
+    const nowIso = new Date().toISOString();
+    job.updated_at = nowIso;
+    job.last_log_at = nowIso;
+    if (typeof job._logPreviewPrinted !== "number") job._logPreviewPrinted = 0;
+    if (job._logPreviewPrinted < 15) {
+      job._logPreviewPrinted += 1;
+      const oneLine = (ev.text || "").replace(/\r?\n/g, "\\n").replace(/\s+/g, " ").trim().slice(0, 180);
+      // eslint-disable-next-line no-console
+      console.log(
+        `[jobs] ${jobId} agent=${agentId} ${ev.stream} seq=${ev.seq} ${oneLine || (ev.chunk ? "[base64 chunk]" : "")}`,
+      );
+    }
+    this.markDirty();
+    return { ok: true };
+  }
+
+  finishJob(jobId, agentId, payload) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+    const st = String(payload.state || "").trim();
+    if (!terminal.has(st)) throw new Error("invalid_terminal_state");
+    job.status = st;
+    job.exit_code = payload.exit_code != null ? Number(payload.exit_code) : null;
+    job.duration_seconds = payload.duration_seconds != null ? Number(payload.duration_seconds) : null;
+    job.cancelled = Boolean(payload.cancelled);
+    job.reason = payload.reason != null ? String(payload.reason) : null;
+    job.result_at = new Date().toISOString();
+    job.updated_at = job.result_at;
+    const logChunks = Array.isArray(job.log_events) ? job.log_events.length : 0;
+    // eslint-disable-next-line no-console
+    console.log(
+      `[jobs] ${jobId} agent=${agentId} done status=${st} exit_code=${job.exit_code} duration_s=${job.duration_seconds} log_chunks=${logChunks} reason=${job.reason || "-"}`,
+    );
+    this.markDirty();
+    const hist = buildJobRunHistoryConsoleRecord(job);
+    if (hist) {
+      // eslint-disable-next-line no-console
+      console.log(`[jobs-history] ${jobId} run summary (truncated logs on console; full job in store and GET /api/v1/ui/jobs/${jobId}):\n` + JSON.stringify(hist, null, 2));
+    }
+    return { ok: true };
+  }
+
+  issueControlToken(agentId) {
+    const token = randomToken();
+    const nowMs = Date.now();
+    const expiresAt = new Date(nowMs + this.controlTokenTtlSeconds * 1000).toISOString();
+    const rec = this.agents.get(agentId);
+    if (!rec) throw new Error("unknown_agent");
+
+    if (rec.control_token) this.tokens.delete(rec.control_token);
+    rec.control_token = token;
+    rec.control_token_expires_at = expiresAt;
+    rec.updated_at = new Date(nowMs).toISOString();
+    this.tokens.set(token, { agent_id: agentId, expires_at: expiresAt });
+    this.markDirty();
+    return { control_token: token, control_token_expires_at: expiresAt };
   }
 
   flushToDisk() {
@@ -87,9 +576,11 @@ class Store {
     const dir = path.dirname(this.stateFile);
     fs.mkdirSync(dir, { recursive: true });
     const state = {
-      version: 1,
+      version: 2,
       saved_at: new Date().toISOString(),
       agents: Array.from(this.agents.values()),
+      jobs: Array.from(this.jobs.values()),
+      job_seq: this.jobSeq,
     };
     const tmpPath = `${this.stateFile}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf8");
@@ -103,42 +594,63 @@ class Store {
 
     let rec = this.agents.get(agentId);
     if (!rec) {
-      const token = randomToken();
       rec = {
         agent_id: agentId,
-        control_token: token,
+        control_token: null,
+        control_token_expires_at: null,
         created_at: new Date().toISOString(),
         host_facts: payload.host_facts || {},
         tags: {},
         public_key_fingerprint: payload.public_key_fingerprint || null,
         last_seen_at: null,
         service_instances: [],
+        log_upload_events: [],
       };
       this.agents.set(agentId, rec);
-      this.tokens.set(token, agentId);
       this.markDirty();
     } else {
       rec.host_facts = payload.host_facts || rec.host_facts;
       rec.public_key_fingerprint = payload.public_key_fingerprint || rec.public_key_fingerprint;
       this.markDirty();
     }
+    const tokenData = this.issueControlToken(agentId);
 
     return {
       agent_id: rec.agent_id,
-      control_token: rec.control_token,
+      control_token: tokenData.control_token,
+      control_token_expires_at: tokenData.control_token_expires_at,
       lease_seconds: 300,
       server_time: new Date().toISOString(),
     };
   }
 
-  getAgentIdByToken(token) {
-    return this.tokens.get(token) || null;
+  validateControlToken(token, expectedAgentId) {
+    if (!token) return { ok: false, reason: "missing" };
+    const meta = this.tokens.get(token);
+    if (!meta) return { ok: false, reason: "unknown" };
+    if (!meta.agent_id || meta.agent_id !== expectedAgentId) return { ok: false, reason: "agent_mismatch" };
+    if (meta.expires_at) {
+      const expMs = Date.parse(meta.expires_at);
+      if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+        this.tokens.delete(token);
+        const rec = this.agents.get(meta.agent_id);
+        if (rec && rec.control_token === token) {
+          rec.control_token = null;
+          rec.control_token_expires_at = null;
+          rec.updated_at = new Date().toISOString();
+          this.markDirty();
+        }
+        return { ok: false, reason: "expired" };
+      }
+    }
+    return { ok: true, agent_id: meta.agent_id, expires_at: meta.expires_at || null };
   }
 
-  heartbeat(agentIdPath, payload, tokenAgentId) {
+  heartbeat(agentIdPath, payload, token) {
     const agentId = payload && payload.agent_id;
     if (!agentIdPath || !agentId || agentId !== agentIdPath) throw new Error("invalid_request");
-    if (!tokenAgentId || tokenAgentId !== agentIdPath) throw new Error("unauthorized");
+    const tokenCheck = this.validateControlToken(token, agentIdPath);
+    if (!tokenCheck.ok) throw new Error("unauthorized");
 
     const rec = this.agents.get(agentIdPath);
     if (!rec) throw new Error("unknown_agent");
@@ -146,7 +658,11 @@ class Store {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     rec.last_seen_at = nowIso;
+    if (payload.host_facts && typeof payload.host_facts === "object") {
+      rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
+    }
     rec.host_status = payload.host_status || {};
+    this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
 
     const keyOf = (s) => this._serviceKey(s.service_type, s.instance_key);
@@ -165,11 +681,12 @@ class Store {
         pid: s.pid || null,
         tags: s.tags && typeof s.tags === "object" ? s.tags : (prev.tags || {}),
         group: s.group && typeof s.group === "object" ? s.group : (prev.group || {}),
-        links: Array.isArray(s.links) ? s.links : (Array.isArray(prev.links) ? prev.links : []),
+        links: this._mergeLinks(s.links, prev.links),
         install_root: s.install_root || null,
         config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
         config_files: Array.isArray(s.config_files) ? s.config_files : [],
-        log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
+        log_targets: Array.isArray(s.log_targets) ? s.log_targets : (Array.isArray(prev.log_targets) ? prev.log_targets : []),
+        safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : (prev.safe_config || {}),
         // service heartbeat from control-plane perspective
         first_seen_at: prev.first_seen_at || nowIso,
         last_seen_at: nowIso,
@@ -178,20 +695,13 @@ class Store {
       });
     }
 
-    // Mark disappeared services as missing/dead; optionally clean them up.
+    // Mark disappeared services as missing/dead.
     for (const [k, s] of existingMap.entries()) {
       if (seen.has(k)) continue;
       const missingSinceAt = s.missing_since_at || nowIso;
       const missingSinceMs = Date.parse(missingSinceAt);
       const missingForMs = Number.isNaN(missingSinceMs) ? 0 : nowMs - missingSinceMs;
       const status = missingForMs >= this.deadTimeoutMs ? "dead" : "missing";
-
-      // Cleanup long-dead entries to keep inventory bounded.
-      if (this.cleanupTimeoutMs > 0 && missingForMs >= this.cleanupTimeoutMs) {
-        existingMap.delete(k);
-        this.markDirty();
-        continue;
-      }
 
       existingMap.set(k, {
         ...s,
@@ -204,10 +714,127 @@ class Store {
     rec.updated_at = rec.last_seen_at;
     this.markDirty();
 
-    return {
+    const heartbeatResponse = {
       lease_seconds: 300,
       next_heartbeat_in_seconds: 30,
     };
+    if (tokenCheck.expires_at) {
+      const expMs = Date.parse(tokenCheck.expires_at);
+      const rotateBeforeMs = this.controlTokenRotateBeforeSeconds * 1000;
+      if (!Number.isNaN(expMs) && expMs - nowMs <= rotateBeforeMs) {
+        const rotated = this.issueControlToken(agentIdPath);
+        heartbeatResponse.control_token = rotated.control_token;
+        heartbeatResponse.control_token_expires_at = rotated.control_token_expires_at;
+      }
+    }
+    return heartbeatResponse;
+  }
+
+  recordAgentLogUploadStatus(agentId, logUploadStatus, observedAtIso) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return;
+    const st = logUploadStatus && typeof logUploadStatus === "object" ? logUploadStatus : null;
+    if (!st) return;
+    const run = st.last_run && typeof st.last_run === "object" ? st.last_run : {};
+    const errorsCount = Array.isArray(run.errors) ? run.errors.length : 0;
+    const errorSamples = Array.isArray(run.errors)
+      ? run.errors.slice(0, 3).map((er) => {
+        const e = er && typeof er === "object" ? er : {};
+        const file = e.file ? String(e.file) : "";
+        const phase = e.phase ? String(e.phase) : "";
+        const msg = e.message ? String(e.message) : "";
+        return [file, phase, msg].filter(Boolean).join(" | ").slice(0, 220);
+      }).filter(Boolean)
+      : [];
+    const event = {
+      at: observedAtIso || new Date().toISOString(),
+      source: "agent-heartbeat",
+      mode: st.mode || null,
+      run_at: run.at || null,
+      uploaded: Number.isFinite(Number(run.uploaded)) ? Number(run.uploaded) : 0,
+      skipped: Number.isFinite(Number(run.skipped)) ? Number(run.skipped) : 0,
+      unreadable: Number.isFinite(Number(run.unreadable)) ? Number(run.unreadable) : 0,
+      errors: errorsCount,
+      last_error: st.last_error || null,
+      error_samples: errorSamples,
+    };
+    const prev = Array.isArray(rec.log_upload_events) && rec.log_upload_events.length ? rec.log_upload_events[rec.log_upload_events.length - 1] : null;
+    if (
+      prev &&
+      prev.run_at === event.run_at &&
+      prev.mode === event.mode &&
+      prev.uploaded === event.uploaded &&
+      prev.skipped === event.skipped &&
+      prev.errors === event.errors &&
+      prev.last_error === event.last_error &&
+      JSON.stringify(prev.error_samples || []) === JSON.stringify(event.error_samples || [])
+    ) {
+      return;
+    }
+    rec.log_upload_events = pushBounded(rec.log_upload_events, event, this.logUploadEventsMax);
+    this.markDirty();
+  }
+
+  recordServerLogUploadEvent(event) {
+    this.serverLogUploadEvents = pushBounded(
+      this.serverLogUploadEvents,
+      {
+        at: new Date().toISOString(),
+        ...event,
+      },
+      this.logUploadEventsMax * 5,
+    );
+  }
+
+  recordServerLogLine(level, message) {
+    const line = `[${new Date().toISOString()}] [${String(level || "info").toUpperCase()}] ${String(message || "")}`;
+    this.serverLogLines = pushBounded(this.serverLogLines, line, this.serverLogMaxLines);
+  }
+
+  getAgentLogUploadEvents(agentId, limit = 200) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return [];
+    const arr = Array.isArray(rec.log_upload_events) ? rec.log_upload_events : [];
+    const lim = Math.max(1, Number(limit || 200));
+    return arr.slice(-lim).reverse();
+  }
+
+  getServerLogUploadEvents(limit = 300, agentId = "") {
+    const lim = Math.max(1, Number(limit || 300));
+    const normalizedAgentId = String(agentId || "").trim();
+    const arr = this.serverLogUploadEvents.filter((e) => (normalizedAgentId ? String(e.agent_id || "") === normalizedAgentId : true));
+    return arr.slice(-lim).reverse();
+  }
+
+  getTextLogView(type, agentId, mode, lines) {
+    const t = String(type || "").trim().toLowerCase();
+    const m = String(mode || "tail").trim().toLowerCase();
+    const lineLimit = Math.min(10000, Math.max(1, Number(lines || 200)));
+    if (t === "host_events") {
+      if (!agentId) return "agent_id is required for host_events.";
+      const events = this.getAgentLogUploadEvents(agentId, 2000);
+      const text = events
+        .map((e) => {
+          const samples = Array.isArray(e.error_samples) && e.error_samples.length ? ` | samples=${e.error_samples.join(" || ")}` : "";
+          return `[${e.at || "-"}] mode=${e.mode || "-"} uploaded=${e.uploaded} skipped=${e.skipped} unreadable=${e.unreadable} errors=${e.errors} last_error=${e.last_error || "-"}${samples}`;
+        })
+        .join("\n");
+      return m === "full" ? text : tailTextLines(text, lineLimit);
+    }
+    if (t === "file_upload") {
+      const events = this.getServerLogUploadEvents(5000, agentId || "");
+      const text = events
+        .map((e) => {
+          return `[${e.at || "-"}] outcome=${e.outcome || "-"} agent=${e.agent_id || "-"} service=${e.service_type || "-"} file=${e.file || "-"} bytes=${e.bytes == null ? "-" : e.bytes} msg=${e.message || "-"}`;
+        })
+        .join("\n");
+      return m === "full" ? text : tailTextLines(text, lineLimit);
+    }
+    if (t === "server") {
+      const text = this.serverLogLines.join("\n");
+      return m === "full" ? text : tailTextLines(text, lineLimit);
+    }
+    return `unknown log type: ${type}`;
   }
 
   getHostsView() {
@@ -232,6 +859,7 @@ class Store {
 
   getHostsSummary() {
     const hosts = [];
+    const nowMs = Date.now();
     for (const rec of this.agents.values()) {
       const services = (rec.service_instances || []).map((s) => ({
         service_type: s.service_type || "unknown",
@@ -255,11 +883,29 @@ class Store {
         },
         { live: 0, missing: 0, dead: 0 },
       );
+      const lastSeenMs = rec.last_seen_at ? Date.parse(rec.last_seen_at) : NaN;
+      const hostHeartbeatFresh = Number.isFinite(lastSeenMs) ? (nowMs - lastSeenMs) < this.deadTimeoutMs : false;
+      const hostHealth =
+        rec.host_status &&
+        rec.host_status.health &&
+        typeof rec.host_status.health === "object" &&
+        rec.host_status.health.status != null
+          ? String(rec.host_status.health.status).trim().toLowerCase()
+          : "";
+      const agentStatus = hostHeartbeatFresh ? (hostHealth || "live") : "dead";
       hosts.push({
         agent_id: rec.agent_id,
+        host_facts: rec.host_facts || {},
+        commands_platform: commandsPlatform.platformFromHostFacts(rec.host_facts),
+        os_family: rec.host_facts && rec.host_facts.os_family ? rec.host_facts.os_family : null,
         tags: rec.tags || {},
         service_count: services.length,
         services,
+        log_upload_status:
+          rec.host_status && rec.host_status.log_upload && typeof rec.host_status.log_upload === "object"
+            ? rec.host_status.log_upload
+            : null,
+        agent_status: agentStatus,
         services_short: serviceNames,
         status_counters: statusCounters,
         summary: `${rec.agent_id} -> ${serviceNames.join(", ")}`,
@@ -284,6 +930,11 @@ class Store {
           tags: s.tags && typeof s.tags === "object" ? s.tags : {},
           group: s.group && typeof s.group === "object" ? s.group : {},
           links: Array.isArray(s.links) ? s.links : [],
+          install_root: s.install_root || null,
+          config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
+          config_files: Array.isArray(s.config_files) ? s.config_files : [],
+          log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
+          safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
           status: s.status || "unknown",
           heartbeat: s.last_seen_at || null,
         });
@@ -353,528 +1004,270 @@ class Store {
       updated_at: rec.updated_at,
     };
   }
+
+  getServiceInstance(agentId, serviceType, instanceKey) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return null;
+    const target = this._serviceKey(serviceType, instanceKey);
+    for (const s of rec.service_instances || []) {
+      if (this._serviceKey(s.service_type, s.instance_key) === target) return s;
+    }
+    return null;
+  }
+
+  deleteServiceInstance(agentId, serviceType, instanceKey) {
+    const rec = this.agents.get(agentId);
+    if (!rec) throw new Error("unknown_agent");
+    const target = this._serviceKey(serviceType, instanceKey);
+    const idx = (rec.service_instances || []).findIndex((s) => this._serviceKey(s.service_type, s.instance_key) === target);
+    if (idx < 0) throw new Error("unknown_service_instance");
+    const svc = rec.service_instances[idx];
+    if (svc.status !== "dead") throw new Error("service_not_dead");
+    rec.service_instances.splice(idx, 1);
+    rec.updated_at = new Date().toISOString();
+    this.markDirty();
+    return { agent_id: rec.agent_id, service_type: svc.service_type, instance_key: svc.instance_key, deleted: true, updated_at: rec.updated_at };
+  }
+
+  deleteAgent(agentId) {
+    const rec = this.agents.get(agentId);
+    if (!rec) throw new Error("unknown_agent");
+    this.agents.delete(agentId);
+    this.markDirty();
+    return { agent_id: agentId, deleted: true, deleted_at: new Date().toISOString() };
+  }
 }
 
 async function main() {
-  const host = process.env.CONTROL_PLANE_BIND || "127.0.0.1";
-  const port = Number(process.env.CONTROL_PLANE_PORT || 8090);
-  const debugToken = process.env.CONTROL_PLANE_DEBUG_TOKEN || "debug-token";
-  const uiToken = process.env.CONTROL_PLANE_UI_TOKEN || debugToken;
-  const deadTimeoutMs = Number(process.env.CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS || 90 * 1000);
-  const cleanupTimeoutMs = Number(process.env.CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS || 10 * 60 * 1000);
-  const stateFile = process.env.CONTROL_PLANE_STATE_FILE || path.join(process.cwd(), "data", "control-plane-state.json");
-  const stateFlushMs = Number(process.env.CONTROL_PLANE_STATE_FLUSH_MS || 5000);
+  const host = config.CONTROL_PLANE_BIND;
+  const port = config.CONTROL_PLANE_PORT;
+  const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN;
+  const uiToken = config.CONTROL_PLANE_UI_TOKEN || debugToken;
+  const bootstrapToken = config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN;
+  const controlTokenTtlSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS;
+  const controlTokenRotateBeforeSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS;
+  const deadTimeoutMs = config.CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS;
+  const cleanupTimeoutMs = config.CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS;
+  const stateFile = config.CONTROL_PLANE_STATE_FILE;
+  const stateFlushMs = config.CONTROL_PLANE_STATE_FLUSH_MS;
+  const cognitoPoolId = String(config.COGNITO_POOL_ID || "").trim();
+  const cognitoClientId = String(config.COGNITO_CLIENT_ID || "").trim();
+  const cognitoClientSecret = String(config.COGNITO_CLIENT_SECRET || "").trim() || undefined;
+  const cognitoAdminGroup = String(config.COGNITO_ADMIN_GROUP || "control-plane").trim().toUpperCase();
+  const cognitoCookieSecure = Boolean(config.COGNITO_COOKIE_SECURE);
+  const authVerbose = Boolean(config.CONTROL_PLANE_AUTH_VERBOSE);
+  const cognitoEnabled = Boolean(cognitoPoolId && cognitoClientId);
+  const authFacade = cognitoEnabled
+    ? createAuthFacade({
+      provider: "cognito",
+      region: config.AWS_REGION,
+      defaultUserPoolId: cognitoPoolId,
+      clientId: cognitoClientId,
+      clientSecret: cognitoClientSecret,
+    })
+    : null;
 
-  const store = new Store({ deadTimeoutMs, cleanupTimeoutMs, stateFile, flushIntervalMs: stateFlushMs });
+  async function verifyCognito(req, res) {
+    if (!authFacade) return false;
+    req.cookies = parseCookies(req);
+    const expressRes = {
+      status(code) {
+        res.statusCode = Number(code) || 500;
+        return this;
+      },
+      json(obj) {
+        if (res.writableEnded) return this;
+        sendJson(res, res.statusCode || 200, obj || {});
+        return this;
+      },
+      send(payload) {
+        if (res.writableEnded) return this;
+        const data = payload == null ? "" : String(payload);
+        res.statusCode = res.statusCode || 200;
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.setHeader("Content-Length", Buffer.byteLength(data));
+        res.end(data);
+        return this;
+      },
+      redirect(location) {
+        if (res.writableEnded) return this;
+        res.statusCode = res.statusCode && res.statusCode >= 300 && res.statusCode < 400 ? res.statusCode : 302;
+        res.setHeader("Location", String(location || "/"));
+        res.end();
+        return this;
+      },
+    };
+    return new Promise((resolve) => {
+      authFacade.verifyToken(req, expressRes, () => {
+        try {
+          const claims = (req.auth && req.auth.claims) || {};
+          const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
+          if (authVerbose) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[auth] verify ok sub=${claims.sub || "-"} username=${claims.username || claims["cognito:username"] || "-"} email=${claims.email || "-"} groups=${JSON.stringify(groups)}`,
+            );
+          }
+        } catch {}
+        resolve(true);
+      });
+      if (res.writableEnded) resolve(false);
+    });
+  }
+
+  async function verifyCognitoAccessToken(accessToken) {
+    if (!authFacade || !accessToken) return null;
+    const mockReq = {
+      headers: { authorization: `Bearer ${accessToken}` },
+      cookies: {},
+    };
+    const mockRes = {
+      statusCode: 200,
+      writableEnded: false,
+      setHeader() {},
+      end() {
+        this.writableEnded = true;
+      },
+    };
+    return new Promise((resolve) => {
+      authFacade.verifyToken(mockReq, mockRes, () => resolve(mockReq.auth || null));
+      if (mockRes.writableEnded) resolve(null);
+    });
+  }
+
+  function hasRequiredGroup(groups) {
+    const normalized = Array.isArray(groups) ? groups.map((g) => String(g).toUpperCase()) : [];
+    return normalized.includes(cognitoAdminGroup);
+  }
+
+  function requireAdminGroup(req, res) {
+    const groups = Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [];
+    const normalized = groups.map((g) => String(g).toUpperCase());
+    if (authVerbose) {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[auth] group check required=${cognitoAdminGroup} token_groups=${JSON.stringify(groups)} normalized=${JSON.stringify(normalized)}`,
+      );
+    }
+    if (!hasRequiredGroup(groups)) {
+      sendJson(res, 403, { error: "forbidden" });
+      return false;
+    }
+    return true;
+  }
+
+  async function authorizeUiRequest(req, res) {
+    if (cognitoEnabled) {
+      const ok = await verifyCognito(req, res);
+      if (!ok) return false;
+      return requireAdminGroup(req, res);
+    }
+    const token = getBearerToken(req);
+    if (token !== debugToken && token !== uiToken) {
+      sendJson(res, 401, { error: "unauthorized" });
+      return false;
+    }
+    return true;
+  }
+
+  const store = new Store({
+    deadTimeoutMs,
+    cleanupTimeoutMs,
+    stateFile,
+    flushIntervalMs: stateFlushMs,
+    controlTokenTtlSeconds,
+    controlTokenRotateBeforeSeconds,
+    serverLogMaxLines: Math.max(200, Number(config.CONTROL_PLANE_SERVER_LOG_MAX_LINES || 2000)),
+  });
   store.loadFromDisk();
 
-  function buildUiHtml() {
-    const uiBuild = "2026-04-16-ui-smooth-refresh-v1";
-    return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Control Plane MVP</title>
-  <link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css" />
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
-  <style>
-    body { font-family: Segoe UI, Arial, sans-serif; margin: 20px; color: #1a1a1a; max-width: 1400px; }
-    h1 { margin: 0 0 6px; }
-    p { margin: 8px 0; }
-    .muted { color: #666; font-size: 12px; }
-    .bar { display: flex; gap: 8px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
-    input { padding: 6px 8px; min-width: 320px; }
-    button { padding: 6px 12px; cursor: pointer; }
-    button.env-toggle { padding: 3px 10px; }
-    .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px 12px;
-      margin: 14px 0;
-      align-items: center;
-      justify-content: flex-start;
-      padding: 10px 12px;
-      background: #f8f9fb;
-      border: 1px solid #e5e7eb;
-      border-radius: 8px;
-    }
-    .tabs-left { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex: 0 0 auto; }
-    .tabs-right {
-      display: inline-flex;
-      gap: 6px;
-      align-items: center;
-      flex-wrap: wrap;
-      justify-content: flex-start;
-      flex: 0 0 auto;
-      width: auto;
-      max-width: 100%;
-      margin-left: auto;
-      overflow: visible;
-      padding-bottom: 0;
-    }
-    .env-toggle {
-      appearance: none;
-      -webkit-appearance: none;
-      font: inherit;
-      font-size: 11px;
-      line-height: 1.3;
-      border: 1px solid #d1d5db;
-      border-radius: 999px;
-      padding: 2px 10px;
-      background: #fff;
-      color: #111827;
-      white-space: nowrap;
-      cursor: pointer;
-      user-select: none;
-      flex: 0 0 auto;
-      max-width: 120px;
-      min-width: 0;
-      min-height: 22px;
-      box-sizing: border-box;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      overflow-x: hidden;
-      overflow-y: visible;
-      text-overflow: ellipsis;
-    }
-    .env-toggle.active {
-      background: #e9f1ff;
-      border-color: #9ec1ff;
-      color: #0b3d91;
-    }
-    .env-filter-wrap {
-      display: inline-flex;
-      flex-wrap: wrap;
-      gap: 4px;
-      align-items: center;
-      flex: 0 0 auto;
-      width: auto;
-      max-width: 100%;
-    }
-    .tab-btn { border: 1px solid #ddd; background: #f7f7f7; border-radius: 6px; padding: 6px 14px; }
-    .tab-btn.active { background: #e9f1ff; border-color: #9ec1ff; }
-    .view { display: none; }
-    .view.active { display: block; }
-    .small { font-size: 12px; }
-    .badge { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 12px; }
-    .badge.live { background: #e8f7ec; color: #147a2e; }
-    .badge.missing { background: #fff4e5; color: #9a6700; }
-    .badge.dead { background: #fdecec; color: #b42318; }
-  </style>
-</head>
-<body>
-  <h1>Control Plane MVP</h1>
-  <p class="muted">Hosts / Services / Environments</p>
-  <p class="small muted">UI build: ${uiBuild}</p>
-  <div class="bar">
-    <label for="token">UI token:</label>
-    <input id="token" type="password" placeholder="Enter CONTROL_PLANE_UI_TOKEN" />
-    <button id="saveToken">Save token</button>
-    <button id="refresh">Refresh</button>
-    <span id="status" class="small muted"></span>
-  </div>
-  <div class="tabs">
-    <div class="tabs-left">
-      <button class="tab-btn active" data-view="hostsView">Hosts</button>
-      <button class="tab-btn" data-view="servicesView">Services</button>
-      <button class="tab-btn" data-view="envView">Environment</button>
-    </div>
-    <div class="tabs-right">
-      <span class="small muted">Environment:</span>
-      <button type="button" class="env-toggle env-all active" id="envAllBtn">all</button>
-      <span id="envFilters" class="env-filter-wrap"></span>
-    </div>
-  </div>
-  <div id="hostsView" class="view active">
-    <table id="hostsTable" class="display" style="width:100%">
-      <thead><tr><th>Host</th><th>Tags</th><th>Services (with heartbeat + tags)</th><th>Status</th><th>Count</th><th>Last Seen</th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </div>
-  <div id="servicesView" class="view">
-    <table id="servicesTable" class="display" style="width:100%">
-      <thead><tr><th>Service</th><th>Host</th><th>PID</th><th>Tags</th><th>Groups</th><th>Links</th><th>Status</th><th>Heartbeat</th><th>Edit</th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </div>
-  <div id="envView" class="view">
-    <table id="envTable" class="display" style="width:100%">
-      <thead><tr><th>Environment</th><th>Service</th><th>Host</th><th>PID</th><th>Tags</th><th>Groups</th><th>Links</th><th>Status</th><th>Heartbeat</th><th>Edit</th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </div>
-  <div class="modal fade" id="editServiceModal" tabindex="-1" aria-labelledby="editServiceModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-lg">
-      <div class="modal-content">
-        <div class="modal-header">
-          <h5 class="modal-title" id="editServiceModalLabel">Edit groups & links</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body">
-          <form id="editServiceForm" class="needs-validation" novalidate>
-            <div class="mb-3">
-              <label for="editProduct" class="form-label small mb-1">Product</label>
-              <input type="text" class="form-control form-control-sm" id="editProduct" placeholder="e.g. renderbox">
-            </div>
-            <div class="mb-3">
-              <label for="editClient" class="form-label small mb-1">Client</label>
-              <input type="text" class="form-control form-control-sm" id="editClient" placeholder="e.g. acme-prod">
-            </div>
-            <div class="mb-2 d-flex align-items-center justify-content-between">
-              <span class="small fw-semibold">Links</span>
-              <button type="button" class="btn btn-sm btn-outline-secondary" id="addLinkRowBtn">Add link</button>
-            </div>
-            <div class="table-responsive border rounded">
-              <table class="table table-sm mb-0">
-                <thead class="table-light">
-                  <tr class="small">
-                    <th style="width: 25%;">Label</th>
-                    <th style="width: 60%;">URL</th>
-                    <th style="width: 15%;"></th>
-                  </tr>
-                </thead>
-                <tbody id="linksTableBody"></tbody>
-              </table>
-            </div>
-          </form>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="button" class="btn btn-sm btn-primary" id="saveServiceMetaBtn">Save</button>
-        </div>
-      </div>
-    </div>
-  </div>
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-  <script>
-    const tokenInput = document.getElementById("token");
-    const saveBtn = document.getElementById("saveToken");
-    const refreshBtn = document.getElementById("refresh");
-    const status = document.getElementById("status");
-    const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
-    const views = Array.from(document.querySelectorAll(".view"));
-    const envFilters = document.getElementById("envFilters");
-    const envAllBtn = document.getElementById("envAllBtn");
-    const tokenKey = "control-plane-ui-token";
-    const envFilterKey = "control-plane-env-filter";
-    tokenInput.value = localStorage.getItem(tokenKey) || "";
-    let hostsTable = null, servicesTable = null, envTable = null;
-    let currentToken = "";
-    let selectedEnvironments = new Set(JSON.parse(localStorage.getItem(envFilterKey) || "[]"));
-    let lastEnvFilterSig = "";
-    let lastUiSnapshot = "";
-    let editModal = null;
-    let editHost = "", editServiceType = "", editInstanceKey = "";
-    const editProductInput = document.getElementById("editProduct");
-    const editClientInput = document.getElementById("editClient");
-    const linksTableBody = document.getElementById("linksTableBody");
-    const addLinkRowBtn = document.getElementById("addLinkRowBtn");
-    const saveServiceMetaBtn = document.getElementById("saveServiceMetaBtn");
+  const commandsDirResolved = path.resolve(String(config.CONTROL_PLANE_COMMANDS_DIR || "").trim());
 
-    function setStatus(text, cls) { status.textContent = text; status.className = "small " + (cls || "muted"); }
-    function esc(v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-    function badge(v) { const cls = v || "dead"; return "<span class='badge " + esc(cls) + "'>" + esc(cls) + "</span>"; }
-    function formatTags(tags) { if (!tags || typeof tags !== "object") return "-"; const e = Object.entries(tags); return e.length ? e.map(([k,v]) => esc(k + "=" + v)).join(", ") : "-"; }
-    function formatLinks(links) { if (!Array.isArray(links) || !links.length) return "-"; return links.map((lnk) => "<a href='" + esc(lnk.url || "#") + "' target='_blank' rel='noopener noreferrer'>" + esc(lnk.label || lnk.url || "link") + "</a>").join(", "); }
-    function toSafeLinksArray(raw) {
-      if (!Array.isArray(raw)) return [];
-      return raw.map((lnk) => ({
-        label: lnk && lnk.label != null ? String(lnk.label) : "",
-        url: lnk && lnk.url != null ? String(lnk.url) : ""
-      })).filter((lnk) => lnk.label || lnk.url);
-    }
-    function resolveEnv(serviceRow, hostTags) {
-      const svcEnv = serviceRow && serviceRow.tags && serviceRow.tags.environment ? String(serviceRow.tags.environment) : "";
-      const hostEnv = hostTags && hostTags.environment ? String(hostTags.environment) : "";
-      return svcEnv || hostEnv || "unassigned";
-    }
-    function envAllowed(env) {
-      if (selectedEnvironments.size === 0) return true;
-      return selectedEnvironments.has(String(env || "unassigned"));
-    }
-    function persistEnvFilter() {
-      localStorage.setItem(envFilterKey, JSON.stringify(Array.from(selectedEnvironments)));
-    }
+  const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
+  const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
+  const logsPrefix = config.CONTROL_PLANE_LOGS_S3_PREFIX.replace(/^\/+|\/+$/g, "");
+  const logUploadMaxPayloadBytes = Math.max(128 * 1024, Number(config.CONTROL_PLANE_LOG_UPLOAD_MAX_PAYLOAD_BYTES || 2 * 1024 * 1024));
+  const logUploadMaxInflight = Math.max(1, Number(config.CONTROL_PLANE_LOG_UPLOAD_MAX_INFLIGHT || 2));
+  let logUploadInflight = 0;
 
-    function syncEnvFilterUi() {
-      const showAll = selectedEnvironments.size === 0;
-      envAllBtn.classList.toggle("active", showAll);
-      Array.from(document.querySelectorAll(".env-filter-btn")).forEach((btn) => {
-        const v = btn.getAttribute("data-env") || "";
-        btn.classList.toggle("active", !showAll && selectedEnvironments.has(v));
-      });
-    }
-
-    function onEnvChipClick(envVal) {
-      const v = envVal || "";
-      if (!v) return;
-      if (selectedEnvironments.has(v)) selectedEnvironments.delete(v);
-      else selectedEnvironments.add(v);
-      persistEnvFilter();
-      syncEnvFilterUi();
-      lastUiSnapshot = "";
-      load({ silent: true });
-    }
-
-    function bindEnvFilterButtons() {
-      envFilters.querySelectorAll(".env-filter-btn").forEach((btn) => {
-        btn.addEventListener("click", () => onEnvChipClick(btn.getAttribute("data-env") || ""));
-      });
-    }
-
-    function buildEnvFilterOptions(envRows) {
-      const envSet = new Set((envRows || []).map((r) => String(r.environment || "unassigned")));
-      const sig = Array.from(envSet).sort().join("\\n");
-      const current = new Set(selectedEnvironments);
-      const pruned = new Set();
-      for (const v of current) {
-        if (envSet.has(v)) pruned.add(v);
-      }
-      selectedEnvironments = pruned;
-      if (selectedEnvironments.size === 0) persistEnvFilter();
-      syncEnvFilterUi();
-      if (sig === lastEnvFilterSig) return;
-      lastEnvFilterSig = sig;
-      envFilters.innerHTML = Array.from(envSet).sort().map((env) =>
-        "<button type='button' class='env-toggle env-filter-btn' data-env='" + esc(env) + "'>" + esc(env) + "</button>"
-      ).join("");
-      syncEnvFilterUi();
-      bindEnvFilterButtons();
-    }
-
-    function upsertHostsTable(hosts) {
-      const rows = (hosts || []).filter((h) => {
-        const services = Array.isArray(h.services) ? h.services : [];
-        return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
-      }).map((h) => {
-        const servicesHtml = (h.services || []).map((s) => "<div>" + esc(s.service_type) + "(" + esc(s.instance_key) + ") pid=" + esc(s.pid == null ? "-" : s.pid) + " " + badge(s.status) + " <span class='small'>hb: " + esc(s.last_seen_at || "-") + " tags: " + formatTags(s.tags) + "</span></div>").join("");
-        const c = h.status_counters || {};
-        const active = (c.live || 0) + (c.missing || 0);
-        const total = h.service_count || 0;
-        return { host: h.agent_id || "-", tags: formatTags(h.tags), services: servicesHtml || "-", status: "live: " + (c.live || 0) + ", missing: " + (c.missing || 0) + ", dead: " + (c.dead || 0), count: active + "/" + total, last_seen: h.last_seen_at || "-" };
-      });
-      if (!hostsTable) hostsTable = $("#hostsTable").DataTable({ data: rows, columns: [{data:"host"},{data:"tags"},{data:"services"},{data:"status"},{data:"count"},{data:"last_seen"}], order:[[0,"asc"]], pageLength:25, deferRender:true });
-      else { hostsTable.clear(); hostsTable.rows.add(rows); hostsTable.draw(false); }
-    }
-
-    function upsertServicesTable(services) {
-      const rows = (services || []).filter((s) => envAllowed(resolveEnv(s, s.host_tags || {}))).map((s) => ({
-        service: (s.service || "unknown") + "(" + (s.instance_key || "?") + ")",
-        host: s.host || "-",
-        pid: s.pid == null ? "-" : String(s.pid),
-        tags: formatTags(s.tags),
-        groups: "product=" + ((s.group && s.group.product) || "-") + ", client=" + ((s.group && s.group.client) || "-"),
-        links: formatLinks(s.links),
-        status: badge(s.status || "unknown"),
-        heartbeat: s.heartbeat || "-",
-        _service_type: s.service || "unknown",
-        _instance_key: s.instance_key || "?",
-        edit: "<button class='btn btn-xs btn-sm btn-outline-primary edit-service' data-host='" + esc(s.host || "") + "' data-service='" + esc(s.service || "") + "' data-key='" + esc(s.instance_key || "") + "' data-product='" + esc((s.group && s.group.product) || "") + "' data-client='" + esc((s.group && s.group.client) || "") + "' data-links='" + esc(JSON.stringify(toSafeLinksArray(s.links || []))) + "'>Edit</button>"
-      }));
-      if (!servicesTable) servicesTable = $("#servicesTable").DataTable({ data: rows, columns: [{data:"service"},{data:"host"},{data:"pid"},{data:"tags"},{data:"groups"},{data:"links"},{data:"status"},{data:"heartbeat"},{data:"edit"}], order:[[0,"asc"]], pageLength:25, deferRender:true });
-      else { servicesTable.clear(); servicesTable.rows.add(rows); servicesTable.draw(false); }
-    }
-
-    function upsertEnvTable(rowsIn) {
-      const rows = (rowsIn || []).filter((s) => envAllowed(s.environment || "unassigned")).map((s) => ({
-        environment: s.environment || "unassigned",
-        service: (s.service || "unknown") + "(" + (s.instance_key || "?") + ")",
-        host: s.host || "-",
-        pid: s.pid == null ? "-" : String(s.pid),
-        tags: formatTags(s.tags),
-        groups: "product=" + ((s.group && s.group.product) || "-") + ", client=" + ((s.group && s.group.client) || "-"),
-        links: formatLinks(s.links),
-        status: badge(s.status || "unknown"),
-        heartbeat: s.heartbeat || "-",
-        edit: "<button class='btn btn-xs btn-sm btn-outline-primary edit-service' data-host='" + esc(s.host || "") + "' data-service='" + esc(s.service || "") + "' data-key='" + esc(s.instance_key || "") + "' data-product='" + esc((s.group && s.group.product) || "") + "' data-client='" + esc((s.group && s.group.client) || "") + "' data-links='" + esc(JSON.stringify(toSafeLinksArray(s.links || []))) + "'>Edit</button>"
-      }));
-      if (!envTable) envTable = $("#envTable").DataTable({ data: rows, columns: [{data:"environment"},{data:"service"},{data:"host"},{data:"pid"},{data:"tags"},{data:"groups"},{data:"links"},{data:"status"},{data:"heartbeat"},{data:"edit"}], order:[[0,"asc"],[1,"asc"]], pageLength:25, deferRender:true });
-      else { envTable.clear(); envTable.rows.add(rows); envTable.draw(false); }
-    }
-
-    function ensureEditModal() {
-      if (editModal) return editModal;
-      const el = document.getElementById("editServiceModal");
-      if (!el) return null;
-      editModal = new bootstrap.Modal(el);
-      return editModal;
-    }
-
-    function renderLinkRows(links) {
-      linksTableBody.innerHTML = "";
-      const arr = Array.isArray(links) && links.length ? links : [{ label: "", url: "" }];
-      arr.forEach((lnk) => {
-        const tr = document.createElement("tr");
-        tr.className = "align-middle";
-        tr.innerHTML =
-          "<td><input type='text' class='form-control form-control-sm link-label' value='" + esc(lnk.label || "") + "' placeholder='UI, Logs, Metrics' /></td>" +
-          "<td><input type='text' class='form-control form-control-sm link-url' value='" + esc(lnk.url || "") + "' placeholder='https://...'/></td>" +
-          "<td class='text-end'><button type='button' class='btn btn-sm btn-outline-danger remove-link-row'>&times;</button></td>";
-        linksTableBody.appendChild(tr);
-      });
-    }
-
-    function collectLinksFromForm() {
-      const rows = Array.from(linksTableBody.querySelectorAll("tr"));
-      const result = [];
-      rows.forEach((tr) => {
-        const label = (tr.querySelector(".link-label") || {}).value || "";
-        const url = (tr.querySelector(".link-url") || {}).value || "";
-        if (label || url) result.push({ label, url });
-      });
-      return result;
-    }
-
-    function wireEditModalOnce() {
-      if (!addLinkRowBtn || !saveServiceMetaBtn) return;
-      addLinkRowBtn.addEventListener("click", () => {
-        const current = collectLinksFromForm();
-        current.push({ label: "", url: "" });
-        renderLinkRows(current);
-      });
-      linksTableBody.addEventListener("click", (e) => {
-        const t = e.target;
-        if (t && t.classList && t.classList.contains("remove-link-row")) {
-          const tr = t.closest("tr");
-          if (tr) tr.remove();
-        }
-      });
-      saveServiceMetaBtn.addEventListener("click", async () => {
-        const modal = ensureEditModal();
-        if (!modal) return;
-        const product = editProductInput.value.trim();
-        const client = editClientInput.value.trim();
-        const links = collectLinksFromForm();
+  const originalConsole = {
+    log: console.log.bind(console),
+    info: console.info.bind(console),
+    warn: console.warn.bind(console),
+    error: console.error.bind(console),
+  };
+  function formatConsoleArgs(args) {
+    return args
+      .map((a) => {
+        if (typeof a === "string") return a;
         try {
-          const res = await fetch("/api/v1/agents/" + encodeURIComponent(editHost) + "/services/metadata", {
-            method: "PUT",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: "Bearer " + currentToken,
-            },
-            body: JSON.stringify({
-              service_type: editServiceType,
-              instance_key: editInstanceKey,
-              group: { product, client },
-              links,
-            }),
-          });
-          if (!res.ok) {
-            setStatus("Edit failed: HTTP " + res.status, "err");
-            return;
-          }
-          modal.hide();
-          setStatus("Service metadata updated", "ok");
-          await load({ silent: true });
-        } catch (e) {
-          setStatus("Edit failed: " + (e && e.message ? e.message : e), "err");
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
         }
-      });
-    }
+      })
+      .join(" ");
+  }
+  console.log = (...args) => {
+    store.recordServerLogLine("info", formatConsoleArgs(args));
+    originalConsole.log(...args);
+  };
+  console.info = (...args) => {
+    store.recordServerLogLine("info", formatConsoleArgs(args));
+    originalConsole.info(...args);
+  };
+  console.warn = (...args) => {
+    store.recordServerLogLine("warn", formatConsoleArgs(args));
+    originalConsole.warn(...args);
+  };
+  console.error = (...args) => {
+    store.recordServerLogLine("error", formatConsoleArgs(args));
+    originalConsole.error(...args);
+  };
 
-    function openEditServiceModal(opts) {
-      const modal = ensureEditModal();
-      if (!modal) return;
-      editHost = opts.host || "";
-      editServiceType = opts.serviceType || "";
-      editInstanceKey = opts.instanceKey || "";
-      if (editProductInput) editProductInput.value = opts.product || "";
-      if (editClientInput) editClientInput.value = opts.client || "";
-      renderLinkRows(toSafeLinksArray(opts.links || []));
-      document.getElementById("editServiceModalLabel").textContent =
-        "Edit groups & links · " + (editServiceType || "?") + " (" + (editInstanceKey || "?") + ")";
-      wireEditModalOnce();
-      modal.show();
-    }
+  let logsS3Client = null;
+  if (logsBucket) {
+    logsS3Client = new S3Client({ region: logsRegion });
+  }
 
-    async function load(opts) {
-      const silent = !!(opts && opts.silent);
-      const token = tokenInput.value.trim();
-      if (!token) return setStatus("Set token first", "err");
-      currentToken = token;
-      try {
-        if (!silent) setStatus("Loading...", "muted");
-        const headers = { Authorization: "Bearer " + token };
-        const [hostsRes, servicesRes, envRes] = await Promise.all([
-          fetch("/api/v1/hosts/summary", { headers }),
-          fetch("/api/v1/services/list", { headers }),
-          fetch("/api/v1/environments/list", { headers })
-        ]);
-        if (!hostsRes.ok || !servicesRes.ok || !envRes.ok) return setStatus("Request failed: HTTP " + [hostsRes.status, servicesRes.status, envRes.status].join(","), "err");
-        const hostsData = await hostsRes.json();
-        const servicesData = await servicesRes.json();
-        const envData = await envRes.json();
-        buildEnvFilterOptions(envData.services || []);
-        const hostsAll = hostsData.hosts || [];
-        const servicesAll = servicesData.services || [];
-        const envAllRows = envData.services || [];
-        const snapshot = JSON.stringify({
-          hosts: hostsAll,
-          services: servicesAll,
-          env: envAllRows,
-          filter: Array.from(selectedEnvironments).sort(),
-        });
-        if (silent && snapshot === lastUiSnapshot) return;
-        lastUiSnapshot = snapshot;
-        upsertHostsTable(hostsAll);
-        upsertServicesTable(servicesAll);
-        upsertEnvTable(envAllRows);
-        const hostRows = (hostsAll || []).filter((h) => {
-          const services = Array.isArray(h.services) ? h.services : [];
-          return services.some((s) => envAllowed(resolveEnv(s, h.tags || {})));
-        }).length;
-        const svcRows = (servicesAll || []).filter((s) => envAllowed(resolveEnv(s, s.host_tags || {}))).length;
-        const envRows = (envAllRows || []).filter((s) => envAllowed(s.environment || "unassigned")).length;
-        const filterNote = selectedEnvironments.size ? (" | env filter: " + Array.from(selectedEnvironments).join(", ")) : "";
-        setStatus("Updated at " + new Date().toLocaleTimeString() + " | rows: hosts " + hostRows + ", services " + svcRows + ", env " + envRows + filterNote, "ok");
-      } catch (e) {
-        setStatus("Request error: " + (e && e.message ? e.message : e), "err");
-      }
-    }
+  async function streamToBuffer(stream) {
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  }
 
-    saveBtn.addEventListener("click", () => { localStorage.setItem(tokenKey, tokenInput.value.trim()); setStatus("Token saved", "ok"); });
-    envAllBtn.addEventListener("click", () => {
-      selectedEnvironments = new Set();
-      persistEnvFilter();
-      syncEnvFilterUi();
-      lastUiSnapshot = "";
-      load({ silent: true });
-    });
-    refreshBtn.addEventListener("click", load);
-    document.addEventListener("click", (e) => {
-      const t = e.target;
-      if (!(t instanceof HTMLElement)) return;
-      if (t.classList.contains("edit-service")) {
-        const host = t.getAttribute("data-host") || "";
-        const service = t.getAttribute("data-service") || "";
-        const key = t.getAttribute("data-key") || "";
-        const product = t.getAttribute("data-product") || "";
-        const client = t.getAttribute("data-client") || "";
-        let links = [];
-        const rawLinks = t.getAttribute("data-links") || "[]";
-        try {
-          links = JSON.parse(rawLinks);
-        } catch (_) {
-          links = [];
-        }
-        openEditServiceModal({ host, serviceType: service, instanceKey: key, product, client, links });
-      }
-    });
-    tabButtons.forEach((btn) => btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-view");
-      tabButtons.forEach((b) => b.classList.toggle("active", b === btn));
-      views.forEach((v) => v.classList.toggle("active", v.id === target));
-    }));
-    if (!tokenInput.value && ${JSON.stringify(uiToken)}) { tokenInput.value = ${JSON.stringify(uiToken)}; localStorage.setItem(tokenKey, tokenInput.value); }
-    load();
-    setInterval(function () { load({ silent: true }); }, 5000);
-  </script>
-</body>
-</html>`;
+  function tailLinesFromBuffer(buf, lineCount) {
+    const s = buf.toString("utf8");
+    const lines = s.split(/\r?\n/);
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length <= lineCount) return lines.join("\n");
+    return lines.slice(-lineCount).join("\n");
+  }
+
+  function respondLogPayload(res, fmt, payload, textBody) {
+    setNoStoreHeaders(res);
+    if (fmt === "json") return sendJson(res, 200, payload);
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    if (payload.s3_key) res.setHeader("X-Log-S3-Key", payload.s3_key);
+    if (typeof payload.truncated_bytes === "boolean") res.setHeader("X-Log-Truncated", payload.truncated_bytes ? "true" : "false");
+    if (payload.lines != null) res.setHeader("X-Log-Preview-Lines", String(payload.lines));
+    res.end(textBody);
+  }
+  const publicDir = path.resolve(__dirname, "..", "public");
+
+  function servePublicFile(res, relativePath) {
+    const requestedPath = String(relativePath || "").replace(/^\/+/, "");
+    const filePath = path.resolve(publicDir, requestedPath);
+    const normalizedPublicRoot = publicDir + path.sep;
+    if (filePath !== publicDir && !filePath.startsWith(normalizedPublicRoot)) {
+      return sendJson(res, 404, { error: "not_found" });
+    }
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      return sendJson(res, 404, { error: "not_found" });
+    }
+    const data = fs.readFileSync(filePath);
+    return sendBytes(res, 200, getContentType(filePath), data);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -883,7 +1276,97 @@ async function main() {
       const url = new URL(req.url, `http://${host}:${port}`);
       const pathname = url.pathname;
 
+      if (method === "GET" && pathname === "/health") {
+        return sendJson(res, 200, {
+          status: "ok",
+          service: "control-plane",
+          uptime: { seconds: process.uptime() },
+          time: new Date().toISOString(),
+          // config: {
+          //   safe: config.safe(),
+          //   trace: config.trace(),
+          // },
+        });
+      }
+
+      if (cognitoEnabled && method === "POST" && pathname === "/auth/login") {
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const username = String(payload.username || "").trim();
+        const password = String(payload.password || "");
+        if (!username || !password) return sendJson(res, 400, { ok: false, error: "username_and_password_required" });
+        try {
+          const tokens = await authFacade.login({ username, password });
+          const authFromToken = await verifyCognitoAccessToken(tokens.accessToken || "");
+          const groups = Array.isArray(authFromToken && authFromToken.groups) ? authFromToken.groups : [];
+          if (!hasRequiredGroup(groups)) {
+            return sendJson(res, 403, { ok: false, error: "forbidden" });
+          }
+          appendSetCookie(res, cookieLine("accessToken", tokens.accessToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          appendSetCookie(res, cookieLine("idToken", tokens.idToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          appendSetCookie(res, cookieLine("refreshToken", tokens.refreshToken || "", { secure: cognitoCookieSecure, maxAge: 30 * 24 * 3600 }));
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 401, { ok: false, error: e && e.message ? e.message : "login_failed" });
+        }
+      }
+
+      if (cognitoEnabled && method === "POST" && pathname === "/auth/refresh") {
+        req.cookies = parseCookies(req);
+        const refreshToken = req.cookies.refreshToken || null;
+        if (!refreshToken) return sendJson(res, 401, { ok: false, error: "missing_refresh_token" });
+        try {
+          const tokens = await authFacade.refresh({ refreshToken });
+          appendSetCookie(res, cookieLine("accessToken", tokens.accessToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          appendSetCookie(res, cookieLine("idToken", tokens.idToken || "", { secure: cognitoCookieSecure, maxAge: tokens.expiresIn || 3600 }));
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 401, { ok: false, error: e && e.message ? e.message : "refresh_failed" });
+        }
+      }
+
+      if (cognitoEnabled && method === "POST" && pathname === "/auth/logout") {
+        appendSetCookie(res, cookieLine("accessToken", "", { secure: cognitoCookieSecure, maxAge: 0 }));
+        appendSetCookie(res, cookieLine("idToken", "", { secure: cognitoCookieSecure, maxAge: 0 }));
+        appendSetCookie(res, cookieLine("refreshToken", "", { secure: cognitoCookieSecure, maxAge: 0 }));
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (cognitoEnabled && method === "GET" && pathname === "/auth/me") {
+        const ok = await verifyCognito(req, res);
+        if (!ok) return;
+        if (!requireAdminGroup(req, res)) return;
+        const claims = (req.auth && req.auth.claims) || {};
+        const accessToken = (req.cookies && req.cookies.accessToken) || getBearerToken(req) || null;
+        let userAttrs = {};
+        try {
+          if (!claims.preferred_username && !claims.name && !claims.email) {
+            userAttrs = await authFacade.getUserAttributes(accessToken);
+          }
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.warn("[auth] cognito GetUser fallback failed:", e && e.message ? e.message : e);
+        }
+        const profile = authFacade.buildUserProfile({
+          claims,
+          attributes: userAttrs,
+          groups: Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [],
+        });
+        if (authVerbose) {
+          // eslint-disable-next-line no-console
+          console.log(
+            `[auth] /auth/me user sub=${claims.sub || "-"} username=${profile.username || "-"} preferred_username=${profile.preferred_username || "-"} name=${profile.name || "-"} email=${profile.email || "-"} display_name=${profile.display_name} groups=${JSON.stringify(profile.groups || [])}`,
+          );
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          user: profile,
+        });
+      }
+
       if (method === "POST" && pathname === "/api/v1/agents/enroll") {
+        const token = getBearerToken(req);
+        if (token !== bootstrapToken) return sendJson(res, 401, { error: "unauthorized" });
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.enroll(payload);
@@ -893,11 +1376,445 @@ async function main() {
       const hbMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/heartbeat$/);
       if (method === "POST" && hbMatch) {
         const token = getBearerToken(req);
-        const tokenAgentId = store.getAgentIdByToken(token);
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.heartbeat(hbMatch[1], payload, tokenAgentId);
+        const result = store.heartbeat(hbMatch[1], payload, token);
         return sendJson(res, 200, result);
+      }
+
+      const assignmentsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/assignments$/);
+      if (method === "GET" && assignmentsMatch) {
+        const agentIdPath = decodeURIComponent(assignmentsMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const data = store.getAssignmentsForAgent(agentIdPath);
+        const resp = { ...data, desired_tags_revision: 0 };
+        if (Array.isArray(resp.pending_jobs) && resp.pending_jobs.length) {
+          // eslint-disable-next-line no-console
+          console.log(
+            `[assignments] agent=${agentIdPath} returning ${resp.pending_jobs.length} job(s): ${resp.pending_jobs.map((j) => j.job_id).join(", ")}`,
+          );
+        }
+        if (tokenCheck.expires_at) {
+          const expMs = Date.parse(tokenCheck.expires_at);
+          const rotateBeforeMs = controlTokenRotateBeforeSeconds * 1000;
+          if (!Number.isNaN(expMs) && expMs - Date.now() <= rotateBeforeMs) {
+            const rotated = store.issueControlToken(agentIdPath);
+            resp.control_token = rotated.control_token;
+            resp.control_token_expires_at = rotated.control_token_expires_at;
+          }
+        }
+        return sendJson(res, 200, resp);
+      }
+
+      const smokeFixtureMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/fixtures\/package-command-smoke\.zip$/);
+      if (method === "GET" && smokeFixtureMatch) {
+        const agentIdPath = decodeURIComponent(smokeFixtureMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const zipPath = path.join(__dirname, "..", "..", "fixtures", "package-command-smoke.zip");
+        if (!fs.existsSync(zipPath)) return sendJson(res, 404, { error: "fixture_missing", path: zipPath });
+        const buf = fs.readFileSync(zipPath);
+        // eslint-disable-next-line no-console
+        console.log(`[fixtures] package-command-smoke.zip agent=${agentIdPath} bytes=${buf.length}`);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", buf.length);
+        return res.end(buf);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/jobs") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        try {
+          const raw = await readRequestBody(req, 2 * 1024 * 1024);
+          const payload = raw ? JSON.parse(raw) : {};
+          const result = store.createPackageCommandJob(payload);
+          return sendJson(res, 201, result);
+        } catch (e) {
+          const code = e && e.message ? String(e.message) : "invalid_request";
+          return sendJson(res, 400, { error: code });
+        }
+      }
+
+      const jobStateMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/state$/);
+      if (method === "POST" && jobStateMatch) {
+        const jobId = decodeURIComponent(jobStateMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.appendJobState(jobId, agentId, payload.state, payload.detail, payload.ts);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      const jobLogsMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/logs$/);
+      if (method === "POST" && jobLogsMatch) {
+        const jobId = decodeURIComponent(jobLogsMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.appendJobLog(jobId, agentId, payload);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      const jobResultMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/result$/);
+      if (method === "POST" && jobResultMatch) {
+        const jobId = decodeURIComponent(jobResultMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.finishJob(jobId, agentId, payload);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/debug/jobs") {
+        const token = getBearerToken(req);
+        if (token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
+        const limit = Number(url.searchParams.get("limit") || 50);
+        const jobs = store.getJobsListForDebug(limit).map((j) => publicJobSnapshot(j)).filter(Boolean);
+        return sendJson(res, 200, { jobs, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/ui/jobs") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const limit = Number(url.searchParams.get("limit") || 50);
+        const jobs = store.getJobsListForDebug(limit).map((j) => publicJobSnapshot(j)).filter(Boolean);
+        return sendJson(res, 200, { jobs, server_time: new Date().toISOString() });
+      }
+
+      const uiJobDetailMatch = pathname.match(/^\/api\/v1\/ui\/jobs\/([^/]+)$/);
+      if (method === "GET" && uiJobDetailMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const jobId = decodeURIComponent(uiJobDetailMatch[1]);
+        const job = store.getJob(jobId);
+        if (!job) return sendJson(res, 404, { error: "unknown_job", job_id: jobId });
+        return sendJson(res, 200, { job: publicJobSnapshot(job), server_time: new Date().toISOString() });
+      }
+
+      const uiAgentJobsMatch = pathname.match(/^\/api\/v1\/ui\/agents\/([^/]+)\/jobs$/);
+      if (method === "GET" && uiAgentJobsMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const agentId = decodeURIComponent(uiAgentJobsMatch[1]);
+        const limit = Number(url.searchParams.get("limit") || 50);
+        const full =
+          String(url.searchParams.get("full") || "").toLowerCase() === "1" ||
+          String(url.searchParams.get("full") || "").toLowerCase() === "true";
+        const jobs = store.getJobsForAgent(agentId, limit);
+        const out = full ? jobs.map((j) => publicJobSnapshot(j)) : jobs.map((j) => summarizeJobForHostPanel(j));
+        return sendJson(res, 200, { agent_id: agentId, jobs: out, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/fixtures/package-command-smoke/meta") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const zipPath = path.join(__dirname, "..", "..", "fixtures", "package-command-smoke.zip");
+        if (!fs.existsSync(zipPath)) return sendJson(res, 404, { error: "fixture_missing", path: zipPath });
+        const buf = fs.readFileSync(zipPath);
+        const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+        return sendJson(res, 200, {
+          command_ref: "smoke/hello",
+          package_key: "smoke",
+          package_version: "1.0.0",
+          entry_relative_path: "hello.bat",
+          entry_kind: "bat_cmd",
+          sha256,
+          size_bytes: buf.length,
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/packages") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
+        const list = listPackagesForContext(commandsDirResolved, ctx);
+        return sendJson(res, 200, {
+          commands_root: ctx.commands_root,
+          commands_dir: ctx.commands_dir,
+          platform: ctx.platform,
+          platforms: ctx.platforms,
+          agent_id: ctx.agent_id,
+          packages: list.map((p) => ({
+            package_key: p.package_key,
+            kind: p.kind,
+            platform: p.platform || ctx.platform || null,
+            catalog_scope: p.catalog_scope || null,
+            install_entries: Array.isArray(p.install_entries) ? p.install_entries : [],
+          })),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      const pkgCommandsMatch = pathname.match(/^\/api\/v1\/packages\/([^/]+)\/commands$/);
+      if (method === "GET" && pkgCommandsMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const packageKey = decodeURIComponent(pkgCommandsMatch[1]);
+        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
+        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey, ctx.platform);
+        if (!info) return sendJson(res, 404, { error: "unknown_package" });
+        return sendJson(res, 200, {
+          package_key: packageKey,
+          platform: ctx.platform,
+          catalog_scope: info.catalog_scope || null,
+          kind: info.kind,
+          commands: info.commands,
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      const pkgArtifactMetaMatch = pathname.match(/^\/api\/v1\/packages\/([^/]+)\/artifact-meta$/);
+      if (method === "GET" && pkgArtifactMetaMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const packageKey = decodeURIComponent(pkgArtifactMetaMatch[1]);
+        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
+        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey, ctx.platform);
+        if (!info) return sendJson(res, 404, { error: "unknown_package" });
+        if (info.kind !== "zip") {
+          return sendJson(res, 400, {
+            error: "artifact_zip_required",
+            message:
+              "This package is a directory listing only. Add commands/<platform>/<name>.zip so the agent can download a bundle.",
+          });
+        }
+        const bundleSuffix =
+          info.catalog_scope === "platform" && ctx.platform
+            ? `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(ctx.platform)}/${encodeURIComponent(packageKey)}.zip`
+            : `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(packageKey)}.zip`;
+        return sendJson(res, 200, {
+          package_key: packageKey,
+          platform: ctx.platform,
+          catalog_scope: info.catalog_scope || null,
+          kind: "zip",
+          sha256: info.sha256,
+          size_bytes: info.size_bytes,
+          artifact_path_suffix_template: bundleSuffix,
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      const commandBundlePlatformMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/command-bundles\/([^/]+)\/([^/]+)\.zip$/,
+      );
+      if (method === "GET" && commandBundlePlatformMatch) {
+        const agentIdPath = decodeURIComponent(commandBundlePlatformMatch[1]);
+        const platformKey = decodeURIComponent(commandBundlePlatformMatch[2]);
+        const packageKey = decodeURIComponent(commandBundlePlatformMatch[3]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!commandsPlatform.isSafePlatformKey(platformKey)) return sendJson(res, 400, { error: "invalid_platform" });
+        if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
+        const resolved = commandsCatalog.resolvePackageZipPath(commandsDirResolved, packageKey, platformKey);
+        if (!resolved) return sendJson(res, 404, { error: "unknown_zip_package" });
+        const buf = fs.readFileSync(resolved.zipPath);
+        // eslint-disable-next-line no-console
+        console.log(`[commands] bundle ${platformKey}/${packageKey}.zip agent=${agentIdPath} bytes=${buf.length}`);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", buf.length);
+        return res.end(buf);
+      }
+
+      const commandBundleMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/command-bundles\/([^/]+)\.zip$/);
+      if (method === "GET" && commandBundleMatch) {
+        const agentIdPath = decodeURIComponent(commandBundleMatch[1]);
+        const packageKey = decodeURIComponent(commandBundleMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
+        const rec = store.agents.get(agentIdPath);
+        const platformKey = commandsPlatform.platformFromHostFacts(rec && rec.host_facts ? rec.host_facts : null);
+        const resolved = commandsCatalog.resolvePackageZipPath(commandsDirResolved, packageKey, platformKey);
+        if (!resolved) return sendJson(res, 404, { error: "unknown_zip_package" });
+        const buf = fs.readFileSync(resolved.zipPath);
+        // eslint-disable-next-line no-console
+        console.log(
+          `[commands] bundle ${packageKey}.zip scope=${resolved.catalog_scope} platform=${platformKey || "-"} agent=${agentIdPath} bytes=${buf.length}`,
+        );
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", buf.length);
+        return res.end(buf);
+      }
+
+      const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);
+      if (method === "POST" && logUploadMatch) {
+        const agentIdPath = decodeURIComponent(logUploadMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
+        if (logUploadInflight >= logUploadMaxInflight) {
+          store.recordServerLogUploadEvent({
+            agent_id: agentIdPath,
+            level: "warn",
+            outcome: "rejected_busy",
+            message: "max inflight log uploads reached",
+            inflight: logUploadInflight,
+            max_inflight: logUploadMaxInflight,
+          });
+          return sendJson(res, 429, { error: "log_upload_busy", inflight: logUploadInflight, max_inflight: logUploadMaxInflight });
+        }
+
+        logUploadInflight += 1;
+        try {
+          const q = url.searchParams;
+          const agentId = String(q.get("agent_id") || "").trim();
+          const serviceType = String(q.get("service_type") || "").trim();
+          const instanceKey = String(q.get("instance_key") || "").trim();
+          const fileBasename = path.basename(String(q.get("file_basename") || "").trim());
+          const sourcePath = String(q.get("source_path") || "").slice(0, 1024);
+          const contentType = String(req.headers["content-type"] || "application/octet-stream");
+          const originalSize = Number(q.get("original_size") || 0);
+          const uploadTruncated = String(q.get("upload_truncated") || "").toLowerCase() === "true";
+          if (!agentId || agentId !== agentIdPath) return sendJson(res, 400, { error: "invalid_agent_id" });
+          if (!serviceType || !instanceKey || !fileBasename) {
+            return sendJson(res, 400, { error: "invalid_request" });
+          }
+
+          const body = await readRequestBuffer(req, logUploadMaxPayloadBytes);
+          const key = buildLogObjectKey({
+            prefix: logsPrefix,
+            agentId,
+            serviceType,
+            instanceKey,
+            fileBasename,
+          });
+          try {
+            await logsS3Client.send(
+              new PutObjectCommand({
+                Bucket: logsBucket,
+                Key: key,
+                Body: body,
+                ContentType: contentType,
+                Metadata: {
+                  "agent-id": agentId,
+                  "service-type": serviceType,
+                  "source-path": sourcePath,
+                  "original-size": String(originalSize),
+                  "upload-truncated": uploadTruncated ? "true" : "false",
+                  "uploaded-at": new Date().toISOString(),
+                  "ingest-via": "control-plane-api",
+                },
+              }),
+            );
+          } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            // eslint-disable-next-line no-console
+            console.error(
+              `[logs/upload] put failed agent=${agentId} service=${serviceType} file=${fileBasename} bytes=${body.length} key=${key}: ${msg}`,
+            );
+            store.recordServerLogUploadEvent({
+              agent_id: agentId,
+              service_type: serviceType,
+              file: fileBasename,
+              key,
+              bytes: body.length,
+              level: "error",
+              outcome: "s3_put_failed",
+              message: msg,
+            });
+            return sendJson(res, 500, {
+              error: "s3_put_failed",
+              message: msg,
+              key,
+              bucket: logsBucket,
+            });
+          }
+          store.recordServerLogUploadEvent({
+            agent_id: agentId,
+            service_type: serviceType,
+            file: fileBasename,
+            key,
+            bytes: body.length,
+            level: "info",
+            outcome: "uploaded",
+            message: "uploaded",
+          });
+          const response = {
+            ok: true,
+            key,
+            bucket: logsBucket,
+            uploaded_bytes: body.length,
+          };
+          if (tokenCheck.expires_at) {
+            const expMs = Date.parse(tokenCheck.expires_at);
+            const rotateBeforeMs = controlTokenRotateBeforeSeconds * 1000;
+            if (!Number.isNaN(expMs) && expMs - Date.now() <= rotateBeforeMs) {
+              const rotated = store.issueControlToken(agentIdPath);
+              response.control_token = rotated.control_token;
+              response.control_token_expires_at = rotated.control_token_expires_at;
+            }
+          }
+          return sendJson(res, 200, response);
+        } finally {
+          logUploadInflight = Math.max(0, logUploadInflight - 1);
+        }
+      }
+
+      const hostUploadEventsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/log-upload-events$/);
+      if (method === "GET" && hostUploadEventsMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const agentId = decodeURIComponent(hostUploadEventsMatch[1]);
+        const limit = Number(url.searchParams.get("limit") || 200);
+        return sendJson(res, 200, {
+          agent_id: agentId,
+          events: store.getAgentLogUploadEvents(agentId, limit),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/log-upload-events") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const limit = Number(url.searchParams.get("limit") || 300);
+        const agentId = url.searchParams.get("agent_id") || "";
+        return sendJson(res, 200, {
+          agent_id: agentId || null,
+          events: store.getServerLogUploadEvents(limit, agentId),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/log-text") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const type = String(url.searchParams.get("type") || "file_upload");
+        const agentId = String(url.searchParams.get("agent_id") || "");
+        const mode = String(url.searchParams.get("mode") || "tail");
+        const lines = Number(url.searchParams.get("lines") || 200);
+        const text = store.getTextLogView(type, agentId, mode, lines);
+        if ((url.searchParams.get("format") || "json").toLowerCase() === "text") {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.end(String(text || ""));
+        }
+        return sendJson(res, 200, {
+          type,
+          agent_id: agentId || null,
+          mode,
+          lines,
+          content: String(text || ""),
+          server_time: new Date().toISOString(),
+        });
       }
 
       if (method === "GET" && pathname === "/api/v1/debug/hosts") {
@@ -907,15 +1824,13 @@ async function main() {
       }
 
       if (method === "GET" && pathname === "/api/v1/hosts/summary") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getHostsSummary(), server_time: new Date().toISOString() });
       }
 
       const tagSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/tags$/);
       if (method === "PUT" && tagSetMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.setAgentTags(tagSetMatch[1], payload.tags || {});
@@ -923,25 +1838,21 @@ async function main() {
       }
 
       if (method === "GET" && pathname === "/api/v1/tags/hosts") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getHostsSummary(), server_time: new Date().toISOString() });
       }
       if (method === "GET" && pathname === "/api/v1/services/list") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { services: store.getServicesList(), server_time: new Date().toISOString() });
       }
       if (method === "GET" && pathname === "/api/v1/environments/list") {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { services: store.getEnvironmentServicesList(), server_time: new Date().toISOString() });
       }
 
       const serviceTagSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/tags$/);
       if (method === "PUT" && serviceTagSetMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.setServiceTags(
@@ -955,8 +1866,7 @@ async function main() {
 
       const serviceMetaSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/metadata$/);
       if (method === "PUT" && serviceMetaSetMatch) {
-        const token = getBearerToken(req);
-        if (token !== debugToken && token !== uiToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!(await authorizeUiRequest(req, res))) return;
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
         const result = store.setServiceMetadata(
@@ -971,8 +1881,348 @@ async function main() {
         return sendJson(res, 200, result);
       }
 
-      if (method === "GET" && (pathname === "/" || pathname === "/ui")) {
-        return sendHtml(res, 200, buildUiHtml());
+      const serviceDeleteMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services$/);
+      if (method === "DELETE" && serviceDeleteMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const serviceType = url.searchParams.get("service_type") || "";
+        const instanceKey = url.searchParams.get("instance_key") || "";
+        if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
+        const result = store.deleteServiceInstance(serviceDeleteMatch[1], serviceType, instanceKey);
+        return sendJson(res, 200, result);
+      }
+
+      const agentDeleteMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)$/);
+      if (method === "DELETE" && agentDeleteMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const result = store.deleteAgent(agentDeleteMatch[1]);
+        return sendJson(res, 200, result);
+      }
+
+      const logFilesMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/log-files$/);
+      if (method === "GET" && logFilesMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
+
+        const agentId = decodeURIComponent(logFilesMatch[1]);
+        const q = url.searchParams;
+        const serviceType = q.get("service_type") || "";
+        const instanceKey = q.get("instance_key") || "";
+        if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
+
+        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
+        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+
+        const canonType = svc.service_type || serviceType;
+        const canonKey = svc.instance_key != null ? svc.instance_key : instanceKey;
+        const instanceKeySlashNorm = String(canonKey).replace(/\\/g, "/");
+        const instanceKeyCandidates = [String(canonKey)];
+        if (instanceKeySlashNorm !== String(canonKey)) instanceKeyCandidates.push(instanceKeySlashNorm);
+
+        async function listObjectsUnderPrefix(s3Prefix) {
+          const out = [];
+          let continuationToken = undefined;
+          for (let page = 0; page < 25; page += 1) {
+            const listReq = {
+              Bucket: logsBucket,
+              Prefix: s3Prefix,
+              MaxKeys: 200,
+            };
+            if (continuationToken) listReq.ContinuationToken = continuationToken;
+            const listOut = await logsS3Client.send(new ListObjectsV2Command(listReq));
+            for (const o of listOut.Contents || []) {
+              if (!o.Key) continue;
+              const basename = path.posix.basename(o.Key.replace(/\\/g, "/"));
+              if (!basename) continue;
+              out.push({
+                basename,
+                key: o.Key,
+                size: o.Size != null ? Number(o.Size) : 0,
+                last_modified: o.LastModified ? o.LastModified.toISOString() : null,
+              });
+            }
+            if (!listOut.IsTruncated) break;
+            continuationToken = listOut.NextContinuationToken;
+            if (!continuationToken) break;
+          }
+          return out;
+        }
+
+        try {
+          let files = [];
+          let s3Prefix = "";
+          let resolvedInstanceKey = String(canonKey);
+          let resolvedVia = "primary";
+          for (let i = 0; i < instanceKeyCandidates.length; i += 1) {
+            const ik = instanceKeyCandidates[i];
+            const p = buildServiceLogsPrefix({
+              prefix: logsPrefix,
+              agentId,
+              serviceType: canonType,
+              instanceKey: ik,
+            });
+            const batch = await listObjectsUnderPrefix(p);
+            if (batch.length) {
+              files = batch;
+              s3Prefix = p;
+              resolvedInstanceKey = ik;
+              resolvedVia = i === 0 ? "primary" : "slash_normalized_instance_key";
+              break;
+            }
+            if (i === 0) s3Prefix = p;
+          }
+          files.sort((a, b) => String(a.basename).localeCompare(String(b.basename)));
+          const hintEmpty =
+            "This control-plane lists bucket " +
+            logsBucket +
+            " under logs prefix \"" +
+            logsPrefix +
+            "\". The uploader must use the same bucket and prefix (LOG_UPLOAD_S3_* on agent-service). Compare the full \"Listed prefix\" line to the key path in the S3 console: the first segment after the bucket name must match exactly (do not set CONTROL_PLANE_LOGS_S3_PREFIX from the bucket name unless it is really the same string). If agent_id, service_type, and instance_key_hash already match S3 but no objects appear, the logs prefix is wrong. The folder after the service name is a hash of instance_key (backslash vs slash paths hash differently).";
+          return sendJson(res, 200, {
+            files,
+            prefix: s3Prefix,
+            bucket: logsBucket,
+            logs_prefix: logsPrefix,
+            agent_id: agentId,
+            instance_key_hash: instanceKeyHash(resolvedInstanceKey),
+            resolved_instance_key: resolvedInstanceKey,
+            resolved_via: resolvedVia,
+            empty_hint: files.length ? null : hintEmpty,
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          return sendJson(res, 500, { error: "s3_list_failed", message: msg });
+        }
+      }
+
+      const logsMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/logs$/);
+      if (method === "GET" && logsMatch) {
+        setNoStoreHeaders(res);
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!logsS3Client || !logsBucket) return sendJson(res, 503, { error: "logs_s3_not_configured" });
+
+        const agentId = decodeURIComponent(logsMatch[1]);
+        const q = url.searchParams;
+        const serviceType = q.get("service_type") || "";
+        const instanceKey = q.get("instance_key") || "";
+        let file = q.get("file") || "";
+        const mode = (q.get("mode") || "tail").toLowerCase();
+        const lines = Math.min(5000, Math.max(1, Number(q.get("lines") || 200)));
+        const maxBytes = Math.min(50 * 1024 * 1024, Math.max(4096, Number(q.get("max_bytes") || 1048576)));
+        const fmt = (q.get("format") || "text").toLowerCase();
+
+        if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
+        file = path.basename(file.trim());
+        if (!file || file === "." || file === "..") return sendJson(res, 400, { error: "file_required" });
+
+        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
+        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+
+        const canonType = svc.service_type || serviceType;
+        const canonKey = svc.instance_key != null ? svc.instance_key : instanceKey;
+        const instanceKeySlashNorm = String(canonKey).replace(/\\/g, "/");
+        const instanceKeyForKey = [String(canonKey)];
+        if (instanceKeySlashNorm !== String(canonKey)) instanceKeyForKey.push(instanceKeySlashNorm);
+
+        function buildKeyForInstanceKey(ik) {
+          return buildLogObjectKey({
+            prefix: logsPrefix,
+            agentId,
+            serviceType: canonType,
+            instanceKey: ik,
+            fileBasename: file,
+          });
+        }
+
+        try {
+          let key = buildKeyForInstanceKey(instanceKeyForKey[0]);
+          let head = null;
+          let altKey = null;
+          let altHead = null;
+
+          async function tryHead(s3Key) {
+            try {
+              const h = await logsS3Client.send(new HeadObjectCommand({ Bucket: logsBucket, Key: s3Key }));
+              return { ok: true, head: h };
+            } catch (e) {
+              const sc = e && e.$metadata && e.$metadata.httpStatusCode;
+              if (sc === 404) return { ok: false, notFound: true };
+              throw e;
+            }
+          }
+
+          const primary = await tryHead(key);
+          if (primary.ok) {
+            head = primary.head;
+          }
+
+          if (instanceKeyForKey.length > 1) {
+            altKey = buildKeyForInstanceKey(instanceKeyForKey[1]);
+            const alt = await tryHead(altKey);
+            if (alt.ok) {
+              altHead = alt.head;
+            }
+          }
+
+          if (!head && !altHead) {
+            if (altKey) {
+              return sendJson(res, 404, {
+                error: "log_not_in_s3",
+                key,
+                alt_key: altKey,
+                hint: "Ensure agent-service LOG_UPLOAD_S3_* matches control-plane CONTROL_PLANE_LOGS_S3_* and the log file basename is correct",
+              });
+            }
+            return sendJson(res, 404, {
+              error: "log_not_in_s3",
+              key,
+              hint: "Ensure agent-service LOG_UPLOAD_S3_* matches control-plane CONTROL_PLANE_LOGS_S3_* and the log file basename is correct",
+            });
+          }
+
+          // If both keys exist (slash/backslash variants), always serve the freshest object.
+          if (head && altHead) {
+            const primaryTs = Date.parse(String(head.LastModified || ""));
+            const altTs = Date.parse(String(altHead.LastModified || ""));
+            if (!Number.isNaN(altTs) && (Number.isNaN(primaryTs) || altTs > primaryTs)) {
+              key = altKey;
+              head = altHead;
+            }
+          } else if (!head && altHead) {
+            key = altKey;
+            head = altHead;
+          }
+          const totalSize = Number(head.ContentLength || 0);
+
+          if (mode === "full") {
+            if (totalSize <= maxBytes) {
+              const obj = await logsS3Client.send(new GetObjectCommand({ Bucket: logsBucket, Key: key }));
+              const buf = await streamToBuffer(obj.Body);
+              const text = buf.toString("utf8");
+              respondLogPayload(
+                res,
+                fmt,
+                {
+                  agent_id: agentId,
+                  service_type: serviceType,
+                  instance_key: instanceKey,
+                  file,
+                  mode: "full",
+                  s3_key: key,
+                  truncated_bytes: false,
+                  content_length: totalSize,
+                  returned_bytes: buf.length,
+                  content: text,
+                },
+                text,
+              );
+              return;
+            }
+            const start = totalSize - maxBytes;
+            const rng = await logsS3Client.send(
+              new GetObjectCommand({
+                Bucket: logsBucket,
+                Key: key,
+                Range: `bytes=${start}-${totalSize - 1}`,
+              }),
+            );
+            const buf = await streamToBuffer(rng.Body);
+            const text = buf.toString("utf8");
+            respondLogPayload(
+              res,
+              fmt,
+              {
+                agent_id: agentId,
+                service_type: serviceType,
+                instance_key: instanceKey,
+                file,
+                mode: "full",
+                s3_key: key,
+                truncated_bytes: true,
+                content_length: totalSize,
+                returned_bytes: buf.length,
+                content: text,
+              },
+              text,
+            );
+            return;
+          }
+
+          if (mode === "tail") {
+            if (totalSize === 0) {
+              respondLogPayload(
+                res,
+                fmt,
+                {
+                  agent_id: agentId,
+                  service_type: serviceType,
+                  instance_key: instanceKey,
+                  file,
+                  mode: "tail",
+                  s3_key: key,
+                  lines,
+                  content_length: 0,
+                  content: "",
+                },
+                "",
+              );
+              return;
+            }
+            const win = Math.min(totalSize, maxBytes);
+            const start = totalSize - win;
+            const rng = await logsS3Client.send(
+              new GetObjectCommand({
+                Bucket: logsBucket,
+                Key: key,
+                Range: `bytes=${start}-${totalSize - 1}`,
+              }),
+            );
+            const buf = await streamToBuffer(rng.Body);
+            const text = tailLinesFromBuffer(buf, lines);
+            respondLogPayload(
+              res,
+              fmt,
+              {
+                agent_id: agentId,
+                service_type: serviceType,
+                instance_key: instanceKey,
+                file,
+                mode: "tail",
+                s3_key: key,
+                lines,
+                window_bytes: win,
+                content_length: totalSize,
+                content: text,
+              },
+              text,
+            );
+            return;
+          }
+
+          return sendJson(res, 400, { error: "invalid_mode", allowed: ["full", "tail"] });
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          return sendJson(res, 500, { error: "s3_read_failed", message: msg, key });
+        }
+      }
+
+      if (method === "GET" && pathname === "/log-viewer") {
+        return servePublicFile(res, "log-viewer.html");
+      }
+      if (method === "GET" && pathname === "/log-upload-viewer") {
+        return servePublicFile(res, "log-upload-viewer.html");
+      }
+
+      if (method === "GET" && pathname === "/login") {
+        return servePublicFile(res, "login.html");
+      }
+
+      if (method === "GET" && pathname.startsWith("/public/")) {
+        return servePublicFile(res, pathname.slice("/public/".length));
+      }
+
+      if (method === "GET" && pathname === "/") {
+        return servePublicFile(res, "index.html");
       }
 
       return sendJson(res, 404, { error: "not_found" });
@@ -983,15 +2233,15 @@ async function main() {
       if (msg === "unauthorized") return sendJson(res, 401, { error: "unauthorized" });
       if (msg === "unknown_agent") return sendJson(res, 404, { error: "unknown_agent" });
       if (msg === "unknown_service_instance") return sendJson(res, 404, { error: "unknown_service_instance" });
+      if (msg === "service_not_dead") return sendJson(res, 409, { error: "service_not_dead" });
       return sendJson(res, 500, { error: "internal_error", message: msg });
     }
   });
 
-  server.listen(port, host, () => {
-    // eslint-disable-next-line no-console
+  server.listen(port, () => {
     console.log(`control-plane listening on http://${host}:${port}`);
-    // eslint-disable-next-line no-console
     console.log(`control-plane state file: ${stateFile}`);
+    console.table(config.trace());
   });
 
   const flushTimer = setInterval(() => {

@@ -45,10 +45,13 @@ The UI should not communicate with the control plane directly.
 Suggested local endpoints on `agent-service`:
 
 - `GET /v1/ui/pending-actions`
+- `POST /v1/ui/postpone-queue` (snooze **entire** pending queue in the UI only; all jobs still awaiting decision)
 - `POST /v1/ui/actions/{id}/approve`
 - `POST /v1/ui/actions/{id}/defer`
 - `POST /v1/ui/actions/{id}/cancel`
 - `POST /v1/ui/restart/abort`
+
+Install and update prompts for **package command** jobs should use the same approve / defer / cancel model; see [`docs/install-operations-design.md`](../../docs/install-operations-design.md).
 
 ## Security
 
@@ -62,6 +65,39 @@ Suggested local endpoints on `agent-service`:
 - always show affected service or host action
 - show consequences of defer/cancel where relevant
 - prefer safe default actions
+
+## Operator machine (no manual URL)
+
+The HTML UI is still served at `/v1/ui/`, but the operator should **not** rely on remembering a URL.
+
+Use the **launcher** (runs in the **interactive user** session, not as SYSTEM):
+
+```powershell
+cd C:\work\infra-agent-platform\agent-ui
+# PowerShell: use $env:… — CMD-style `set VAR=value` does not set env vars for Node child processes.
+$env:INFRA_AGENT_UI_BEARER_TOKEN = 'sample-agent-ui-token-dev'
+npm run launcher
+```
+
+If you skip `$env:…`, the launcher tries to read **`AGENT_UI_BEARER_TOKEN`** from `agent-ui\.env` or `..\agent-service\.env` (repo layout).
+
+- Polls `GET /v1/ui/pending-actions` on `INFRA_AGENT_SERVICE_URL` (default `http://127.0.0.1:42873`).
+- When a **new** pending action appears, opens **Microsoft Edge** or **Chrome** in **`--app=`** mode (single window, app-like frame) pointing at `/v1/ui/`.
+- While the **same** pending action(s) remain visible, the launcher avoids opening another `--app=` window if **Edge or Chrome is already running** with that UI URL in a process command line (Windows `Win32_Process` probe), or if a browser window title still matches **`INFRA_AGENT_UI_WINDOW_TITLE_MATCH`** (default `infra-agent-ui`) when Edge omits the URL from child processes. The spawned child PID alone is unreliable because the browser often hands off to another process.
+
+**Startup:** create a shortcut in `shell:startup` that runs `node ...\agent-ui\launcher\poll-open.mjs` (or `npm run launcher` with a wrapper `.cmd` that sets env). Same bearer token as `AGENT_UI_BEARER_TOKEN` on `agent-service`.
+
+For a fully native dialog (no browser at all), replace this launcher with a small **WinForms / WPF / Electron** app that calls the same HTTP API — the contract stays the same.
+
+## Local URL (MVP)
+
+`agent-service` serves static assets and JSON from **`http://127.0.0.1:<AGENT_LOCAL_PORT>/v1/ui/`** (default port from `AGENT_LOCAL_PORT`, usually `42873`).
+
+- `GET /v1/ui/pending-actions` — returns `actions` (tasks blocked on **this** machine for approval), `queued_package_jobs` (same agent’s `package_command` jobs still **`queued`** on the control plane — agent runs **one** at a time, so these appear after the current approval), `awaiting_ui_count`, `queued_control_plane_count`, `total_package_backlog`, `awaiting_fingerprint` (all job ids for launcher), optional queue snooze fields, …
+- `POST /v1/ui/actions/{id}/approve|defer|cancel` — resolve one task (`cancel` = reject / `user_rejected` on control plane).
+- `POST /v1/ui/postpone-queue` — body `{ "minutes": 10 }` (1..120): hide **all** pending cards for that duration **without** resolving any job (operator snooze; control plane unchanged).
+
+The HTML shell lives in-repo at `agent-ui/public/` and is injected with bootstrap JSON at serve time.
 
 ## Initial MVP
 

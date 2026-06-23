@@ -15,7 +15,7 @@ The platform supports:
 
 ## Repository Layout
 
-- `app-agent-client/`
+- `@tgitech/app-agent-client` — published from the `tgitech-backend-kit` monorepo (`packages/app-agent-client`)
 - `agent-service/`
 - `agent-ui/`
 - `control-plane/`
@@ -38,7 +38,7 @@ The agent owns:
 
 ### Application model
 
-Each managed application includes `app-agent-client`.
+Each managed application includes `@tgitech/app-agent-client`.
 
 Applications periodically report to the local agent:
 
@@ -66,9 +66,9 @@ The control plane is the source of truth for:
 
 ## Main Components
 
-### 1. `app-agent-client`
+### 1. `@tgitech/app-agent-client`
 
-A shared package embedded in each application.
+A shared package embedded in each application (maintained in `tgitech-backend-kit`).
 
 Responsibilities:
 
@@ -94,13 +94,13 @@ Responsibilities:
 
 ### 3. `agent-ui`
 
-Windows-only helper started at user logon.
+Windows-friendly helper (browser UI in MVP) used when a job sets **`require_user_approval`**.
 
 Responsibilities:
 
 - display pending disruptive actions to the logged-in user
 - allow approve, defer, cancel, and restart abort actions
-- talk only to local `agent-service`
+- talk only to local `agent-service` (`http://127.0.0.1:<AGENT_LOCAL_PORT>/v1/ui/` — see `agent-ui/docs/architecture.md`)
 
 ### 4. `control-plane`
 
@@ -234,6 +234,10 @@ The agent reports:
 - exit code
 - duration
 
+### Install / command packages
+
+Install and scripted operations can be modeled as **packages** (a zip or folder artifact) containing **commands** (`.exe`, `.bat`, `.cmd`). The agent materializes the **entire package** before running a selected entry point, streams **stdout/stderr** to the control plane, and on Windows can require **user approval** via `agent-ui` before execution. See [docs/install-operations-design.md](docs/install-operations-design.md) for the full design and phased rollout plan.
+
 ## Windows User-Aware Behavior
 
 On Windows, disruptive jobs must not unexpectedly interrupt active users.
@@ -263,3 +267,5 @@ Phase 2:
 - Windows UI approval flows
 - restart gating and cancel/defer controls
 - richer dashboards and drift reporting
+
+Install/command package jobs (artifact layout, job lifecycle, user gate) follow the phased plan in [docs/install-operations-design.md](docs/install-operations-design.md) and can land across Phase 1–2 depending on priority.
