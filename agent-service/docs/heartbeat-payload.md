@@ -32,11 +32,28 @@ Static-ish host identity and network (refreshed each heartbeat).
 | `os_family` | string | `linux` or `windows` |
 | `os` | string | `process.platform` (`linux`, `win32`, …) |
 | `arch` | string | `process.arch` |
-| `hostname` | string | `os.hostname()` |
+| `hostname` | string | `os.hostname()` (on EC2 often `ip-172-31-….ec2.internal`) |
+| `display_hostname` | string | Human-friendly name: EC2 tag `Name`, else `local-hostname`, else `hostname` |
 | `agent_version` | string | From `agent-service/package.json` |
 | `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address }` |
 | `network.primary_ip` | string \| null | First interface address |
-| `network.ec2` | object \| null | EC2 instance metadata when running on AWS |
+| `network.ec2` | object \| null | EC2 instance metadata when running on AWS (see below) |
+
+#### `network.ec2` (on AWS only)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `instance_id` | string | EC2 instance id |
+| `private_ipv4`, `public_ipv4` | string \| null | From instance metadata |
+| `region` | string | Placement region |
+| `private_dns_hostname` | string \| null | `meta-data/hostname` (internal DNS) |
+| `local_hostname` | string \| null | `meta-data/local-hostname` |
+| `tags` | object \| null | EC2 instance tags (`Name`, `Environment`, …) |
+| `tags_available` | boolean | `false` when tag access is disabled on the instance |
+
+**EC2 tags** are read from the [Instance Metadata Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html) (`/latest/meta-data/tags/instance/…`). This requires **“Allow tags in instance metadata”** on the instance (launch template / `aws ec2 modify-instance-metadata-options --instance-metadata-tags enabled`).
+
+The **Name** shown in the AWS EC2 console is the `Name` **tag**, not `os.hostname()`. Use `display_hostname` or `network.ec2.tags.Name` for console parity.
 
 ### `host_status`
 
@@ -99,6 +116,36 @@ scp ec2-user@<instance>:/tmp/heartbeat-payload.ec2.json \
 - Ensure at least one app is registered (or process discovery enabled) so `service_instances` is non-empty.
 - The endpoint is loopback-only; you must run `curl` on the host (or use SSH port-forward).
 - `agent_id` on EC2 is usually the instance id (`i-…`) unless `AGENT_ID` is set in env.
+
+### Enable EC2 instance tags in metadata
+
+If `network.ec2.tags` is `null` and `tags_available` is `false`, tag access is disabled. On the instance:
+
+```bash
+# Check current setting (IMDSv2)
+TOKEN=$(curl -sS -X PUT "http://169.254.169.254/latest/api/token" \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+curl -sS -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/tags/instance/
+# 404 or empty → tags not enabled
+```
+
+Enable from your workstation (instance can stay running):
+
+```bash
+aws ec2 modify-instance-metadata-options \
+  --instance-id i-0a6b50f3abf56d3a3 \
+  --instance-metadata-tags enabled
+```
+
+List tags manually:
+
+```bash
+curl -sS -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/tags/instance/Name
+```
+
+After deploy, re-capture payload with `/v1/debug/heartbeat-payload`.
 
 ### Alternative: partial data from control-plane state
 

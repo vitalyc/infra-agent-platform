@@ -46,6 +46,45 @@ function requestText(method, urlString, headers, timeoutMs) {
   });
 }
 
+async function fetchEc2InstanceTags(metadataHost, tokenHeaders) {
+  try {
+    const keysText = await requestText(
+      "GET",
+      `${metadataHost}/latest/meta-data/tags/instance`,
+      tokenHeaders,
+      1500,
+    );
+    const keys = String(keysText || "")
+      .split("\n")
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (!keys.length) return {};
+    const entries = await Promise.all(
+      keys.map(async (key) => {
+        try {
+          const value = await requestText(
+            "GET",
+            `${metadataHost}/latest/meta-data/tags/instance/${encodeURIComponent(key)}`,
+            tokenHeaders,
+            800,
+          );
+          return [key, value];
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+    const tags = {};
+    for (const row of entries) {
+      if (!row) continue;
+      tags[row[0]] = row[1];
+    }
+    return tags;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function fetchEc2Metadata() {
   const metadataHost = "http://169.254.169.254";
   try {
@@ -57,18 +96,26 @@ async function fetchEc2Metadata() {
     );
     if (!token) return null;
     const tokenHeaders = { "X-aws-ec2-metadata-token": token };
-    const [instanceId, privateIpv4, publicIpv4, region] = await Promise.all([
-      requestText("GET", `${metadataHost}/latest/meta-data/instance-id`, tokenHeaders, 800).catch(() => null),
-      requestText("GET", `${metadataHost}/latest/meta-data/local-ipv4`, tokenHeaders, 800).catch(() => null),
-      requestText("GET", `${metadataHost}/latest/meta-data/public-ipv4`, tokenHeaders, 800).catch(() => null),
-      requestText("GET", `${metadataHost}/latest/meta-data/placement/region`, tokenHeaders, 800).catch(() => null),
-    ]);
+    const [instanceId, privateIpv4, publicIpv4, region, privateDnsHostname, localHostname, tags] =
+      await Promise.all([
+        requestText("GET", `${metadataHost}/latest/meta-data/instance-id`, tokenHeaders, 800).catch(() => null),
+        requestText("GET", `${metadataHost}/latest/meta-data/local-ipv4`, tokenHeaders, 800).catch(() => null),
+        requestText("GET", `${metadataHost}/latest/meta-data/public-ipv4`, tokenHeaders, 800).catch(() => null),
+        requestText("GET", `${metadataHost}/latest/meta-data/placement/region`, tokenHeaders, 800).catch(() => null),
+        requestText("GET", `${metadataHost}/latest/meta-data/hostname`, tokenHeaders, 800).catch(() => null),
+        requestText("GET", `${metadataHost}/latest/meta-data/local-hostname`, tokenHeaders, 800).catch(() => null),
+        fetchEc2InstanceTags(metadataHost, tokenHeaders),
+      ]);
     if (!instanceId && !privateIpv4 && !publicIpv4 && !region) return null;
     return {
       instance_id: instanceId || null,
       private_ipv4: privateIpv4 || null,
       public_ipv4: publicIpv4 || null,
       region: region || null,
+      private_dns_hostname: privateDnsHostname || null,
+      local_hostname: localHostname || null,
+      tags: tags && typeof tags === "object" ? tags : null,
+      tags_available: tags !== null,
     };
   } catch (_) {
     return null;
@@ -105,9 +152,15 @@ async function collectNetworkInfo() {
 async function buildHostFacts() {
   const base = commandsPlatform.detectLocalHostCommandsPlatform();
   const network = await collectNetworkInfo();
+  const ec2 = network.ec2;
+  const displayHostname =
+    (ec2 && ec2.tags && ec2.tags.Name) ||
+    (ec2 && ec2.local_hostname) ||
+    base.hostname;
   return {
     ...base,
     agent_version: AGENT_VERSION,
+    display_hostname: displayHostname,
     network,
   };
 }
