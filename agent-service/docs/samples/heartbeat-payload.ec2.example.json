@@ -7,6 +7,7 @@
     "os": "linux",
     "arch": "x64",
     "hostname": "ip-10-0-1-42.ec2.internal",
+    "display_hostname": "reports-dev-01",
     "agent_version": "0.1.0",
     "network": {
       "interfaces": [
@@ -20,7 +21,14 @@
         "instance_id": "i-0abc123def4567890",
         "private_ipv4": "10.0.1.42",
         "public_ipv4": "203.0.113.10",
-        "region": "us-east-1"
+        "region": "us-east-1",
+        "private_dns_hostname": "ip-10-0-1-42.ec2.internal",
+        "local_hostname": "ip-10-0-1-42",
+        "tags": {
+          "Name": "reports-dev-01",
+          "Environment": "dev"
+        },
+        "tags_available": true
       }
     }
   },
