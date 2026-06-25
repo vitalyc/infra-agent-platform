@@ -1,0 +1,51 @@
+{
+  "_comment": "Captured shape from a Windows dev workstation (not EC2). See heartbeat-payload.md for EC2 capture steps.",
+  "agent_id": "PapaPC",
+  "host_facts": {
+    "commands_platform": "win",
+    "os_family": "windows",
+    "os": "win32",
+    "arch": "x64",
+    "hostname": "PapaPC",
+    "agent_version": "0.1.0",
+    "network": {
+      "interfaces": [
+        {
+          "interface": "Wi-Fi",
+          "address": "192.168.68.64"
+        }
+      ],
+      "primary_ip": "192.168.68.64",
+      "ec2": null
+    }
+  },
+  "host_status": {
+    "health": {
+      "status": "ok"
+    },
+    "uptime_seconds": 3600,
+    "system": {
+      "collected_at": "2026-06-25T14:03:24.054Z",
+      "cpu_percent": 23,
+      "memory": {
+        "total_bytes": 68316733440,
+        "free_bytes": 33252384768,
+        "used_bytes": 35064348672
+      },
+      "disk": [
+        {
+          "mount": "C:",
+          "total_bytes": 1008083136512,
+          "free_bytes": 735881601024,
+          "used_bytes": 272201535488
+        }
+      ]
+    },
+    "log_upload": {
+      "mode": "s3",
+      "last_run": null,
+      "last_error": null
+    }
+  },
+  "service_instances": []
+}

@@ -8,6 +8,7 @@ const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
 const { runPackageCommandJob } = require("./packageCommandJobRunner");
 const { LocalUiBridge } = require("./localUiBridge");
+const hostMetrics = require("./hostMetrics");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -296,11 +297,9 @@ async function main() {
     }
   }
 
-  const commandsPlatform = require("./commandsPlatform");
-  const hostFacts = commandsPlatform.detectLocalHostCommandsPlatform();
-
   let controlToken = null;
   let lastPushStatus = { enabled: Boolean(controlPlaneBaseUrl), enrolled: false, last_error: null, last_push_at: null };
+  let lastHeartbeatPayload = null;
 
   const logBucketRaw = config.LOG_UPLOAD_S3_BUCKET;
   const logUploadMode = String(config.LOG_UPLOAD_MODE || "s3").trim().toLowerCase();
@@ -395,6 +394,7 @@ async function main() {
   async function ensureEnrolled() {
     if (!controlPlaneBaseUrl) return;
     if (controlToken) return;
+    const hostFacts = await hostMetrics.buildHostFacts();
     const resp = await requestJson(
       "POST",
       `${controlPlaneBaseUrl}/api/v1/agents/enroll`,
@@ -410,11 +410,19 @@ async function main() {
     lastPushStatus.enrolled = true;
   }
 
-  async function pushInventoryTick() {
-    if (!controlPlaneBaseUrl) return;
-    try {
-      await ensureEnrolled();
-      const inventory = store.getInventorySnapshot(Date.now()).map((x) => ({
+  async function buildHeartbeatPayload() {
+    const snapshot = store.getInventorySnapshot(Date.now());
+    const pids = snapshot.map((x) => x.pid).filter((pid) => pid != null);
+    const [hostFacts, systemMetrics, processMetricsByPid] = await Promise.all([
+      hostMetrics.buildHostFacts(),
+      hostMetrics.collectSystemMetrics(),
+      hostMetrics.collectProcessMetrics(pids),
+    ]);
+
+    const serviceInstances = snapshot.map((x) => {
+      const processMetrics = hostMetrics.metricsForPid(processMetricsByPid, x.pid);
+      const appStartedAt = x.meta && x.meta.started_at ? x.meta.started_at : null;
+      return {
         service_type: x.service_type,
         instance_key: x.instance_key,
         version: x.version,
@@ -432,27 +440,40 @@ async function main() {
           x.meta && x.meta.safe_config && typeof x.meta.safe_config === "object"
             ? x.meta.safe_config
             : (x.meta && x.meta.meta && x.meta.meta.safe_config && typeof x.meta.meta.safe_config === "object" ? x.meta.meta.safe_config : {}),
-        last_started_at: x.meta && x.meta.started_at ? x.meta.started_at : null,
-      }));
+        last_started_at: processMetrics && processMetrics.started_at ? processMetrics.started_at : appStartedAt,
+        process_metrics: processMetrics || undefined,
+      };
+    });
+
+    return {
+      agent_id: agentId,
+      host_facts: hostFacts,
+      host_status: {
+        health: { status: "ok" },
+        uptime_seconds: Math.floor(process.uptime()),
+        system: systemMetrics,
+        log_upload: {
+          mode: logUploadMode,
+          last_run: logUploader.lastRun || null,
+          last_error: logUploader.lastError || null,
+        },
+      },
+      service_instances: serviceInstances,
+    };
+  }
+
+  async function pushInventoryTick() {
+    if (!controlPlaneBaseUrl) return;
+    try {
+      await ensureEnrolled();
+      const payload = await buildHeartbeatPayload();
+      lastHeartbeatPayload = payload;
 
       const hbResp = await requestJson(
         "POST",
         `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/heartbeat`,
         controlToken,
-        {
-          agent_id: agentId,
-          host_facts: hostFacts,
-          host_status: {
-            health: { status: "ok" },
-            uptime_seconds: Math.floor(process.uptime()),
-            log_upload: {
-              mode: logUploadMode,
-              last_run: logUploader.lastRun || null,
-              last_error: logUploader.lastError || null,
-            },
-          },
-          service_instances: inventory,
-        },
+        payload,
         controlPlaneTimeoutMs,
       );
       if (hbResp && hbResp.control_token) {
@@ -617,6 +638,15 @@ async function main() {
           max_upload_bytes: logMaxBytes,
           last_run: logUploader.lastRun,
           last_error: logUploader.lastError,
+        });
+      }
+      if (method === "GET" && pathname === "/v1/debug/heartbeat-payload") {
+        const payload = await buildHeartbeatPayload();
+        return sendJson(res, 200, {
+          payload,
+          last_pushed_at: lastPushStatus.last_push_at,
+          note: "Same JSON body as POST /api/v1/agents/{agent_id}/heartbeat on control-plane",
+          server_time: new Date().toISOString(),
         });
       }
 
