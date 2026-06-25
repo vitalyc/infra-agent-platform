@@ -1,0 +1,137 @@
+# agent-service heartbeat payload
+
+This document describes the JSON body that `agent-service` sends to control-plane on each inventory push:
+
+`POST {CONTROL_PLANE_BASE_URL}/api/v1/agents/{agent_id}/heartbeat`
+
+Samples are stored under [`samples/`](samples/).
+
+| File | Source |
+|------|--------|
+| [`heartbeat-payload.ec2.example.json`](samples/heartbeat-payload.ec2.example.json) | **Replace with a real capture** from an EC2 host (see below) |
+| [`heartbeat-payload.windows-local.example.json`](samples/heartbeat-payload.windows-local.example.json) | Dev workstation (Windows) reference |
+
+## Top-level shape
+
+```json
+{
+  "agent_id": "i-0abc123def4567890",
+  "host_facts": { },
+  "host_status": { },
+  "service_instances": [ ]
+}
+```
+
+### `host_facts`
+
+Static-ish host identity and network (refreshed each heartbeat).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `commands_platform` | string | `AL2023` or `win` |
+| `os_family` | string | `linux` or `windows` |
+| `os` | string | `process.platform` (`linux`, `win32`, …) |
+| `arch` | string | `process.arch` |
+| `hostname` | string | `os.hostname()` |
+| `agent_version` | string | From `agent-service/package.json` |
+| `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address }` |
+| `network.primary_ip` | string \| null | First interface address |
+| `network.ec2` | object \| null | EC2 instance metadata when running on AWS |
+
+### `host_status`
+
+Agent health and live system metrics.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `health.status` | string | Agent self-health (`ok`) |
+| `uptime_seconds` | number | **Agent process** uptime |
+| `system` | object | CPU, memory, disk (see sample) |
+| `log_upload` | object | Log uploader mode and last run |
+
+`system.cpu_percent` and per-process `cpu_percent` are `null` on the first sample after agent start; normal values appear from the second heartbeat (~5s later).
+
+### `service_instances[]`
+
+One row per registered/discovered application instance.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `service_type`, `instance_key` | string | Instance identity |
+| `version`, `pid` | string \| number | App version and OS PID |
+| `tags`, `group`, `links` | object/array | App metadata |
+| `last_started_at` | ISO string \| null | Process start time (OS or app `started_at`) |
+| `process_metrics` | object \| undefined | CPU, memory, uptime for `pid` |
+
+> Control-plane currently persists `host_facts` and `host_status` but **drops** `process_metrics`, `counters`, `health`, and `last_started_at` on service rows until ingest is extended for the new UI.
+
+---
+
+## How to capture a real payload from EC2
+
+### Recommended: debug endpoint on the instance
+
+After deploying the updated `agent-service`, SSH to the EC2 instance and run:
+
+```bash
+# Default local API port
+curl -sS http://127.0.0.1:42873/v1/debug/heartbeat-payload | jq .
+```
+
+Save only the inner `payload` object (that is what the agent POSTs):
+
+```bash
+curl -sS http://127.0.0.1:42873/v1/debug/heartbeat-payload \
+  | jq '.payload' \
+  > /tmp/heartbeat-payload.ec2.json
+```
+
+Copy the file to your workstation and replace the repo sample:
+
+```bash
+scp ec2-user@<instance>:/tmp/heartbeat-payload.ec2.json \
+  agent-service/docs/samples/heartbeat-payload.ec2.example.json
+```
+
+**Tips**
+
+- Run **twice** with ~6s between calls if you need non-null `cpu_percent` values.
+- Ensure at least one app is registered (or process discovery enabled) so `service_instances` is non-empty.
+- The endpoint is loopback-only; you must run `curl` on the host (or use SSH port-forward).
+- `agent_id` on EC2 is usually the instance id (`i-…`) unless `AGENT_ID` is set in env.
+
+### Alternative: partial data from control-plane state
+
+If the agent already heartbeats to control-plane, the server stores a **subset** of the payload in `data/control-plane-state.json`:
+
+```bash
+jq '.agents["i-YOUR_INSTANCE_ID"] | { host_facts, host_status }' data/control-plane-state.json
+```
+
+This does **not** include full `service_instances` with `process_metrics`. Use the debug endpoint for a complete sample.
+
+### Alternative: control-plane hosts API
+
+```bash
+curl -sS http://<control-plane>/api/v1/hosts/list | jq '.hosts[] | select(.agent_id=="i-…") | { host_facts, log_upload_status }'
+```
+
+Same limitation: no per-service `process_metrics`.
+
+---
+
+## Enroll payload (first contact)
+
+On first start, the agent also sends `host_facts` (without `host_status` / `service_instances`) to:
+
+`POST {CONTROL_PLANE_BASE_URL}/api/v1/agents/enroll`
+
+```json
+{
+  "agent_id": "i-0abc123def4567890",
+  "host_facts": { },
+  "public_key_fingerprint": null
+}
+```
+
+Use `jq '.payload.host_facts'` from the debug endpoint for the current `host_facts` shape on a live host.

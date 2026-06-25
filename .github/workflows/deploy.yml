@@ -9,7 +9,7 @@ on:
       environment:
         description: "Logical deploy target (e.g. dev) — used for S3 prefix and tag:environment, not a GitHub Environment"
         required: false
-        default: dev
+        default: ""
 
 concurrency:
   group: deploy-infra-agent-${{ github.ref_name }}
@@ -24,8 +24,6 @@ env:
   S3_BUCKET: deployment-storage-988025273188-us-east-1-an
   AWS_REGION: us-east-1
   APP_NAME: infra-agent-platform
-  # SSM target when EC2_INSTANCE_ID / EC2_NAME_TAG are not set on the GitHub environment
-  EC2_APP_TAG: tgi-portal
 
 jobs:
   resolve-env:
@@ -52,14 +50,11 @@ jobs:
   build-and-deploy:
     needs: resolve-env
     runs-on: ubuntu-latest
-    # return next line when env will be avalible
-    # environment: ${{ needs.resolve-env.outputs.env_name }}
-
-    # No `environment:` key — uses repository Variables until a GitHub Environment (e.g. dev) exists.
-    # When environments are available, add: environment: ${{ needs.resolve-env.outputs.env_name }}
+    environment: ${{ needs.resolve-env.outputs.env_name }}
     timeout-minutes: 30
     env:
-      ENV_NAME: ${{ needs.resolve-env.outputs.env_name }}
+      ENV_NAME: ${{ vars.DEPLOY_TARGET_ENV || needs.resolve-env.outputs.env_name }}
+      EC2_APP_TAG: ${{ vars.EC2_APP_TAG }}
 
     steps:
       - uses: actions/checkout@v4
@@ -118,10 +113,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "Target resolution priority: EC2_INSTANCE_ID -> EC2_NAME_TAG -> tag:app=$EC2_APP_TAG + tag:environment=$ENV_NAME"
+
           if [ -n "$EC2_INSTANCE_ID" ]; then
             IDS="${EC2_INSTANCE_ID//[[:space:]]/}"
             echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
             echo "Using EC2_INSTANCE_ID from repository variables (${IDS//,/, })"
+            echo "Note: EC2_INSTANCE_ID overrides tag-based discovery. Clear this variable to deploy by tags."
             exit 0
           fi
 
