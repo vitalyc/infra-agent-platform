@@ -1,0 +1,100 @@
+/** Shipped Hosts view presets (read-only in UI). */
+
+const HOSTS_SEED_PRESETS = {
+  all: {
+    id: "all",
+    title: "All Hosts",
+    ownerUserId: "system",
+    pageType: "hosts",
+    filters: {},
+    columns: ["status", "hostName", "os", "cpu", "mem", "disk", "gpu", "services", "alerts", "lastSeen", "agentVer"],
+    sorting: [{ id: "hostName", desc: false }],
+    expandedRow: { defaultTab: "services" },
+    readOnly: true,
+  },
+  "renderbox-nodes": {
+    id: "renderbox-nodes",
+    title: "RenderBox Nodes",
+    ownerUserId: "system",
+    pageType: "hosts",
+    filters: { products: ["renderbox"] },
+    columns: ["status", "hostName", "os", "cpu", "mem", "gpu", "services", "lastSeen"],
+    sorting: [{ id: "hostName", desc: false }],
+    expandedRow: { defaultTab: "services" },
+    readOnly: true,
+  },
+  "bb-machines": {
+    id: "bb-machines",
+    title: "BB Machines",
+    ownerUserId: "system",
+    pageType: "hosts",
+    filters: { products: ["renderbox", "highlights"] },
+    columns: ["status", "hostName", "gpu", "services", "alerts", "lastSeen"],
+    sorting: [{ id: "hostName", desc: false }],
+    expandedRow: { defaultTab: "services" },
+    readOnly: true,
+  },
+};
+
+const HOSTS_COLUMN_IDS = [
+  "status",
+  "hostName",
+  "os",
+  "cpu",
+  "mem",
+  "disk",
+  "gpu",
+  "services",
+  "alerts",
+  "lastSeen",
+  "agentVer",
+];
+
+function slugifyViewTitle(title) {
+  const base = String(title || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9-]/g, "");
+  return base || "view";
+}
+
+function normalizeHostsViewPayload(payload, ownerUserId, existing) {
+  const prev = existing && typeof existing === "object" ? existing : {};
+  const body = payload && typeof payload === "object" ? payload : {};
+  const title = String(body.title != null ? body.title : prev.title || "").trim();
+  if (!title) throw new Error("view_title_required");
+
+  const filters = body.filters && typeof body.filters === "object" ? body.filters : prev.filters || {};
+  const columnsRaw = Array.isArray(body.columns) ? body.columns : prev.columns || HOSTS_SEED_PRESETS.all.columns;
+  const columns = columnsRaw.map((c) => String(c)).filter((c) => HOSTS_COLUMN_IDS.includes(c));
+  if (!columns.length) throw new Error("view_columns_required");
+
+  const sorting = Array.isArray(body.sorting) ? body.sorting : prev.sorting || [];
+  const expandedRow =
+    body.expandedRow && typeof body.expandedRow === "object"
+      ? body.expandedRow
+      : prev.expandedRow || { defaultTab: "services" };
+
+  const now = new Date().toISOString();
+  return {
+    id: String(body.id || prev.id || slugifyViewTitle(title)),
+    title,
+    ownerUserId: String(ownerUserId || prev.ownerUserId || ""),
+    pageType: "hosts",
+    filters,
+    columns,
+    sorting,
+    expandedRow,
+    createdAt: prev.createdAt || now,
+    updatedAt: now,
+    readOnly: false,
+  };
+}
+
+module.exports = {
+  HOSTS_SEED_PRESETS,
+  HOSTS_COLUMN_IDS,
+  slugifyViewTitle,
+  normalizeHostsViewPayload,
+};

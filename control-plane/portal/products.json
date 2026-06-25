@@ -1,0 +1,12 @@
+{
+  "products": [
+    {
+      "id": "hbs-hosts-pilot",
+      "label": "HBS Hosts (pilot)",
+      "route": "/products/hbs-hosts",
+      "element": "vo-hbs-hosts",
+      "bundle": "/products/hbs-hosts/index.js",
+      "devBundle": "http://localhost:5176/src/hbs-hosts-page.js"
+    }
+  ]
+}

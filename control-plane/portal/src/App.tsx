@@ -1,0 +1,110 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import {
+  fetchAuthMe,
+  fetchHostsViews,
+  fetchProducts,
+  type AuthSession,
+  type HostsView,
+  type ProductRegistryEntry,
+} from "./api/client";
+import { Shell } from "./components/Shell";
+import { HostsPage } from "./pages/HostsPage";
+import { JobsPage } from "./pages/JobsPage";
+import { LogsPage } from "./pages/LogsPage";
+import { ProductPage } from "./pages/ProductPage";
+import { ServicesPage } from "./pages/ServicesPage";
+
+const LAST_HOSTS_VIEW_KEY = "portal.lastHostsViewId";
+
+export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [hostViews, setHostViews] = useState<HostsView[]>([]);
+  const [products, setProducts] = useState<ProductRegistryEntry[]>([]);
+  const [bootError, setBootError] = useState<string | null>(null);
+
+  const reloadViews = useCallback(async () => {
+    const views = await fetchHostsViews();
+    setHostViews(views.views);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [me, views, productResp] = await Promise.all([fetchAuthMe(), fetchHostsViews(), fetchProducts()]);
+        setSession(me);
+        setHostViews(views.views);
+        setProducts(productResp.products || []);
+      } catch (e) {
+        setBootError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+  }, []);
+
+  async function handleLogout() {
+    await fetch("/auth/logout", { method: "POST", credentials: "include" });
+    window.location.href = "/login";
+  }
+
+  if (bootError) {
+    return <div className="p-6 text-red-400">Boot failed: {bootError}</div>;
+  }
+  if (!session) {
+    return <div className="p-6 text-white/60">Loading portal…</div>;
+  }
+
+  return (
+    <Routes>
+      <Route
+        element={<Shell session={session} hostViews={hostViews} products={products} onLogout={handleLogout} />}
+      >
+        <Route index element={<DefaultHostsRedirect hostViews={hostViews} />} />
+        <Route path="hosts/:viewId" element={<HostsRoute hostViews={hostViews} onViewSaved={reloadViews} />} />
+        <Route path="services" element={<ServicesPage />} />
+        <Route path="logs" element={<LogsPage />} />
+        <Route path="jobs" element={<JobsPage />} />
+        <Route path="products/:productId" element={<ProductRoute products={products} scope={session.scope} />} />
+      </Route>
+    </Routes>
+  );
+}
+
+function DefaultHostsRedirect({ hostViews }: { hostViews: HostsView[] }) {
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem(LAST_HOSTS_VIEW_KEY) : null;
+  const target = saved && hostViews.some((v) => v.id === saved) ? saved : "all";
+  return <Navigate to={`/hosts/${target}`} replace />;
+}
+
+function HostsRoute({ hostViews, onViewSaved }: { hostViews: HostsView[]; onViewSaved: () => void }) {
+  const { viewId } = useParams();
+  const navigate = useNavigate();
+  const view = useMemo(() => hostViews.find((v) => v.id === viewId) || hostViews[0], [hostViews, viewId]);
+
+  useEffect(() => {
+    if (viewId && hostViews.some((v) => v.id === viewId)) {
+      localStorage.setItem(LAST_HOSTS_VIEW_KEY, viewId);
+    }
+  }, [viewId, hostViews]);
+
+  useEffect(() => {
+    if (viewId && !hostViews.some((v) => v.id === viewId) && hostViews.length) {
+      navigate(`/hosts/${hostViews[0].id}`, { replace: true });
+    }
+  }, [viewId, hostViews, navigate]);
+
+  if (!view) return <div className="text-white/50">No host views configured.</div>;
+  return <HostsPage view={view} onViewSaved={onViewSaved} />;
+}
+
+function ProductRoute({
+  products,
+  scope,
+}: {
+  products: ProductRegistryEntry[];
+  scope: AuthSession["scope"];
+}) {
+  const { productId } = useParams();
+  const product = products.find((p) => p.id === productId || p.route.endsWith(`/${productId}`));
+  if (!product) return <div className="text-white/50">Unknown product plugin.</div>;
+  return <ProductPage product={product} scope={scope} />;
+}

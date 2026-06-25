@@ -35,6 +35,22 @@ module.exports = loadConfig(process.env, {
   COGNITO_ADMIN_GROUP: t.string().default("control-plane"),
   COGNITO_COOKIE_SECURE: t.bool().default(false),
   CONTROL_PLANE_AUTH_VERBOSE: t.bool().default(false),
+  /** Log /api/* and /auth/* requests with status and duration (ms). */
+  CONTROL_PLANE_API_LOG: t.bool().default(true),
+  /** Include agent heartbeat POSTs in API request logs (noisy when enabled). */
+  CONTROL_PLANE_API_LOG_HEARTBEAT: t.bool().default(false),
+  /**
+   * Portal origin for auth-service (e.g. https://dev.tgi-portal.com).
+   * @tgitech/auth-service-client calls {origin}/auth/login, {origin}/auth/me, etc.
+   * A trailing /auth suffix is stripped automatically.
+   */
+  AUTH_SERVICE_BASE_URL: t.string().optional(),
+  /** X-Product-Id header for auth-service /me and product RBAC (default: control-plane). */
+  AUTH_SERVICE_PRODUCT_ID: t.string().default("control-plane"),
+  /** Internal JWT issuer (default: {AUTH_SERVICE_BASE_URL}/auth). */
+  AUTH_SERVICE_ISSUER: t.string().optional(),
+  /** Internal JWT audience (auth-service default: platform-services). */
+  AUTH_SERVICE_AUDIENCE: t.string().default("platform-services"),
 }, {
   trimStrings: true,
   sources: dotenvInfo.sources,
