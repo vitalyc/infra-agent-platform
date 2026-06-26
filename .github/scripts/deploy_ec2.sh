@@ -2,7 +2,9 @@
 set -euo pipefail
 
 APP_NAME="${APP_NAME:-infra-agent-service}"
-BASE_DIR="/opt/infra-agent"
+INSTALL_ROOT="${INSTALL_ROOT:-/opt/infra-agent}"
+SERVICE_DIR="${SERVICE_DIR:-agent-service}"
+BASE_DIR="$INSTALL_ROOT"
 RELEASES_DIR="$BASE_DIR/releases"
 SHARED_DIR="$BASE_DIR/shared"
 
@@ -41,7 +43,7 @@ tar -xzf "$TARBALL_PATH" -C "$NEW_DIR" --no-same-owner
 
 mkdir -p "$SHARED_DIR/logs"
 
-ln -sfn "$SHARED_DIR/.env" "$NEW_DIR/agent-service/.env" || true
+ln -sfn "$SHARED_DIR/.env" "$NEW_DIR/$SERVICE_DIR/.env" || true
 
 cp "$ECOSYSTEM" "$SHARED_DIR/ecosystem.config.cjs"
 

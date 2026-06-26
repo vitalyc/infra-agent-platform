@@ -189,6 +189,8 @@ jobs:
             "chmod +x /tmp/deploy_ec2.sh"
             "runuser -l ec2-user -c 'bash -lc \"
               APP_NAME=infra-agent-service \
+              INSTALL_ROOT=/opt/infra-agent \
+              SERVICE_DIR=agent-service \
               RELEASE_VERSION=$RELEASE_VERSION \
               TARBALL_PATH=/tmp/release.tgz \
               TARBALL_SHA=/tmp/release.tgz.sha256 \

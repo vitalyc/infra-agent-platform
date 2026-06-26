@@ -1,0 +1,235 @@
+name: Deploy control-plane
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Logical deploy target (e.g. dev) — used for S3 prefix, not a GitHub Environment"
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy-control-plane-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  id-token: write
+  contents: read
+  packages: read
+
+env:
+  S3_BUCKET: deployment-storage-988025273188-us-east-1-an
+  AWS_REGION: us-east-1
+  APP_NAME: control-plane
+
+jobs:
+  resolve-env:
+    runs-on: ubuntu-latest
+    outputs:
+      env_name: ${{ steps.env.outputs.name }}
+    steps:
+      - name: Resolve target environment
+        id: env
+        env:
+          DEPLOY_TARGET_ENV: ${{ vars.DEPLOY_TARGET_ENV }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.environment }}" ]; then
+            NAME="${{ inputs.environment }}"
+          elif [ -n "${DEPLOY_TARGET_ENV}" ]; then
+            NAME="${DEPLOY_TARGET_ENV}"
+          else
+            NAME="${GITHUB_REF_NAME#deploy-}"
+          fi
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "Target env (logical): ${NAME}"
+
+  build-and-deploy:
+    needs: resolve-env
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.env_name }}
+    timeout-minutes: 45
+    env:
+      ENV_NAME: ${{ vars.DEPLOY_TARGET_ENV || needs.resolve-env.outputs.env_name }}
+      PLANE_INSTANCE_ID: ${{ vars.PLANE_INSTANCE_ID }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            control-plane/package-lock.json
+            control-plane/portal/package-lock.json
+            control-plane/products/hbs-hosts/package-lock.json
+
+      - name: Compute release version
+        id: ver
+        run: |
+          BASE="0.1.0"
+          if [ -f control-plane/package.json ]; then
+            BASE=$(node -p "require('./control-plane/package.json').version")
+          fi
+          VERSION="${BASE}.${{ github.run_number }}"
+          echo "release_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Configure npm (GitHub Packages @tgitech)
+        working-directory: control-plane
+        run: |
+          {
+            echo "@tgitech:registry=https://npm.pkg.github.com"
+            echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}"
+          } > .npmrc.ci
+
+      - name: Build release tarball
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ github.workspace }}/control-plane/.npmrc.ci
+        run: |
+          chmod +x deploy/build-artifact-control-plane.sh
+          RELEASE_VERSION="${{ steps.ver.outputs.release_version }}" \
+          OUT_FORMAT=tgz \
+          ./deploy/build-artifact-control-plane.sh
+          mv dist/release-control-plane.tgz release.tgz
+          sha256sum release.tgz > release.tgz.sha256
+
+      - name: Validate deploy configuration
+        env:
+          AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          PLANE_INSTANCE_ID: ${{ vars.PLANE_INSTANCE_ID }}
+        run: |
+          if [ -z "$AWS_ROLE" ]; then
+            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is not set."
+            exit 1
+          fi
+          if [ -z "$PLANE_INSTANCE_ID" ]; then
+            echo "::error::Repository variable PLANE_INSTANCE_ID is not set (control-plane EC2 instance id)."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: control-plane-deploy-${{ github.run_id }}
+
+      - name: Resolve EC2 instances
+        id: ec2
+        env:
+          PLANE_INSTANCE_ID: ${{ vars.PLANE_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          IDS="${PLANE_INSTANCE_ID//[[:space:]]/}"
+          echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
+          echo "Using PLANE_INSTANCE_ID: ${IDS//,/, }"
+
+      - name: Compute S3 prefix
+        id: s3
+        run: |
+          PREFIX="${APP_NAME}/${ENV_NAME}/${{ steps.ver.outputs.release_version }}"
+          echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+          echo "S3 prefix: $PREFIX"
+
+      - name: Upload to S3
+        run: |
+          P="s3://$S3_BUCKET/${{ steps.s3.outputs.prefix }}"
+          aws s3 cp release.tgz "$P/release.tgz"
+          aws s3 cp release.tgz.sha256 "$P/release.tgz.sha256"
+          aws s3 cp .github/scripts/ecosystem.control-plane.config.cjs "$P/ecosystem.config.cjs"
+          aws s3 cp .github/scripts/deploy_ec2.sh "$P/deploy_ec2.sh"
+
+      - name: Deploy via SSM
+        id: deploy
+        env:
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
+          PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S3_PREFIX: ${{ steps.s3.outputs.prefix }}
+          CONTROL_PLANE_PORT: ${{ vars.CONTROL_PLANE_PORT }}
+        run: |
+          set -euo pipefail
+          CONTROL_PLANE_PORT="${CONTROL_PLANE_PORT:-8090}"
+          HEALTH_URL="http://127.0.0.1:${CONTROL_PLANE_PORT}/health"
+
+          SSM_COMMANDS=(
+            "set -euo pipefail"
+            "mkdir -p /opt/control-plane/releases /opt/control-plane/shared/logs /opt/control-plane/shared/data"
+            "chown -R ec2-user:ec2-user /opt/control-plane"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz           /tmp/release.tgz"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz.sha256    /tmp/release.tgz.sha256"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/ecosystem.config.cjs  /tmp/ecosystem.config.cjs"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/deploy_ec2.sh         /tmp/deploy_ec2.sh"
+            "chmod +x /tmp/deploy_ec2.sh"
+            "runuser -l ec2-user -c 'bash -lc \"
+              APP_NAME=infra-control-plane \
+              INSTALL_ROOT=/opt/control-plane \
+              SERVICE_DIR=control-plane \
+              RELEASE_VERSION=$RELEASE_VERSION \
+              TARBALL_PATH=/tmp/release.tgz \
+              TARBALL_SHA=/tmp/release.tgz.sha256 \
+              ECOSYSTEM=/tmp/ecosystem.config.cjs \
+              KEEP_RELEASES=10 \
+              HEALTH_URL=$HEALTH_URL \
+              PIPELINE=$PIPELINE \
+              bash /tmp/deploy_ec2.sh
+            \"'"
+            "rm -f /tmp/release.tgz /tmp/release.tgz.sha256 /tmp/ecosystem.config.cjs /tmp/deploy_ec2.sh || true"
+            "echo Current: \$(readlink -f /opt/control-plane/current 2>/dev/null || echo N/A)"
+            "runuser -l ec2-user -c 'pm2 ls || true'"
+          )
+
+          COMMANDS_JSON=$(printf '%s\n' "${SSM_COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${ID_ARR[@]}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy control-plane $RELEASE_VERSION" \
+            --timeout-seconds 900 \
+            --max-concurrency "1" \
+            --max-errors "0" \
+            --parameters "$COMMANDS_JSON" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM CommandId: $COMMAND_ID (${#ID_ARR[@]} instance(s))"
+
+      - name: Wait for SSM deploy and show output
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          FAIL=0
+
+          for IID in "${ID_ARR[@]}"; do
+            echo "===== $IID ====="
+            set +e
+            aws ssm wait command-executed \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$IID"
+            set -e
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$IID" \
+              --output json)
+
+            STATUS=$(echo "$RESULT" | jq -r '.Status')
+            echo "Status: $STATUS"
+            echo "----- STDOUT -----"
+            echo "$RESULT" | jq -r '.StandardOutputContent'
+            echo "----- STDERR -----"
+            echo "$RESULT" | jq -r '.StandardErrorContent'
+            if [ "$STATUS" != "Success" ]; then
+              FAIL=1
+            fi
+          done
+
+          if [ "$FAIL" -ne 0 ]; then
+            exit 1
+          fi
