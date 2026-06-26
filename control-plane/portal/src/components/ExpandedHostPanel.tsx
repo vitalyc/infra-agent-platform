@@ -1,0 +1,269 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  fetchHostJobs,
+  fetchHostServices,
+  fetchJob,
+  type HostListItem,
+  type JobSnapshot,
+  type ServiceListItem,
+} from "../api/client";
+import { ServiceInstanceTable } from "./ServiceInstanceTable";
+import { formatJobWhen, jobStatusClass, jobTitle } from "../lib/jobFormat";
+import { formatRelativeTime } from "../lib/hostUi";
+import { buildPortalHostLogsUrl } from "../lib/logsUrl";
+import { cn } from "../lib/statusUi";
+
+function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
+  const [selectedId, setSelectedId] = useState<string | null>(jobs[0]?.job_id ?? null);
+  const [detail, setDetail] = useState<JobSnapshot | null>(null);
+
+  useEffect(() => {
+    setSelectedId(jobs[0]?.job_id ?? null);
+  }, [jobs]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setDetail(null);
+      return;
+    }
+    let cancelled = false;
+    fetchJob(selectedId)
+      .then((d) => {
+        if (!cancelled) setDetail(d.job);
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(jobs.find((j) => j.job_id === selectedId) ?? null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, jobs]);
+
+  const active = detail ?? jobs.find((j) => j.job_id === selectedId) ?? null;
+
+  return (
+    <div className="flex gap-3" style={{ minHeight: 260 }}>
+      <div className="w-56 shrink-0 rounded-md border border-border/50 overflow-y-auto bg-[#060910] max-h-72">
+        {jobs.map((job) => {
+          const isActive = selectedId === job.job_id;
+          const failed = ["failed", "timed_out", "rejected"].includes(job.status);
+          return (
+            <button
+              key={job.job_id}
+              type="button"
+              onClick={() => setSelectedId(job.job_id)}
+              className={cn(
+                "w-full text-left px-3 py-2.5 border-b border-border/30 transition-all hover:bg-white/5 relative",
+                isActive && "bg-primary/10 border-l-2 border-l-primary",
+              )}
+            >
+              <div className="flex items-center gap-1.5 mb-0.5">
+                <span className={cn("w-2 h-2 rounded-full shrink-0", failed ? "bg-red-500" : "bg-emerald-500")} />
+                <span className={cn("text-[11px] font-semibold font-mono truncate", isActive ? "text-primary" : "text-foreground")}>
+                  {jobTitle(job)}
+                </span>
+              </div>
+              <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/50 flex gap-1.5">
+                <span>{job.job_id}</span>
+                <span>·</span>
+                <span className={failed ? "text-red-400/70" : "text-emerald-400/70"}>{job.status}</span>
+              </div>
+              <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/40">
+                {formatJobWhen(job.updated_at || job.created_at)}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex-1 min-w-0 rounded-md border border-border/50 overflow-hidden bg-[#050810] flex flex-col max-h-72">
+        {active ? (
+          <>
+            <div className="px-3 py-2 border-b border-border/40 shrink-0">
+              <div className="text-[11px] font-mono font-semibold text-foreground">{jobTitle(active)}</div>
+              <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-muted-foreground/60 flex-wrap">
+                <span className={cn("inline-flex px-1.5 py-0.5 rounded border uppercase", jobStatusClass(active.status))}>
+                  {active.status}
+                </span>
+                <span>·</span>
+                <span>{active.job_id}</span>
+                <span>·</span>
+                <span>{formatJobWhen(active.updated_at || active.created_at)}</span>
+              </div>
+            </div>
+            <pre className="flex-1 overflow-y-auto p-3 font-mono text-[10px] leading-relaxed text-muted-foreground/80 whitespace-pre-wrap m-0">
+              {active.log_text?.trim() || "No log output for this job."}
+            </pre>
+          </>
+        ) : (
+          <div className="p-3 text-xs text-muted-foreground/40 font-mono">Select a job</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type ExpandedHostPanelProps = {
+  host: HostListItem;
+  defaultTab: "services" | "jobs";
+};
+
+export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) {
+  const [tab, setTab] = useState<"services" | "jobs">(defaultTab);
+  const [services, setServices] = useState<ServiceListItem[] | null>(null);
+  const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const agentId = host.agent_id;
+  const hostname = host.display_hostname || host.agent_id;
+
+  const reloadServices = () => {
+    fetchHostServices(agentId)
+      .then((svc) => {
+        setServices(svc.services);
+        setError(null);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [svc, jobResp] = await Promise.all([fetchHostServices(agentId), fetchHostJobs(agentId)]);
+        if (!cancelled) {
+          setServices(svc.services);
+          setJobs(jobResp.jobs);
+          setError(null);
+        }
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
+  const serviceCount = services?.length ?? 0;
+  const jobCount = jobs?.length ?? 0;
+  const hasFailedJobs = jobs?.some((j) => ["failed", "timed_out", "rejected"].includes(j.status)) ?? false;
+
+  return (
+    <div className="bg-[#080c16] border-t border-border/30">
+      <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
+          <span className="text-xs font-mono text-primary">{agentId}</span>
+          <span className="text-[10px] text-muted-foreground/40">({hostname})</span>
+          {host.os_family && (
+            <span className="text-[10px] font-mono text-muted-foreground/50 border border-border/40 rounded px-1.5 py-0.5">
+              {host.os_family}
+            </span>
+          )}
+          {host.agent_version && (
+            <span className="text-[10px] font-mono text-muted-foreground/50">
+              agent {host.agent_version}
+            </span>
+          )}
+          {host.last_seen_at && (
+            <span className="text-[10px] font-mono text-muted-foreground/40">
+              seen {formatRelativeTime(host.last_seen_at)}
+            </span>
+          )}
+
+          <div className="flex items-center ml-1 border border-border/50 rounded-md overflow-hidden text-[11px] font-mono shrink-0">
+            <button
+              type="button"
+              onClick={() => setTab("services")}
+              className={cn(
+                "px-2.5 py-1 transition-colors",
+                tab === "services" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Services
+              {serviceCount > 0 && <span className="ml-1 opacity-60">({serviceCount})</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("jobs")}
+              className={cn(
+                "px-2.5 py-1 border-l border-border/50 transition-colors",
+                tab === "jobs" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Job History
+              {jobCount > 0 && <span className="ml-1 opacity-60">({jobCount})</span>}
+              {hasFailedJobs && <span className="ml-1 text-red-400">●</span>}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          <button
+            type="button"
+            disabled
+            title="Phase 1 — coming soon"
+            className="px-2.5 py-1 text-[11px] font-mono bg-primary/20 border border-primary/30 rounded text-primary/50 cursor-not-allowed"
+          >
+            ↑ Deploy Package
+          </button>
+          <Link
+            to={buildPortalHostLogsUrl(agentId)}
+            className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded hover:bg-muted/60 transition-colors text-muted-foreground hover:text-foreground no-underline"
+          >
+            View Logs
+          </Link>
+          <button
+            type="button"
+            disabled
+            title="Phase 1 — coming soon"
+            className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded text-muted-foreground/40 cursor-not-allowed"
+          >
+            Refresh Agent
+          </button>
+          <button
+            type="button"
+            disabled
+            title="Phase 1 — coming soon"
+            className="px-2.5 py-1 text-[11px] font-mono bg-red-950/40 border border-red-800/40 rounded text-red-400/50 cursor-not-allowed"
+          >
+            Restart Host
+          </button>
+        </div>
+      </div>
+
+      <div className="px-4 pb-3">
+        {error && <div className="text-sm text-red-400 mb-2">{error}</div>}
+
+        {tab === "services" && (
+          <>
+            {services === null && <div className="text-xs text-muted-foreground/40 font-mono py-3">Loading…</div>}
+            {services && services.length === 0 && (
+              <div className="text-xs text-muted-foreground/40 font-mono py-3">No services registered on this host.</div>
+            )}
+            {services && services.length > 0 && (
+              <ServiceInstanceTable
+                rows={services}
+                hideHost
+                embedded
+                emptyMessage="No services on this host."
+                onServiceChanged={reloadServices}
+              />
+            )}
+          </>
+        )}
+
+        {tab === "jobs" && (
+          <>
+            {jobs === null && <div className="text-xs text-muted-foreground/40 font-mono py-3">Loading…</div>}
+            {jobs && jobs.length === 0 && (
+              <div className="text-xs text-muted-foreground/40 font-mono py-3">No deployment jobs found for this host.</div>
+            )}
+            {jobs && jobs.length > 0 && <HostJobHistory jobs={jobs} />}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

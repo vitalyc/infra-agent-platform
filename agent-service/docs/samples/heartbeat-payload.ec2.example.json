@@ -1,0 +1,87 @@
+{
+  "_comment": "PLACEHOLDER — replace with a real capture from EC2. See agent-service/docs/heartbeat-payload.md",
+  "agent_id": "i-0abc123def4567890",
+  "host_facts": {
+    "commands_platform": "AL2023",
+    "os_family": "linux",
+    "os": "linux",
+    "arch": "x64",
+    "hostname": "ip-10-0-1-42.ec2.internal",
+    "display_hostname": "reports-dev-01",
+    "agent_version": "0.1.0",
+    "network": {
+      "interfaces": [
+        {
+          "interface": "ens5",
+          "address": "10.0.1.42"
+        }
+      ],
+      "primary_ip": "10.0.1.42",
+      "ec2": {
+        "instance_id": "i-0abc123def4567890",
+        "private_ipv4": "10.0.1.42",
+        "public_ipv4": "203.0.113.10",
+        "region": "us-east-1",
+        "private_dns_hostname": "ip-10-0-1-42.ec2.internal",
+        "local_hostname": "ip-10-0-1-42",
+        "tags": {
+          "Name": "reports-dev-01",
+          "Environment": "dev"
+        },
+        "tags_available": true
+      }
+    }
+  },
+  "host_status": {
+    "health": {
+      "status": "ok"
+    },
+    "uptime_seconds": 86412,
+    "system": {
+      "collected_at": "2026-06-25T15:30:00.000Z",
+      "cpu_percent": 4.2,
+      "memory": {
+        "total_bytes": 8589934592,
+        "free_bytes": 4294967296,
+        "used_bytes": 4294967296
+      },
+      "disk": [
+        {
+          "mount": "/",
+          "total_bytes": 53687091200,
+          "free_bytes": 32212254720,
+          "used_bytes": 21474836480
+        }
+      ]
+    },
+    "log_upload": {
+      "mode": "s3",
+      "last_run": null,
+      "last_error": null
+    }
+  },
+  "service_instances": [
+    {
+      "service_type": "my-app",
+      "instance_key": "/opt/my-app",
+      "version": "1.0.0",
+      "pid": 1234,
+      "tags": {
+        "environment": "prod"
+      },
+      "install_root": "/opt/my-app",
+      "config_roots": [],
+      "config_files": [],
+      "log_targets": [],
+      "safe_config": {},
+      "last_started_at": "2026-06-25T08:00:00.000Z",
+      "process_metrics": {
+        "cpu_percent": 0.8,
+        "memory_bytes": 67108864,
+        "uptime_seconds": 27000,
+        "started_at": "2026-06-25T08:00:00.000Z",
+        "collected_at": "2026-06-25T15:30:00.000Z"
+      }
+    }
+  ]
+}

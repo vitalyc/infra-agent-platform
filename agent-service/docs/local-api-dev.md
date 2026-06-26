@@ -63,6 +63,7 @@ Tip for troubleshooting `http 500` in `control_plane` mode: control-plane now re
 - `POST http://127.0.0.1:42873/v1/app/unregister`
 - `GET  http://127.0.0.1:42873/v1/debug/inventory` (dev only)
 - `GET  http://127.0.0.1:42873/v1/debug/control-plane` (dev only)
+- `GET  http://127.0.0.1:42873/v1/debug/heartbeat-payload` (dev only — full control-plane heartbeat JSON; see [`heartbeat-payload.md`](heartbeat-payload.md))
 - `GET  http://127.0.0.1:42873/v1/debug/log-upload` (last S3 upload tick summary)
 - `GET  http://127.0.0.1:42873/health` (includes `config.safe` and `config.trace`)
 

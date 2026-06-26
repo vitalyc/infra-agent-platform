@@ -1,0 +1,338 @@
+export type PortalUser = {
+  id: string;
+  display_name: string;
+  email?: string | null;
+  groups?: string[];
+};
+
+export type PortalScope = {
+  environments: string[];
+  products: string[];
+};
+
+export type AuthSession = {
+  ok: boolean;
+  user: PortalUser;
+  scope: PortalScope;
+};
+
+export type HostListItem = {
+  agent_id: string;
+  display_hostname: string | null;
+  agent_status: string;
+  os_family: string | null;
+  commands_platform: string | null;
+  tags?: Record<string, unknown>;
+  products?: string[];
+  environments?: string[];
+  metrics: {
+    cpu_percent: number | null;
+    cpu_peak_percent?: number | null;
+    memory?: { used_bytes?: number; total_bytes?: number } | null;
+    memory_peak_percent?: number | null;
+    disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
+    collected_at?: string | null;
+  } | null;
+  gpu: null;
+  service_counts: { live: number; missing: number; dead: number };
+  last_seen_at: string | null;
+  agent_version: string | null;
+};
+
+export type ServiceLink = {
+  label?: string;
+  url: string;
+};
+
+export type ServiceListItem = {
+  host: string;
+  display_hostname: string | null;
+  host_tags: Record<string, unknown>;
+  service: string;
+  instance_key: string;
+  version: string | null;
+  pid: number | null;
+  tags: Record<string, unknown>;
+  group: Record<string, unknown>;
+  links: ServiceLink[];
+  environment: string | null;
+  install_root: string | null;
+  config_roots: string[];
+  config_files: string[];
+  log_targets: unknown[];
+  safe_config: Record<string, unknown>;
+  status: string;
+  heartbeat: string | null;
+  missing_since_at: string | null;
+  last_started_at: string | null;
+  process_metrics: {
+    cpu_percent?: number | null;
+    memory_bytes?: number | null;
+    uptime_seconds?: number | null;
+  } | null;
+  health: Record<string, unknown> | null;
+  counters: Record<string, unknown> | null;
+};
+
+export type HostsView = {
+  id: string;
+  title: string;
+  ownerUserId: string;
+  pageType: "hosts";
+  filters: Record<string, unknown>;
+  columns: string[];
+  sorting?: { id: string; desc: boolean }[];
+  expandedRow?: { defaultTab?: "services" | "jobs" };
+  readOnly?: boolean;
+};
+
+export type ServicesView = {
+  id: string;
+  title: string;
+  ownerUserId: string;
+  pageType: "services";
+  filters: Record<string, unknown>;
+  columns: string[];
+  sorting?: { id: string; desc: boolean }[];
+  readOnly?: boolean;
+};
+
+export type ProductRegistryEntry = {
+  id: string;
+  label: string;
+  route: string;
+  element: string;
+  bundle: string;
+  devBundle?: string;
+};
+
+export type JobSnapshot = {
+  job_id: string;
+  type?: string;
+  status: string;
+  command_ref?: string | null;
+  package_key?: string | null;
+  package_version?: string | null;
+  target_agent_ids?: string[];
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_log_at?: string | null;
+  stale?: boolean;
+  stale_reason?: string | null;
+  log_text?: string;
+  log_event_count?: number;
+  timeout_seconds?: number | null;
+  disruptive?: boolean;
+  entry?: { relative_path?: string; kind?: string };
+  package?: { package_key?: string; package_version?: string };
+};
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function tryRefreshSession(): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = fetch("/auth/refresh", { method: "POST", credentials: "include" })
+      .then((r) => r.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  let resp = await fetch(path, { credentials: "include", ...init });
+  if (resp.status === 401) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      resp = await fetch(path, { credentials: "include", ...init });
+    }
+  }
+  if (resp.status === 401) {
+    window.location.href = "/login";
+    throw new Error("unauthorized");
+  }
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(body.error || `http_${resp.status}`);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export function fetchAuthMe() {
+  return apiFetch<AuthSession>("/auth/me");
+}
+
+export function fetchHosts() {
+  return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
+}
+
+export function fetchHostServices(agentId: string) {
+  return apiFetch<{ services: ServiceListItem[] }>(`/api/v1/hosts/${encodeURIComponent(agentId)}/services`);
+}
+
+export function fetchHostJobs(agentId: string, limit = 50) {
+  return apiFetch<{ jobs: JobSnapshot[] }>(
+    `/api/v1/ui/agents/${encodeURIComponent(agentId)}/jobs?limit=${limit}`,
+  );
+}
+
+export function fetchHostsViews() {
+  return apiFetch<{ views: HostsView[] }>("/api/v1/ui/views?type=hosts");
+}
+
+export function fetchServicesViews() {
+  return apiFetch<{ views: ServicesView[] }>("/api/v1/ui/views?type=services");
+}
+
+export function fetchServices() {
+  return apiFetch<{ services: ServiceListItem[] }>("/api/v1/services/list");
+}
+
+export function fetchProducts() {
+  return apiFetch<{ products: ProductRegistryEntry[] }>("/api/v1/portal/products");
+}
+
+export function fetchJobs(limit = 100) {
+  return apiFetch<{ jobs: JobSnapshot[] }>(`/api/v1/ui/jobs?limit=${limit}`);
+}
+
+export function fetchJob(jobId: string) {
+  return apiFetch<{ job: JobSnapshot }>(`/api/v1/ui/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function saveHostsView(payload: Partial<HostsView>) {
+  return apiFetch<{ view: HostsView }>("/api/v1/ui/views", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, pageType: "hosts" }),
+  });
+}
+
+export function saveServicesView(payload: Partial<ServicesView>) {
+  return apiFetch<{ view: ServicesView }>("/api/v1/ui/views", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, pageType: "services" }),
+  });
+}
+
+export function updateHostsView(viewId: string, payload: Partial<HostsView>) {
+  return apiFetch<{ view: HostsView }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, pageType: "hosts" }),
+  });
+}
+
+export function updateServicesView(viewId: string, payload: Partial<ServicesView>) {
+  return apiFetch<{ view: ServicesView }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, pageType: "services" }),
+  });
+}
+
+export function deleteHostsView(viewId: string) {
+  return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function deleteServicesView(viewId: string) {
+  return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function updateServiceMetadata(
+  agentId: string,
+  payload: {
+    service_type: string;
+    instance_key: string;
+    group: { product?: string; client?: string };
+    links: ServiceLink[];
+  },
+) {
+  return apiFetch<unknown>(`/api/v1/agents/${encodeURIComponent(agentId)}/services/metadata`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteServiceInstance(agentId: string, serviceType: string, instanceKey: string) {
+  const q = new URLSearchParams({
+    service_type: serviceType,
+    instance_key: instanceKey,
+  });
+  return apiFetch<unknown>(`/api/v1/agents/${encodeURIComponent(agentId)}/services?${q}`, {
+    method: "DELETE",
+  });
+}
+
+export type LogFileEntry = {
+  basename: string;
+  key: string;
+  size: number;
+  last_modified: string | null;
+};
+
+export type LogFilesResponse = {
+  files: LogFileEntry[];
+  prefix: string;
+  bucket: string;
+  logs_prefix: string;
+  agent_id: string;
+  instance_key_hash: string;
+  resolved_instance_key: string;
+  empty_hint: string | null;
+  server_time: string;
+};
+
+export type LogContentResponse = {
+  agent_id: string;
+  service_type: string;
+  instance_key: string;
+  file: string;
+  mode: string;
+  s3_key: string;
+  lines: number;
+  content_length?: number;
+  window_bytes?: number;
+  content: string;
+};
+
+export function fetchLogFiles(agentId: string, serviceType: string, instanceKey: string) {
+  const q = new URLSearchParams({
+    service_type: serviceType,
+    instance_key: instanceKey,
+    _ts: String(Date.now()),
+  });
+  return apiFetch<LogFilesResponse>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/services/log-files?${q}`,
+  );
+}
+
+export function fetchLogContent(
+  agentId: string,
+  serviceType: string,
+  instanceKey: string,
+  file: string,
+  opts: { mode?: "tail" | "full"; lines?: number; maxBytes?: number } = {},
+) {
+  const q = new URLSearchParams({
+    service_type: serviceType,
+    instance_key: instanceKey,
+    file,
+    mode: opts.mode || "tail",
+    lines: String(opts.lines ?? 200),
+    format: "json",
+    max_bytes: String(opts.maxBytes ?? 1048576),
+    _ts: String(Date.now()),
+  });
+  return apiFetch<LogContentResponse>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/services/logs?${q}`,
+  );
+}
