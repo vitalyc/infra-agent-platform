@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import {
   ChevronDown,
@@ -32,6 +32,18 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
   const [servicesOpen, setServicesOpen] = useState(true);
   const [infraOpen, setInfraOpen] = useState(true);
   const [productsOpen, setProductsOpen] = useState(true);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, []);
 
   const seedHostViews = hostViews.filter((v) => !v.ownerUserId || v.readOnly);
   const savedHostViews = hostViews.filter((v) => v.ownerUserId && !v.readOnly);
@@ -235,47 +247,69 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
           )}
         </nav>
 
-        <div className="border-t border-sidebar-border">
-          <div
-            className={cn(
-              "flex items-center gap-2.5 px-3 py-2.5 border-b border-sidebar-border/60",
-              collapsed ? "justify-center px-2" : "",
-            )}
-          >
-            <div className="w-7 h-7 rounded-full bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
-              <CircleUser className="w-4 h-4 text-primary" />
-            </div>
-            {!collapsed && (
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-medium text-sidebar-foreground truncate">{session.user.display_name}</div>
-                <div className="text-[10px] text-muted-foreground/60 truncate">{session.user.email || "Operator"}</div>
+        <div className="border-t border-sidebar-border p-2 space-y-2">
+          <div ref={userMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setUserMenuOpen((open) => !open)}
+              title={collapsed ? session.user.display_name : undefined}
+              className={cn(
+                "w-full flex items-center gap-2.5 px-2 py-2 rounded-md transition-all text-left",
+                "text-sidebar-foreground hover:bg-white/5",
+                userMenuOpen && "bg-white/5",
+                collapsed ? "justify-center" : "",
+              )}
+            >
+              <div className="w-7 h-7 rounded-full bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
+                <CircleUser className="w-4 h-4 text-primary" />
+              </div>
+              {!collapsed && (
+                <>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-medium truncate">{session.user.display_name}</div>
+                    <div className="text-[10px] text-muted-foreground/60 truncate">{session.user.email || "Operator"}</div>
+                  </div>
+                  <ChevronDown
+                    className={cn(
+                      "w-3.5 h-3.5 shrink-0 text-muted-foreground/50 transition-transform",
+                      userMenuOpen && "rotate-180",
+                    )}
+                  />
+                </>
+              )}
+            </button>
+            {userMenuOpen && (
+              <div
+                className={cn(
+                  "absolute z-50 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[10rem]",
+                  collapsed ? "left-full bottom-0 ml-2" : "left-0 right-0 bottom-full mb-1",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserMenuOpen(false);
+                    onLogout();
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-red-400 hover:bg-muted/40 hover:text-red-300 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  Logout
+                </button>
               </div>
             )}
           </div>
-          <div className="p-2 space-y-1">
-            <button
-              type="button"
-              onClick={() => setCollapsed((c) => !c)}
-              className={cn(
-                "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-muted-foreground hover:bg-white/5 text-sm transition-all",
-                collapsed ? "justify-center" : "",
-              )}
-            >
-              {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4 shrink-0" />}
-              {!collapsed && <span className="text-xs">Collapse</span>}
-            </button>
-            <button
-              type="button"
-              onClick={onLogout}
-              className={cn(
-                "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-destructive hover:bg-white/5 text-sm transition-all",
-                collapsed ? "justify-center" : "",
-              )}
-            >
-              <LogOut className="w-4 h-4 shrink-0" />
-              {!collapsed && <span className="text-xs">Logout</span>}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            className={cn(
+              "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-muted-foreground hover:bg-white/5 text-sm transition-all",
+              collapsed ? "justify-center" : "",
+            )}
+          >
+            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4 shrink-0" />}
+            {!collapsed && <span className="text-xs">Collapse</span>}
+          </button>
         </div>
       </aside>
 
