@@ -7,6 +7,8 @@ import {
   type LogFileEntry,
   type ServiceListItem,
 } from "../api/client";
+import { inputClassName, btnPrimaryClassName } from "../components/ui/portalUi";
+import { usePageTitle } from "../lib/pageTitle";
 
 const AUTO_REFRESH_MS = 30000;
 
@@ -48,6 +50,7 @@ function toServiceRef(s: ServiceListItem): ServiceRef {
 }
 
 export function LogsPage() {
+  usePageTitle("Logs", "S3 log files per service instance · tail or full file view");
   const [searchParams, setSearchParams] = useSearchParams();
   const [services, setServices] = useState<ServiceListItem[]>([]);
   const [selectedKey, setSelectedKey] = useState("");
@@ -188,11 +191,12 @@ export function LogsPage() {
 
   return (
     <div className="flex flex-col gap-4 h-full min-h-0">
+
       <div className="flex flex-wrap items-end gap-3">
         <div className="flex flex-col gap-1 min-w-[280px] flex-1">
-          <label className="text-[10px] uppercase tracking-widest text-white/40">Service instance</label>
+          <label className="text-[10px] uppercase tracking-widest text-muted-foreground">Service instance</label>
           <select
-            className="bg-[#0f141e] border border-white/10 rounded px-2 py-1.5 text-sm"
+            className={inputClassName("px-2 py-1.5")}
             value={selectedKey}
             onChange={(e) => handleServiceChange(e.target.value)}
           >
@@ -232,7 +236,7 @@ export function LogsPage() {
         </label>
         <button
           type="button"
-          className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-sm"
+          className={btnPrimaryClassName()}
           disabled={!selected || !selectedFile || loadingLog}
           onClick={() => selected && selectedFile && loadLog(selected, selectedFile)}
         >

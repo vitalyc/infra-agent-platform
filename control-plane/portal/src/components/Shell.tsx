@@ -1,5 +1,22 @@
+import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import type { AuthSession, HostsView, ProductRegistryEntry } from "./api/client";
+import {
+  ChevronDown,
+  CircleUser,
+  FileText,
+  Layers,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Server,
+  Terminal,
+  Zap,
+} from "lucide-react";
+import type { AuthSession, HostsView, ProductRegistryEntry } from "../api/client";
+import { AppHeaderBar } from "./AppHeaderBar";
+import { PortalFilterProvider } from "../lib/portalFilters";
+import { PageTitleProvider } from "../lib/pageTitle";
+import { cn } from "../lib/statusUi";
 
 type ShellProps = {
   session: AuthSession;
@@ -9,53 +26,258 @@ type ShellProps = {
 };
 
 export function Shell({ session, hostViews, products, onLogout }: ShellProps) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [hostsOpen, setHostsOpen] = useState(true);
+  const [infraOpen, setInfraOpen] = useState(true);
+  const [productsOpen, setProductsOpen] = useState(true);
+
+  const seedViews = hostViews.filter((v) => !v.ownerUserId || v.readOnly);
+  const savedViews = hostViews.filter((v) => v.ownerUserId && !v.readOnly);
+
   return (
-    <div className="flex h-screen overflow-hidden">
-      <aside className="w-64 shrink-0 border-r border-white/10 bg-[#070a10] p-3 flex flex-col gap-4">
-        <div>
-          <div className="text-xs uppercase tracking-widest text-white/40">Operations Portal</div>
-          <div className="text-sm font-medium mt-1">{session.user.display_name}</div>
+    <PortalFilterProvider scope={session.scope}>
+      <div className="flex h-screen bg-background text-foreground overflow-hidden">
+      <aside
+        className="flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-200 shrink-0"
+        style={{ width: collapsed ? 52 : 220 }}
+      >
+        <div
+          className={cn(
+            "flex items-center border-b border-sidebar-border h-12",
+            collapsed ? "justify-center" : "px-4 gap-2.5",
+          )}
+        >
+          <div className="w-7 h-7 rounded-md bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
+            <Zap className="w-4 h-4 text-primary" />
+          </div>
+          {!collapsed && (
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-semibold text-sidebar-foreground truncate">Operations</div>
+              <div className="text-[10px] font-mono text-muted-foreground">OPS PORTAL</div>
+            </div>
+          )}
         </div>
 
-        <nav className="flex flex-col gap-1 text-sm">
-          <NavLink to="/hosts/all" className={navClass}>
-            Hosts
-          </NavLink>
-          <div className="ml-3 flex flex-col gap-1 border-l border-white/10 pl-2">
-            {hostViews.map((view) => (
-              <NavLink key={view.id} to={`/hosts/${view.id}`} className={navClass}>
-                {view.title}
-              </NavLink>
-            ))}
-          </div>
-          <NavLink to="/services" className={navClass}>
-            Services
-          </NavLink>
-          <NavLink to="/logs" className={navClass}>
-            Logs
-          </NavLink>
-          <NavLink to="/jobs" className={navClass}>
-            Jobs
-          </NavLink>
-          <div className="pt-2 text-[10px] uppercase tracking-widest text-white/30">Products</div>
-          {products.map((product) => (
-            <NavLink key={product.id} to={`/products/${product.id}`} className={navClass}>
-              {product.label}
-            </NavLink>
-          ))}
+        <nav className="flex-1 overflow-y-auto overflow-x-hidden py-3 px-2 space-y-0.5">
+          <SectionHeader collapsed={collapsed} open={infraOpen} onToggle={() => setInfraOpen((v) => !v)} label="Infrastructure" />
+          {(infraOpen || collapsed) && (
+            <>
+              <div>
+                <div
+                  className={cn(
+                    "flex items-center rounded-md transition-all group relative",
+                    collapsed ? "justify-center" : "",
+                  )}
+                >
+                  <NavLink
+                    to="/hosts/all"
+                    title={collapsed ? "Hosts" : undefined}
+                    className={({ isActive }) =>
+                      cn(
+                        "flex-1 flex items-center gap-2.5 px-2.5 py-1.5 text-sm rounded-md transition-all relative",
+                        collapsed ? "justify-center px-2" : "",
+                        isActive
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-white/5",
+                      )
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {isActive && (
+                          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-4 bg-primary rounded-r" />
+                        )}
+                        <Server className={cn("shrink-0 w-4 h-4", isActive ? "text-primary" : "text-sidebar-foreground/50")} />
+                        {!collapsed && <span className="flex-1 text-left truncate">Hosts</span>}
+                      </>
+                    )}
+                  </NavLink>
+                  {!collapsed && (
+                    <button
+                      type="button"
+                      onClick={() => setHostsOpen((v) => !v)}
+                      className="px-1.5 py-1.5 text-muted-foreground/40 hover:text-muted-foreground transition-colors"
+                    >
+                      <ChevronDown className={cn("w-3 h-3 transition-transform", !hostsOpen && "-rotate-90")} />
+                    </button>
+                  )}
+                </div>
+                {hostsOpen && !collapsed && (
+                  <div className="ml-6 mt-0.5 space-y-0.5 border-l border-border/30 pl-2">
+                    {[...seedViews, ...savedViews].map((view) => (
+                      <NavLink
+                        key={view.id}
+                        to={`/hosts/${view.id}`}
+                        className={({ isActive }) =>
+                          cn(
+                            "w-full text-left px-2 py-1 rounded text-xs transition-all relative block",
+                            isActive
+                              ? "text-primary font-medium bg-primary/10"
+                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-white/5",
+                          )
+                        }
+                      >
+                        {({ isActive }) => (
+                          <>
+                            {isActive && (
+                              <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-3 bg-primary rounded-r" />
+                            )}
+                            <span>{view.title}</span>
+                            {view.ownerUserId && !view.readOnly ? (
+                              <span className="ml-1 text-[9px] font-mono text-muted-foreground/40">saved</span>
+                            ) : null}
+                          </>
+                        )}
+                      </NavLink>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <NavItem to="/services" icon={Layers} label="Services" collapsed={collapsed} />
+              <NavItem to="/logs" icon={FileText} label="Logs" collapsed={collapsed} />
+              <NavItem to="/jobs" icon={Terminal} label="Jobs" collapsed={collapsed} />
+            </>
+          )}
+
+          {products.length > 0 && (
+            <>
+              <SectionHeader
+                collapsed={collapsed}
+                open={productsOpen}
+                onToggle={() => setProductsOpen((v) => !v)}
+                label="Products"
+              />
+              {(productsOpen || collapsed) &&
+                products.map((product) => (
+                  <NavItem
+                    key={product.id}
+                    to={`/products/${product.id}`}
+                    icon={Zap}
+                    label={product.label}
+                    collapsed={collapsed}
+                  />
+                ))}
+            </>
+          )}
         </nav>
 
-        <button type="button" className="mt-auto text-xs text-white/50 hover:text-white" onClick={onLogout}>
-          Logout
-        </button>
+        <div className="border-t border-sidebar-border">
+          <div
+            className={cn(
+              "flex items-center gap-2.5 px-3 py-2.5 border-b border-sidebar-border/60",
+              collapsed ? "justify-center px-2" : "",
+            )}
+          >
+            <div className="w-7 h-7 rounded-full bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
+              <CircleUser className="w-4 h-4 text-primary" />
+            </div>
+            {!collapsed && (
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-medium text-sidebar-foreground truncate">{session.user.display_name}</div>
+                <div className="text-[10px] text-muted-foreground/60 truncate">{session.user.email || "Operator"}</div>
+              </div>
+            )}
+          </div>
+          <div className="p-2 space-y-1">
+            <button
+              type="button"
+              onClick={() => setCollapsed((c) => !c)}
+              className={cn(
+                "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-muted-foreground hover:bg-white/5 text-sm transition-all",
+                collapsed ? "justify-center" : "",
+              )}
+            >
+              {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4 shrink-0" />}
+              {!collapsed && <span className="text-xs">Collapse</span>}
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className={cn(
+                "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-destructive hover:bg-white/5 text-sm transition-all",
+                collapsed ? "justify-center" : "",
+              )}
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              {!collapsed && <span className="text-xs">Logout</span>}
+            </button>
+          </div>
+        </div>
       </aside>
-      <main className="flex-1 overflow-auto p-5">
-        <Outlet />
+
+      <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-background">
+        <PageTitleProvider>
+          <AppHeaderBar />
+          <div className="flex-1 overflow-auto p-5 min-w-0">
+            <Outlet />
+          </div>
+        </PageTitleProvider>
       </main>
-    </div>
+      </div>
+    </PortalFilterProvider>
   );
 }
 
-function navClass({ isActive }: { isActive: boolean }) {
-  return `px-2 py-1 rounded ${isActive ? "bg-white/10 text-white" : "text-white/70 hover:bg-white/5"}`;
+function SectionHeader({
+  label,
+  open,
+  onToggle,
+  collapsed,
+}: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  collapsed: boolean;
+}) {
+  if (collapsed) return <div className="h-2" />;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className="w-full flex items-center justify-between px-2 py-1 mb-0.5 group pt-2"
+    >
+      <span className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground/60 group-hover:text-muted-foreground/80 transition-colors">
+        {label}
+      </span>
+      <ChevronDown className={cn("w-3 h-3 text-muted-foreground/40 transition-transform", !open && "-rotate-90")} />
+    </button>
+  );
+}
+
+function NavItem({
+  to,
+  icon: Icon,
+  label,
+  collapsed,
+}: {
+  to: string;
+  icon: typeof Server;
+  label: string;
+  collapsed: boolean;
+}) {
+  return (
+    <NavLink
+      to={to}
+      title={collapsed ? label : undefined}
+      className={({ isActive }) =>
+        cn(
+          "flex items-center gap-2.5 px-2.5 py-1.5 text-sm rounded-md transition-all relative",
+          collapsed ? "justify-center px-2" : "",
+          isActive
+            ? "bg-primary/15 text-primary font-medium"
+            : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-white/5",
+        )
+      }
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && (
+            <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-4 bg-primary rounded-r" />
+          )}
+          <Icon className={cn("shrink-0 w-4 h-4", isActive ? "text-primary" : "text-sidebar-foreground/50")} />
+          {!collapsed && <span className="truncate">{label}</span>}
+        </>
+      )}
+    </NavLink>
+  );
 }

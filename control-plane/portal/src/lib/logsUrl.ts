@@ -1,3 +1,7 @@
+export function buildPortalHostLogsUrl(agentId: string) {
+  return `/portal/logs?${new URLSearchParams({ agent_id: agentId })}`;
+}
+
 export function buildPortalLogsUrl(
   agentId: string,
   serviceType: string,

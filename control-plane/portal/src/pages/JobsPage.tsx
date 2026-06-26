@@ -1,28 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchJob, fetchJobs, type JobSnapshot } from "../api/client";
+import { DataTableShell, StatusBadge, inputClassName } from "../components/ui/portalUi";
+import { usePageTitle } from "../lib/pageTitle";
 import {
   formatJobWhen,
   isJobActive,
   jobPrimaryHost,
-  jobStatusClass,
   jobTitle,
 } from "../lib/jobFormat";
 
 const POLL_MS = 15000;
 
-function StatusBadge({ status, stale }: { status: string; stale?: boolean }) {
-  return (
-    <span
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono uppercase border ${jobStatusClass(status)}`}
-    >
-      <span className="w-1.5 h-1.5 rounded-full bg-current opacity-80" />
-      {status}
-      {stale ? " · stale" : ""}
-    </span>
-  );
-}
-
 export function JobsPage() {
+  usePageTitle("Jobs", `Package command runs · refresh ${POLL_MS / 1000}s`);
   const [jobs, setJobs] = useState<JobSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<JobSnapshot | null>(null);
@@ -105,20 +95,16 @@ export function JobsPage() {
 
   return (
     <div className="space-y-4 h-[calc(100vh-5rem)] flex flex-col">
-      <div>
-        <h1 className="text-lg font-semibold">Jobs</h1>
-        <p className="text-sm text-white/50">Package command runs · refresh {POLL_MS / 1000}s</p>
-      </div>
 
       <div className="flex gap-3 flex-wrap">
         {[
-          { label: "Total", value: summary.total, color: "text-white" },
+          { label: "Total", value: summary.total, color: "text-foreground" },
           { label: "Active", value: summary.active, color: "text-sky-400" },
           { label: "Succeeded", value: summary.succeeded, color: "text-emerald-400" },
           { label: "Failed", value: summary.failed, color: "text-red-400" },
         ].map(({ label, value, color }) => (
-          <div key={label} className="flex items-center gap-1.5 bg-white/5 border border-white/10 rounded-md px-3 py-1.5">
-            <span className="text-xs text-white/50">{label}</span>
+          <div key={label} className="flex items-center gap-1.5 bg-muted/40 border border-border rounded-md px-3 py-1.5">
+            <span className="text-xs text-muted-foreground">{label}</span>
             <span className={`text-sm font-semibold font-mono ${color}`}>{value}</span>
           </div>
         ))}
@@ -126,11 +112,11 @@ export function JobsPage() {
 
       {error && <div className="text-red-400 text-sm">{error}</div>}
 
-      <div className="flex flex-1 min-h-0 rounded-lg border border-white/10 overflow-hidden bg-[#0a0e14]">
-        <aside className="w-80 shrink-0 flex flex-col border-r border-white/10">
-          <div className="p-3 border-b border-white/10 space-y-2">
+      <DataTableShell className="flex flex-1 min-h-0 overflow-hidden">
+        <aside className="w-80 shrink-0 flex flex-col border-r border-border">
+          <div className="p-3 border-b border-border space-y-2">
             <input
-              className="w-full px-3 py-1.5 text-xs rounded bg-black/30 border border-white/10"
+              className={inputClassName("w-full px-3 py-1.5 text-xs")}
               placeholder="Search jobs…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -235,7 +221,7 @@ export function JobsPage() {
             </>
           )}
         </main>
-      </div>
+      </DataTableShell>
     </div>
   );
 }

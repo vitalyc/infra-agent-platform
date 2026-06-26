@@ -669,6 +669,7 @@ class Store {
       rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
     }
     rec.host_status = payload.host_status || {};
+    portalModel.touchMetricsPeaks(rec, rec.host_status);
     this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
 

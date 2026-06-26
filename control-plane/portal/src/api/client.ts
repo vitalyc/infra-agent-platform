@@ -24,9 +24,12 @@ export type HostListItem = {
   commands_platform: string | null;
   tags?: Record<string, unknown>;
   products?: string[];
+  environments?: string[];
   metrics: {
     cpu_percent: number | null;
+    cpu_peak_percent?: number | null;
     memory?: { used_bytes?: number; total_bytes?: number } | null;
+    memory_peak_percent?: number | null;
     disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
   } | null;
   gpu: null;
@@ -68,21 +71,6 @@ export type ServiceListItem = {
   } | null;
   health: Record<string, unknown> | null;
   counters: Record<string, unknown> | null;
-};
-
-export type HostServiceRow = {
-  service_type: string;
-  instance_key: string;
-  version: string | null;
-  pid: number | null;
-  status: string;
-  last_started_at: string | null;
-  safe_config?: Record<string, unknown>;
-  process_metrics: {
-    cpu_percent: number | null;
-    memory_bytes: number | null;
-    uptime_seconds: number | null;
-  } | null;
 };
 
 export type HostsView = {
@@ -169,7 +157,7 @@ export function fetchHosts() {
 }
 
 export function fetchHostServices(agentId: string) {
-  return apiFetch<{ services: HostServiceRow[] }>(`/api/v1/hosts/${encodeURIComponent(agentId)}/services`);
+  return apiFetch<{ services: ServiceListItem[] }>(`/api/v1/hosts/${encodeURIComponent(agentId)}/services`);
 }
 
 export function fetchHostJobs(agentId: string, limit = 50) {
@@ -203,6 +191,46 @@ export function saveHostsView(payload: Partial<HostsView>) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+}
+
+export function updateHostsView(viewId: string, payload: Partial<HostsView>) {
+  return apiFetch<{ view: HostsView }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteHostsView(viewId: string) {
+  return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function updateServiceMetadata(
+  agentId: string,
+  payload: {
+    service_type: string;
+    instance_key: string;
+    group: { product?: string; client?: string };
+    links: ServiceLink[];
+  },
+) {
+  return apiFetch<unknown>(`/api/v1/agents/${encodeURIComponent(agentId)}/services/metadata`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteServiceInstance(agentId: string, serviceType: string, instanceKey: string) {
+  const q = new URLSearchParams({
+    service_type: serviceType,
+    instance_key: instanceKey,
+  });
+  return apiFetch<unknown>(`/api/v1/agents/${encodeURIComponent(agentId)}/services?${q}`, {
+    method: "DELETE",
   });
 }
 

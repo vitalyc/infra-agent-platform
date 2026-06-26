@@ -75,7 +75,13 @@ function DefaultHostsRedirect({ hostViews }: { hostViews: HostsView[] }) {
   return <Navigate to={`/hosts/${target}`} replace />;
 }
 
-function HostsRoute({ hostViews, onViewSaved }: { hostViews: HostsView[]; onViewSaved: () => void }) {
+function HostsRoute({
+  hostViews,
+  onViewSaved,
+}: {
+  hostViews: HostsView[];
+  onViewSaved: () => void;
+}) {
   const { viewId } = useParams();
   const navigate = useNavigate();
   const view = useMemo(() => hostViews.find((v) => v.id === viewId) || hostViews[0], [hostViews, viewId]);

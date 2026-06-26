@@ -8,15 +8,46 @@ function displayHostname(hostFacts) {
   return null;
 }
 
-function hostMetrics(hostStatus) {
+function hostMetrics(hostStatus, metricsPeaks) {
   const sys = hostStatus && hostStatus.system && typeof hostStatus.system === "object" ? hostStatus.system : null;
   if (!sys) return null;
+  const peaks = metricsPeaks && typeof metricsPeaks === "object" ? metricsPeaks : {};
+  const memory = sys.memory && typeof sys.memory === "object" ? sys.memory : null;
+  let memoryPercent = null;
+  if (memory?.total_bytes && memory.used_bytes != null) {
+    memoryPercent = Math.round((memory.used_bytes / memory.total_bytes) * 100);
+  }
+  const cpuCurrent = sys.cpu_percent != null ? sys.cpu_percent : null;
+  const cpuPeak = peaks.cpu_percent != null ? peaks.cpu_percent : cpuCurrent;
+  const memPeak = peaks.memory_percent != null ? peaks.memory_percent : memoryPercent;
   return {
-    cpu_percent: sys.cpu_percent != null ? sys.cpu_percent : null,
-    memory: sys.memory && typeof sys.memory === "object" ? sys.memory : null,
+    cpu_percent: cpuCurrent,
+    cpu_peak_percent: cpuPeak,
+    memory,
+    memory_peak_percent: memPeak,
     disk: Array.isArray(sys.disk) ? sys.disk : [],
     collected_at: sys.collected_at || null,
   };
+}
+
+function touchMetricsPeaks(rec, hostStatus) {
+  const sys = hostStatus && hostStatus.system && typeof hostStatus.system === "object" ? hostStatus.system : null;
+  if (!sys) return;
+  const peaks =
+    rec.metrics_peaks && typeof rec.metrics_peaks === "object"
+      ? rec.metrics_peaks
+      : { cpu_percent: null, memory_percent: null };
+
+  if (sys.cpu_percent != null && Number.isFinite(sys.cpu_percent)) {
+    const cpu = Math.round(sys.cpu_percent);
+    peaks.cpu_percent = peaks.cpu_percent == null ? cpu : Math.max(peaks.cpu_percent, cpu);
+  }
+  const memory = sys.memory && typeof sys.memory === "object" ? sys.memory : null;
+  if (memory?.total_bytes && memory.used_bytes != null) {
+    const pct = Math.round((memory.used_bytes / memory.total_bytes) * 100);
+    peaks.memory_percent = peaks.memory_percent == null ? pct : Math.max(peaks.memory_percent, pct);
+  }
+  rec.metrics_peaks = peaks;
 }
 
 function serviceCounts(services) {
@@ -36,16 +67,47 @@ function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now()) {
 
 function hostProducts(rec) {
   const products = new Set();
+  let hasUnassigned = false;
   const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
   if (hostTags.product) products.add(String(hostTags.product));
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   for (const s of services) {
     const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
-    if (tags.product) products.add(String(tags.product));
     const group = s.group && typeof s.group === "object" ? s.group : {};
-    if (group.product) products.add(String(group.product));
+    let found = false;
+    if (tags.product) {
+      products.add(String(tags.product));
+      found = true;
+    }
+    if (group.product) {
+      products.add(String(group.product));
+      found = true;
+    }
+    if (!found) hasUnassigned = true;
   }
+  if (!services.length && !hostTags.product) hasUnassigned = true;
+  if (hasUnassigned) products.add("unassigned");
   return Array.from(products);
+}
+
+function hostEnvironments(rec) {
+  const envs = new Set();
+  let hasUnassigned = false;
+  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+  if (!services.length) {
+    if (hostTags.environment) envs.add(String(hostTags.environment));
+    else hasUnassigned = true;
+  } else {
+    for (const s of services) {
+      const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
+      const env = resolveEnvironment(hostTags, tags);
+      if (env) envs.add(env);
+      else hasUnassigned = true;
+    }
+  }
+  if (hasUnassigned) envs.add("unassigned");
+  return Array.from(envs);
 }
 
 function buildHostListItem(rec, opts) {
@@ -61,10 +123,11 @@ function buildHostListItem(rec, opts) {
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
     tags: rec.tags && typeof rec.tags === "object" ? rec.tags : {},
-    metrics: hostMetrics(rec.host_status),
+    metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
     gpu: null,
     service_counts: serviceCounts(services),
     products: hostProducts(rec),
+    environments: hostEnvironments(rec),
     last_seen_at: rec.last_seen_at || null,
     agent_version: hf.agent_version || null,
   };
@@ -125,36 +188,13 @@ function buildServiceListItem(rec, service) {
 }
 
 function buildHostServiceRow(rec, service) {
-  const s = service || {};
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
-  const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
-  return {
-    agent_id: rec.agent_id,
-    display_hostname: displayHostname(rec.host_facts),
-    host_tags: hostTags,
-    service_type: s.service_type || "unknown",
-    instance_key: s.instance_key || "?",
-    version: s.version || null,
-    pid: s.pid || null,
-    tags: s.tags && typeof s.tags === "object" ? s.tags : {},
-    group: s.group && typeof s.group === "object" ? s.group : {},
-    links: Array.isArray(s.links) ? s.links : [],
-    install_root: s.install_root || null,
-    config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
-    config_files: Array.isArray(s.config_files) ? s.config_files : [],
-    log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
-    safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
-    status: s.status || "unknown",
-    last_seen_at: s.last_seen_at || null,
-    last_started_at: s.last_started_at || null,
-    process_metrics: pm,
-    health: s.health && typeof s.health === "object" ? s.health : null,
-  };
+  return buildServiceListItem(rec, service);
 }
 
 module.exports = {
   displayHostname,
   hostMetrics,
+  touchMetricsPeaks,
   buildHostListItem,
   buildHostDetail,
   buildHostServiceRow,
