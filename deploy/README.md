@@ -111,11 +111,64 @@ sudo -u ec2-user cp /path/to/agent-service/.env.example /opt/infra-agent/shared/
 
 ## Architecture
 
-- **agent-service** on all five portal hosts (PM2 `infra-agent-service`) — this is what the deploy tarball ships
-- **control-plane** on a separate host (deployed independently); set `CONTROL_PLANE_BASE_URL` in shared `.env`
+- **agent-service** on all five portal hosts (PM2 `infra-agent-service`) — see workflow **Deploy infra-agent-platform**
+- **control-plane** on a dedicated host (PM2 `infra-control-plane`) — see workflow **Deploy control-plane** and `PLANE_INSTANCE_ID`
 - **agent-ui** is not in the Linux deploy package; install manually on Windows hosts if needed (`agent-ui/launcher/`)
 
-## Post-deploy
+## Deploy control-plane
+
+Same GitHub Actions → S3 → SSM → PM2 pattern as agent-service, but targets a **single** control-plane host.
+
+### GitHub variables (repository)
+
+| Variable | Required | Example / notes |
+|----------|----------|-----------------|
+| `AWS_ROLE_TO_ASSUME` | yes | Same OIDC role as agent deploy |
+| `PLANE_INSTANCE_ID` | yes | `i-0ebd887c59201691d` |
+| `DEPLOY_TARGET_ENV` | optional | `dev` — S3 prefix `control-plane/dev/<version>/` |
+| `CONTROL_PLANE_PORT` | optional | Health check port (default `8090`) |
+
+### Trigger
+
+**Actions → Deploy control-plane → Run workflow** (manual only). Optionally set the `environment` input (e.g. `dev`).
+
+### Host layout (`/opt/control-plane`)
+
+| Path | Purpose |
+|------|---------|
+| `/opt/control-plane/shared/.env` | Persistent config (create before first deploy) |
+| `/opt/control-plane/shared/data/` | State file directory |
+| `/opt/control-plane/shared/logs/` | PM2 logs |
+| `/opt/control-plane/current/` | Symlink to active release |
+| `/opt/control-plane/current/commands/` | Job package catalog (from tarball or mount) |
+| `/opt/control-plane/releases/<version>/` | Extracted tarball (`control-plane/`, `lib/`, `commands/`) |
+
+First-time on the control-plane host:
+
+```bash
+sudo mkdir -p /opt/control-plane/shared/logs /opt/control-plane/shared/data /opt/control-plane/releases
+sudo chown -R ec2-user:ec2-user /opt/control-plane
+sudo -u ec2-user cp /path/to/control-plane/.env.example /opt/control-plane/shared/.env
+# edit: CONTROL_PLANE_BIND=0.0.0.0, tokens, Cognito/auth-service, S3 logs, etc.
+# CONTROL_PLANE_STATE_FILE=/opt/control-plane/shared/data/control-plane-state.json
+# CONTROL_PLANE_COMMANDS_DIR=/opt/control-plane/current/commands
+```
+
+Release tarball includes **`control-plane/`** (with built portal + product bundles), **`lib/`**, and **`commands/`** (empty placeholder if not in repo).
+
+After control-plane is live, set on each agent host `/opt/infra-agent/shared/.env`:
+
+```text
+CONTROL_PLANE_BASE_URL=http://<control-plane-host>:8090
+```
+
+### Post-deploy (control-plane host)
+
+```bash
+curl -fsS http://127.0.0.1:8090/health
+```
+
+## Post-deploy (agent hosts)
 
 ```bash
 curl -fsS http://127.0.0.1:42873/health
