@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { S3Client, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } = require("@aws-sdk/client-s3");
 const { createAuthFacade } = require("@tgitech/cognito-auth");
+const { createAuthIntegration } = require("./authIntegration");
 let buildLogObjectKey;
 let buildServiceLogsPrefix;
 let instanceKeyHash;
@@ -16,6 +17,9 @@ try {
 }
 const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
+const portalModel = require("./portalModel");
+const portalViews = require("./portalViews");
+const { createRequestLogger } = require("./requestLog");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
 function resolveCommandsCatalogContext(store, commandsRoot, reqUrl) {
@@ -275,6 +279,7 @@ class Store {
     this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
     this.jobs = new Map();
     this.jobSeq = 1;
+    this.uiViews = [];
     this.dirty = false;
   }
 
@@ -345,6 +350,7 @@ class Store {
       if (m) maxSeq = Math.max(maxSeq, Number(m[1]) + 1);
     }
     this.jobSeq = Math.max(1, maxSeq);
+    this.uiViews = Array.isArray(data.ui_views) ? data.ui_views : [];
     this.dirty = false;
   }
 
@@ -576,11 +582,12 @@ class Store {
     const dir = path.dirname(this.stateFile);
     fs.mkdirSync(dir, { recursive: true });
     const state = {
-      version: 2,
+      version: 3,
       saved_at: new Date().toISOString(),
       agents: Array.from(this.agents.values()),
       jobs: Array.from(this.jobs.values()),
       job_seq: this.jobSeq,
+      ui_views: this.uiViews,
     };
     const tmpPath = `${this.stateFile}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf8");
@@ -662,6 +669,7 @@ class Store {
       rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
     }
     rec.host_status = payload.host_status || {};
+    portalModel.touchMetricsPeaks(rec, rec.host_status);
     this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
 
@@ -687,6 +695,11 @@ class Store {
         config_files: Array.isArray(s.config_files) ? s.config_files : [],
         log_targets: Array.isArray(s.log_targets) ? s.log_targets : (Array.isArray(prev.log_targets) ? prev.log_targets : []),
         safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : (prev.safe_config || {}),
+        last_started_at: s.last_started_at || prev.last_started_at || null,
+        process_metrics:
+          s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : (prev.process_metrics || null),
+        health: s.health && typeof s.health === "object" ? s.health : (prev.health || null),
+        counters: s.counters && typeof s.counters === "object" ? s.counters : (prev.counters || {}),
         // service heartbeat from control-plane perspective
         first_seen_at: prev.first_seen_at || nowIso,
         last_seen_at: nowIso,
@@ -918,26 +931,9 @@ class Store {
   getServicesList() {
     const rows = [];
     for (const rec of this.agents.values()) {
-      const hostTags = rec.tags || {};
       const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
       for (const s of services) {
-        rows.push({
-          host: rec.agent_id,
-          host_tags: hostTags,
-          service: s.service_type || "unknown",
-          instance_key: s.instance_key || "?",
-          pid: s.pid || null,
-          tags: s.tags && typeof s.tags === "object" ? s.tags : {},
-          group: s.group && typeof s.group === "object" ? s.group : {},
-          links: Array.isArray(s.links) ? s.links : [],
-          install_root: s.install_root || null,
-          config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
-          config_files: Array.isArray(s.config_files) ? s.config_files : [],
-          log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
-          safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
-          status: s.status || "unknown",
-          heartbeat: s.last_seen_at || null,
-        });
+        rows.push(portalModel.buildServiceListItem(rec, s));
       }
     }
     return rows;
@@ -1036,6 +1032,104 @@ class Store {
     this.markDirty();
     return { agent_id: agentId, deleted: true, deleted_at: new Date().toISOString() };
   }
+
+  getPortalHostsList() {
+    const hosts = [];
+    const opts = { deadTimeoutMs: this.deadTimeoutMs };
+    for (const rec of this.agents.values()) {
+      hosts.push(portalModel.buildHostListItem(rec, opts));
+    }
+    hosts.sort((a, b) => String(a.display_hostname || a.agent_id).localeCompare(String(b.display_hostname || b.agent_id)));
+    return hosts;
+  }
+
+  getPortalHostDetail(agentId) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return null;
+    return portalModel.buildHostDetail(rec, { deadTimeoutMs: this.deadTimeoutMs });
+  }
+
+  getPortalHostServices(agentId) {
+    const rec = this.agents.get(agentId);
+    if (!rec) return null;
+    const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+    return services.map((s) => portalModel.buildHostServiceRow(rec, s));
+  }
+
+  listUiViews(userId, pageType) {
+    const uid = String(userId || "");
+    const pt = String(pageType || "hosts");
+    const saved = this.uiViews.filter((v) => v && v.ownerUserId === uid && v.pageType === pt);
+    const seeds = Object.values(portalViews.seedPresetsForPageType(pt));
+    return [...seeds, ...saved];
+  }
+
+  getUiView(viewId, userId, pageType) {
+    const id = String(viewId || "");
+    const pt = String(pageType || "");
+    if (pt) {
+      const seed = portalViews.seedPresetsForPageType(pt)[id];
+      if (seed) return seed;
+    }
+    const uid = String(userId || "");
+    const saved = this.uiViews.find((v) => v && v.id === id && v.ownerUserId === uid);
+    if (saved) return saved;
+    if (!pt) {
+      const hostsSeed = portalViews.HOSTS_SEED_PRESETS[id];
+      if (hostsSeed) return hostsSeed;
+    }
+    return null;
+  }
+
+  createUiView(userId, payload) {
+    const uid = String(userId || "").trim();
+    if (!uid) throw new Error("view_owner_required");
+    const pageType = String(payload?.pageType || "hosts");
+    const normalize =
+      pageType === "services" ? portalViews.normalizeServicesViewPayload : portalViews.normalizeHostsViewPayload;
+    const seeds = portalViews.seedPresetsForPageType(pageType);
+    let view = normalize(payload, uid, null);
+    if (seeds[view.id]) {
+      view = { ...view, id: `${view.id}-${Date.now()}` };
+    }
+    if (this.uiViews.some((v) => v && v.id === view.id && v.ownerUserId === uid)) {
+      throw new Error("view_id_conflict");
+    }
+    this.uiViews.push(view);
+    this.markDirty();
+    return view;
+  }
+
+  updateUiView(viewId, userId, payload) {
+    const id = String(viewId || "");
+    const uid = String(userId || "");
+    const idx = this.uiViews.findIndex((v) => v && v.id === id && v.ownerUserId === uid);
+    if (idx < 0) throw new Error("unknown_view");
+    const existing = this.uiViews[idx];
+    const pageType = String(payload?.pageType || existing?.pageType || "hosts");
+    if (portalViews.isReadOnlySeed(pageType, id)) throw new Error("view_read_only");
+    const normalize =
+      pageType === "services" ? portalViews.normalizeServicesViewPayload : portalViews.normalizeHostsViewPayload;
+    const view = normalize(payload, uid, existing);
+    view.id = id;
+    view.createdAt = existing.createdAt || view.createdAt;
+    this.uiViews[idx] = view;
+    this.markDirty();
+    return view;
+  }
+
+  deleteUiView(viewId, userId) {
+    const id = String(viewId || "");
+    if (portalViews.HOSTS_SEED_PRESETS[id] || portalViews.SERVICES_SEED_PRESETS[id]) {
+      throw new Error("view_read_only");
+    }
+    const uid = String(userId || "");
+    const before = this.uiViews.length;
+    this.uiViews = this.uiViews.filter((v) => !(v && v.id === id && v.ownerUserId === uid));
+    if (this.uiViews.length === before) throw new Error("unknown_view");
+    this.markDirty();
+    return { id, deleted: true };
+  }
 }
 
 async function main() {
@@ -1056,8 +1150,13 @@ async function main() {
   const cognitoAdminGroup = String(config.COGNITO_ADMIN_GROUP || "control-plane").trim().toUpperCase();
   const cognitoCookieSecure = Boolean(config.COGNITO_COOKIE_SECURE);
   const authVerbose = Boolean(config.CONTROL_PLANE_AUTH_VERBOSE);
+  const apiLogEnabled = Boolean(config.CONTROL_PLANE_API_LOG);
+  const apiLogHeartbeat = Boolean(config.CONTROL_PLANE_API_LOG_HEARTBEAT);
+  const requestLogger = createRequestLogger({ enabled: apiLogEnabled, skipHeartbeat: !apiLogHeartbeat });
   const cognitoEnabled = Boolean(cognitoPoolId && cognitoClientId);
-  const authFacade = cognitoEnabled
+  const authIntegration = createAuthIntegration(config);
+  const authServiceEnabled = Boolean(authIntegration && authIntegration.enabled);
+  const authFacade = cognitoEnabled && !authServiceEnabled
     ? createAuthFacade({
       provider: "cognito",
       region: config.AWS_REGION,
@@ -1157,17 +1256,51 @@ async function main() {
   }
 
   async function authorizeUiRequest(req, res) {
+    if (authServiceEnabled) {
+      return authIntegration.authorizeUiRequest(req, res);
+    }
     if (cognitoEnabled) {
       const ok = await verifyCognito(req, res);
       if (!ok) return false;
-      return requireAdminGroup(req, res);
+      if (!requireAdminGroup(req, res)) return false;
+      req.portalUserId = portalUserIdFromRequest(req);
+      return true;
     }
     const token = getBearerToken(req);
     if (token !== debugToken && token !== uiToken) {
       sendJson(res, 401, { error: "unauthorized" });
       return false;
     }
+    req.portalUserId = "legacy-operator";
     return true;
+  }
+
+  function portalUserIdFromRequest(req) {
+    const claims = req.auth && req.auth.claims ? req.auth.claims : {};
+    if (claims.sub) return String(claims.sub);
+    if (claims.username) return String(claims.username);
+    if (claims["cognito:username"]) return String(claims["cognito:username"]);
+    return "anonymous";
+  }
+
+  function buildPortalAuthSession(profile, groups) {
+    const id = String(profile.sub || profile.username || profile.preferred_username || profile.email || "anonymous");
+    return {
+      ok: true,
+      user: {
+        id,
+        display_name: profile.display_name || profile.name || profile.username || id,
+        email: profile.email || null,
+        username: profile.username || null,
+        preferred_username: profile.preferred_username || null,
+        name: profile.name || null,
+        groups: Array.isArray(groups) ? groups : [],
+      },
+      scope: {
+        environments: ["*"],
+        products: ["*"],
+      },
+    };
   }
 
   const store = new Store({
@@ -1255,6 +1388,7 @@ async function main() {
     res.end(textBody);
   }
   const publicDir = path.resolve(__dirname, "..", "public");
+  const portalDir = path.resolve(publicDir, "portal");
 
   function servePublicFile(res, relativePath) {
     const requestedPath = String(relativePath || "").replace(/^\/+/, "");
@@ -1270,11 +1404,30 @@ async function main() {
     return sendBytes(res, 200, getContentType(filePath), data);
   }
 
+  function servePortalSpa(res, subPath) {
+    const rel = String(subPath || "").replace(/^\/+/, "");
+    if (rel && !rel.includes("..")) {
+      const assetPath = path.resolve(portalDir, rel);
+      const portalRoot = portalDir + path.sep;
+      if (assetPath.startsWith(portalRoot) && fs.existsSync(assetPath) && fs.statSync(assetPath).isFile()) {
+        const data = fs.readFileSync(assetPath);
+        return sendBytes(res, 200, getContentType(assetPath), data);
+      }
+    }
+    const indexPath = path.join(portalDir, "index.html");
+    if (!fs.existsSync(indexPath)) {
+      return sendJson(res, 503, { error: "portal_not_built", message: "Run npm run build in control-plane/portal" });
+    }
+    const data = fs.readFileSync(indexPath);
+    return sendBytes(res, 200, "text/html; charset=utf-8", data);
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const method = (req.method || "").toUpperCase();
       const url = new URL(req.url, `http://${host}:${port}`);
       const pathname = url.pathname;
+      requestLogger.attach(res, { method, pathname, search: url.search });
 
       if (method === "GET" && pathname === "/health") {
         return sendJson(res, 200, {
@@ -1282,11 +1435,18 @@ async function main() {
           service: "control-plane",
           uptime: { seconds: process.uptime() },
           time: new Date().toISOString(),
+          auth: {
+            mode: authServiceEnabled ? "auth-service" : cognitoEnabled ? "cognito" : "token",
+          },
           // config: {
           //   safe: config.safe(),
           //   trace: config.trace(),
           // },
         });
+      }
+
+      if (authServiceEnabled && (pathname === "/auth" || pathname.startsWith("/auth/"))) {
+        return authIntegration.handleAuthRequest(req, res);
       }
 
       if (cognitoEnabled && method === "POST" && pathname === "/auth/login") {
@@ -1352,16 +1512,14 @@ async function main() {
           attributes: userAttrs,
           groups: Array.isArray(req.auth && req.auth.groups) ? req.auth.groups : [],
         });
+        profile.sub = claims.sub || null;
         if (authVerbose) {
           // eslint-disable-next-line no-console
           console.log(
             `[auth] /auth/me user sub=${claims.sub || "-"} username=${profile.username || "-"} preferred_username=${profile.preferred_username || "-"} name=${profile.name || "-"} email=${profile.email || "-"} display_name=${profile.display_name} groups=${JSON.stringify(profile.groups || [])}`,
           );
         }
-        return sendJson(res, 200, {
-          ok: true,
-          user: profile,
-        });
+        return sendJson(res, 200, buildPortalAuthSession(profile, profile.groups || []));
       }
 
       if (method === "POST" && pathname === "/api/v1/agents/enroll") {
@@ -1828,6 +1986,99 @@ async function main() {
         return sendJson(res, 200, { hosts: store.getHostsSummary(), server_time: new Date().toISOString() });
       }
 
+      if (method === "GET" && pathname === "/api/v1/hosts") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        return sendJson(res, 200, { hosts: store.getPortalHostsList(), server_time: new Date().toISOString() });
+      }
+
+      const portalHostMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/);
+      if (method === "GET" && portalHostMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const agentId = decodeURIComponent(portalHostMatch[1]);
+        const host = store.getPortalHostDetail(agentId);
+        if (!host) return sendJson(res, 404, { error: "unknown_agent", agent_id: agentId });
+        return sendJson(res, 200, { host, server_time: new Date().toISOString() });
+      }
+
+      const portalHostServicesMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/services$/);
+      if (method === "GET" && portalHostServicesMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const agentId = decodeURIComponent(portalHostServicesMatch[1]);
+        const services = store.getPortalHostServices(agentId);
+        if (services == null) return sendJson(res, 404, { error: "unknown_agent", agent_id: agentId });
+        return sendJson(res, 200, { agent_id: agentId, services, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/ui/views") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const pageType = String(url.searchParams.get("type") || "hosts");
+        const views = store.listUiViews(req.portalUserId, pageType);
+        return sendJson(res, 200, { views, server_time: new Date().toISOString() });
+      }
+
+      const uiViewMatch = pathname.match(/^\/api\/v1\/ui\/views\/([^/]+)$/);
+      if (uiViewMatch) {
+        const viewId = decodeURIComponent(uiViewMatch[1]);
+        if (method === "GET") {
+          if (!(await authorizeUiRequest(req, res))) return;
+          const pageType = String(url.searchParams.get("type") || "");
+          const view = store.getUiView(viewId, req.portalUserId, pageType);
+          if (!view) return sendJson(res, 404, { error: "unknown_view", id: viewId });
+          return sendJson(res, 200, { view, server_time: new Date().toISOString() });
+        }
+        if (method === "PUT") {
+          if (!(await authorizeUiRequest(req, res))) return;
+          const raw = await readRequestBody(req);
+          const payload = raw ? JSON.parse(raw) : {};
+          try {
+            const view = store.updateUiView(viewId, req.portalUserId, payload);
+            return sendJson(res, 200, { view, server_time: new Date().toISOString() });
+          } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            if (msg === "view_read_only") return sendJson(res, 403, { error: msg });
+            if (msg === "unknown_view") return sendJson(res, 404, { error: msg });
+            throw e;
+          }
+        }
+        if (method === "DELETE") {
+          if (!(await authorizeUiRequest(req, res))) return;
+          try {
+            const result = store.deleteUiView(viewId, req.portalUserId);
+            return sendJson(res, 200, { ...result, server_time: new Date().toISOString() });
+          } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            if (msg === "view_read_only") return sendJson(res, 403, { error: msg });
+            if (msg === "unknown_view") return sendJson(res, 404, { error: msg });
+            throw e;
+          }
+        }
+      }
+
+      if (method === "POST" && pathname === "/api/v1/ui/views") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        try {
+          const view = store.createUiView(req.portalUserId, payload);
+          return sendJson(res, 201, { view, server_time: new Date().toISOString() });
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "view_id_conflict") return sendJson(res, 409, { error: msg });
+          if (msg === "view_title_required" || msg === "view_columns_required") return sendJson(res, 400, { error: msg });
+          throw e;
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/portal/products") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const productsPath = path.resolve(__dirname, "..", "portal", "products.json");
+        if (!fs.existsSync(productsPath)) {
+          return sendJson(res, 200, { products: [], server_time: new Date().toISOString() });
+        }
+        const products = JSON.parse(fs.readFileSync(productsPath, "utf8"));
+        return sendJson(res, 200, { ...products, server_time: new Date().toISOString() });
+      }
+
       const tagSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/tags$/);
       if (method === "PUT" && tagSetMatch) {
         if (!(await authorizeUiRequest(req, res))) return;
@@ -2206,6 +2457,16 @@ async function main() {
         }
       }
 
+      if (method === "GET" && pathname.startsWith("/products/")) {
+        return servePublicFile(res, pathname.slice(1));
+      }
+
+      if (method === "GET" && (pathname === "/index.html" || pathname === "/public/index.html")) {
+        res.statusCode = 302;
+        res.setHeader("Location", "/portal/");
+        return res.end();
+      }
+
       if (method === "GET" && pathname === "/log-viewer") {
         return servePublicFile(res, "log-viewer.html");
       }
@@ -2217,12 +2478,21 @@ async function main() {
         return servePublicFile(res, "login.html");
       }
 
+      if (method === "GET" && (pathname === "/portal" || pathname === "/portal/")) {
+        return servePortalSpa(res, "");
+      }
+      if (method === "GET" && pathname.startsWith("/portal/")) {
+        return servePortalSpa(res, pathname.slice("/portal/".length));
+      }
+
       if (method === "GET" && pathname.startsWith("/public/")) {
         return servePublicFile(res, pathname.slice("/public/".length));
       }
 
       if (method === "GET" && pathname === "/") {
-        return servePublicFile(res, "index.html");
+        res.statusCode = 302;
+        res.setHeader("Location", "/portal/");
+        return res.end();
       }
 
       return sendJson(res, 404, { error: "not_found" });
@@ -2234,6 +2504,9 @@ async function main() {
       if (msg === "unknown_agent") return sendJson(res, 404, { error: "unknown_agent" });
       if (msg === "unknown_service_instance") return sendJson(res, 404, { error: "unknown_service_instance" });
       if (msg === "service_not_dead") return sendJson(res, 409, { error: "service_not_dead" });
+      if (msg === "view_read_only") return sendJson(res, 403, { error: "view_read_only" });
+      if (msg === "unknown_view") return sendJson(res, 404, { error: "unknown_view" });
+      if (msg === "view_id_conflict") return sendJson(res, 409, { error: "view_id_conflict" });
       return sendJson(res, 500, { error: "internal_error", message: msg });
     }
   });
@@ -2241,6 +2514,11 @@ async function main() {
   server.listen(port, () => {
     console.log(`control-plane listening on http://${host}:${port}`);
     console.log(`control-plane state file: ${stateFile}`);
+    if (apiLogEnabled) {
+      console.log(
+        `[api] request logging enabled (/api/*, /auth/*${apiLogHeartbeat ? ", heartbeats" : ""})`,
+      );
+    }
     console.table(config.trace());
   });
 

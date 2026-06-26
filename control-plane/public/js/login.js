@@ -20,7 +20,7 @@
     try {
       const res = await fetch("/auth/me", { credentials: "include" });
       if (res.ok) {
-        window.location.href = "/";
+        window.location.href = "/portal/";
         return;
       }
       infoBox.textContent = "Please sign in.";
@@ -58,7 +58,7 @@
         showError(payload.error || ("HTTP " + res.status));
         return;
       }
-      window.location.href = "/";
+      window.location.href = "/portal/";
     } catch (err) {
       showError(err && err.message ? err.message : "Network error");
     } finally {
