@@ -31,6 +31,7 @@ export type HostListItem = {
     memory?: { used_bytes?: number; total_bytes?: number } | null;
     memory_peak_percent?: number | null;
     disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
+    collected_at?: string | null;
   } | null;
   gpu: null;
   service_counts: { live: number; missing: number; dead: number };

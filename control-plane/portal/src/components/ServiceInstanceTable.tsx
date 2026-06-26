@@ -19,6 +19,9 @@ import { ServiceEditModal } from "./ServiceEditModal";
 import { DataTableShell, StatusBadge } from "./ui/portalUi";
 import { buildPortalLogsUrl } from "../lib/logsUrl";
 import { normalizeEnvForFilter } from "../lib/inventoryLabels";
+import { serviceGroupClient } from "../lib/serviceGroup";
+import { compactJson, logTargetsSummary, pathList, tagPairs } from "../lib/tableFormat";
+import { formatRelativeTime } from "../lib/hostUi";
 import { cn } from "../lib/statusUi";
 import { serviceProductLabel } from "../lib/serviceProduct";
 import { resolveServiceVersion } from "../lib/serviceVersion";
@@ -232,6 +235,170 @@ function buildColumns(
           {row.original.install_root || "—"}
         </span>
       ),
+    }),
+    columnHelper.accessor("instance_key", {
+      id: "instanceKey",
+      header: "Instance Key",
+      cell: (c) => (
+        <span className="font-mono text-[10px] text-muted-foreground truncate max-w-[180px] block" title={c.getValue()}>
+          {c.getValue() || "—"}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "client",
+      header: "Client",
+      cell: ({ row }) => {
+        const client = serviceGroupClient(row.original);
+        return client ? (
+          <span className="text-xs text-muted-foreground">{client}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+    columnHelper.accessor("display_hostname", {
+      id: "displayHostname",
+      header: "Display Hostname",
+      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
+    }),
+    columnHelper.display({
+      id: "hostEnvironment",
+      header: "Host Environment",
+      cell: ({ row }) => {
+        const env = row.original.host_tags?.environment;
+        if (env == null) return <span className="text-muted-foreground/30 text-xs">—</span>;
+        return <EnvChip env={normalizeEnvForFilter(String(env))} />;
+      },
+    }),
+    columnHelper.display({
+      id: "hostProduct",
+      header: "Host Product",
+      cell: ({ row }) => {
+        const product = row.original.host_tags?.product;
+        return product != null ? (
+          <span className="text-xs text-muted-foreground">{String(product)}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+    columnHelper.accessor("heartbeat", {
+      id: "heartbeat",
+      header: "Heartbeat",
+      cell: (c) => (
+        <span className="font-mono text-xs text-muted-foreground">{formatRelativeTime(c.getValue())}</span>
+      ),
+    }),
+    columnHelper.accessor("missing_since_at", {
+      id: "missingSince",
+      header: "Missing Since",
+      cell: (c) => (
+        <span className="font-mono text-xs text-amber-400">{formatRelativeTime(c.getValue())}</span>
+      ),
+    }),
+    columnHelper.accessor("last_started_at", {
+      id: "lastStarted",
+      header: "Last Started",
+      cell: (c) => (
+        <span className="font-mono text-xs text-muted-foreground">{formatRelativeTime(c.getValue())}</span>
+      ),
+    }),
+    columnHelper.display({
+      id: "configRoots",
+      header: "Config Roots",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[160px] block"
+          title={row.original.config_roots?.join(", ")}
+        >
+          {pathList(row.original.config_roots)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "configFiles",
+      header: "Config Files",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[160px] block"
+          title={row.original.config_files?.join(", ")}
+        >
+          {pathList(row.original.config_files)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "logTargets",
+      header: "Log Targets",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[160px] block"
+          title={compactJson(row.original.log_targets, 200)}
+        >
+          {logTargetsSummary(row.original.log_targets)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "health",
+      header: "Health",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[140px] block"
+          title={compactJson(row.original.health, 200)}
+        >
+          {compactJson(row.original.health)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "counters",
+      header: "Counters",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[140px] block"
+          title={compactJson(row.original.counters, 200)}
+        >
+          {compactJson(row.original.counters)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "safeConfig",
+      header: "Safe Config",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[140px] block"
+          title={compactJson(row.original.safe_config, 200)}
+        >
+          {compactJson(row.original.safe_config)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "serviceTags",
+      header: "Service Tags",
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[180px] block"
+          title={tagPairs(row.original.tags)}
+        >
+          {tagPairs(row.original.tags)}
+        </span>
+      ),
+    }),
+    columnHelper.display({
+      id: "tagName",
+      header: "Name (tag)",
+      cell: ({ row }) => {
+        const name = row.original.tags?.name;
+        return name != null ? (
+          <span className="text-xs text-muted-foreground">{String(name)}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
     }),
     columnHelper.display({
       id: "actions",

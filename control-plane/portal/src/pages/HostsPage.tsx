@@ -43,6 +43,7 @@ import {
 } from "../api/client";
 
 import { ActionMenu, type ActionMenuItem } from "../components/ActionMenu";
+import { EnvChip } from "../components/EnvChip";
 import { ExpandedHostPanel } from "../components/ExpandedHostPanel";
 
 import {
@@ -73,7 +74,10 @@ import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent
 
 import { enrichHostsFromServices } from "../lib/hostInventory";
 import { hostMatchesPortalEnvFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
+import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
 import { usePageTitle } from "../lib/pageTitle";
+import { tagPairs } from "../lib/tableFormat";
+import { normalizeEnvForFilter } from "../lib/inventoryLabels";
 
 import { cn } from "../lib/statusUi";
 
@@ -81,89 +85,7 @@ import { cn } from "../lib/statusUi";
 
 const POLL_MS = 15000;
 
-
-
-const HOSTS_COLUMN_IDS = [
-
-  "status",
-
-  "hostName",
-
-  "os",
-
-  "cpu",
-
-  "mem",
-
-  "disk",
-
-  "gpu",
-
-  "services",
-
-  "alerts",
-
-  "lastSeen",
-
-  "agentVer",
-
-] as const;
-
-
-
-const COLUMN_LABELS: Record<(typeof HOSTS_COLUMN_IDS)[number], string> = {
-
-  status: "Status",
-
-  hostName: "Host",
-
-  os: "OS",
-
-  cpu: "CPU / Peak",
-
-  mem: "Mem / Peak",
-
-  disk: "Disk / Peak",
-
-  gpu: "GPU",
-
-  services: "Services",
-
-  alerts: "Alerts",
-
-  lastSeen: "Last Seen",
-
-  agentVer: "Agent Ver",
-
-};
-
-
-
 const columnHelper = createColumnHelper<HostListItem>();
-
-function visibilityFromColumnIds(columnIds: string[]): VisibilityState {
-
-  const vis: VisibilityState = { select: true, expander: true };
-
-  for (const id of HOSTS_COLUMN_IDS) {
-
-    vis[id] = columnIds.includes(id);
-
-  }
-
-  return vis;
-
-}
-
-
-
-function visibleColumnIds(visibility: VisibilityState): string[] {
-
-  return HOSTS_COLUMN_IDS.filter((id) => visibility[id] !== false);
-
-}
-
-
 
 function applyHostFilters(
   hosts: HostListItem[],
@@ -200,7 +122,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "status",
 
-      header: COLUMN_LABELS.status,
+      header: HOSTS_COLUMN_LABELS.status,
 
       cell: ({ row }) => <StatusBadge status={hostHealth(row.original)} className="normal-case" />,
 
@@ -210,7 +132,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "hostName",
 
-      header: COLUMN_LABELS.hostName,
+      header: HOSTS_COLUMN_LABELS.hostName,
 
       cell: ({ row }) => {
 
@@ -236,7 +158,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "os",
 
-      header: COLUMN_LABELS.os,
+      header: HOSTS_COLUMN_LABELS.os,
 
       cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
 
@@ -246,7 +168,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "cpu",
 
-      header: COLUMN_LABELS.cpu,
+      header: HOSTS_COLUMN_LABELS.cpu,
 
       cell: ({ row }) => (
         <PeakMetricBar
@@ -261,7 +183,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "mem",
 
-      header: COLUMN_LABELS.mem,
+      header: HOSTS_COLUMN_LABELS.mem,
 
       cell: ({ row }) => (
         <PeakMetricBar
@@ -276,7 +198,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "disk",
 
-      header: COLUMN_LABELS.disk,
+      header: HOSTS_COLUMN_LABELS.disk,
 
       cell: ({ row }) => <PeakMetricBar current={diskPercent(row.original.metrics)} warn={80} crit={95} />,
 
@@ -286,7 +208,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "gpu",
 
-      header: COLUMN_LABELS.gpu,
+      header: HOSTS_COLUMN_LABELS.gpu,
 
       cell: () => <span className="text-xs font-mono text-muted-foreground/30">—</span>,
 
@@ -296,7 +218,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "services",
 
-      header: COLUMN_LABELS.services,
+      header: HOSTS_COLUMN_LABELS.services,
 
       cell: ({ row }) => {
 
@@ -344,7 +266,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "alerts",
 
-      header: COLUMN_LABELS.alerts,
+      header: HOSTS_COLUMN_LABELS.alerts,
 
       cell: () => <span className="text-xs font-mono text-muted-foreground/30">—</span>,
 
@@ -354,7 +276,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "lastSeen",
 
-      header: COLUMN_LABELS.lastSeen,
+      header: HOSTS_COLUMN_LABELS.lastSeen,
 
       cell: ({ row }) => {
 
@@ -380,10 +302,135 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       id: "agentVer",
 
-      header: COLUMN_LABELS.agentVer,
+      header: HOSTS_COLUMN_LABELS.agentVer,
 
       cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
 
+    }),
+
+    columnHelper.accessor("commands_platform", {
+      id: "platform",
+      header: HOSTS_COLUMN_LABELS.platform,
+      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
+    }),
+
+    columnHelper.accessor("agent_status", {
+      id: "agentStatus",
+      header: HOSTS_COLUMN_LABELS.agentStatus,
+      cell: (c) => <StatusBadge status={String(c.getValue())} raw className="normal-case" />,
+    }),
+
+    columnHelper.display({
+      id: "environment",
+      header: HOSTS_COLUMN_LABELS.environment,
+      cell: ({ row }) => {
+        const env = row.original.tags?.environment;
+        if (env == null) return <span className="text-muted-foreground/30 text-xs">—</span>;
+        return <EnvChip env={normalizeEnvForFilter(String(env))} />;
+      },
+    }),
+
+    columnHelper.display({
+      id: "product",
+      header: HOSTS_COLUMN_LABELS.product,
+      cell: ({ row }) => {
+        const product = row.original.tags?.product;
+        return product != null ? (
+          <span className="text-xs text-muted-foreground">{String(product)}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "products",
+      header: HOSTS_COLUMN_LABELS.products,
+      cell: ({ row }) => {
+        const items = (row.original.products || []).filter((p) => p !== "unassigned");
+        if (!items.length) return <span className="text-muted-foreground/30 text-xs">—</span>;
+        return (
+          <span className="text-xs text-muted-foreground font-mono truncate max-w-[160px]" title={items.join(", ")}>
+            {items.join(", ")}
+          </span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "environments",
+      header: HOSTS_COLUMN_LABELS.environments,
+      cell: ({ row }) => {
+        const items = row.original.environments || [];
+        if (!items.length) return <span className="text-muted-foreground/30 text-xs">—</span>;
+        return (
+          <div className="flex flex-wrap gap-1 max-w-[180px]">
+            {items.map((env) => (
+              <EnvChip key={env} env={env} />
+            ))}
+          </div>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "liveCount",
+      header: HOSTS_COLUMN_LABELS.liveCount,
+      cell: ({ row }) => (
+        <span className="font-mono text-xs text-emerald-400">{row.original.service_counts.live}</span>
+      ),
+    }),
+
+    columnHelper.display({
+      id: "missingCount",
+      header: HOSTS_COLUMN_LABELS.missingCount,
+      cell: ({ row }) => (
+        <span className="font-mono text-xs text-amber-400">{row.original.service_counts.missing}</span>
+      ),
+    }),
+
+    columnHelper.display({
+      id: "deadCount",
+      header: HOSTS_COLUMN_LABELS.deadCount,
+      cell: ({ row }) => (
+        <span className="font-mono text-xs text-red-400">{row.original.service_counts.dead}</span>
+      ),
+    }),
+
+    columnHelper.display({
+      id: "metricsAt",
+      header: HOSTS_COLUMN_LABELS.metricsAt,
+      cell: ({ row }) => (
+        <span className="font-mono text-xs text-muted-foreground">
+          {formatRelativeTime(row.original.metrics?.collected_at ?? null)}
+        </span>
+      ),
+    }),
+
+    columnHelper.display({
+      id: "hostTags",
+      header: HOSTS_COLUMN_LABELS.hostTags,
+      cell: ({ row }) => (
+        <span
+          className="font-mono text-[10px] text-muted-foreground truncate max-w-[180px] block"
+          title={tagPairs(row.original.tags)}
+        >
+          {tagPairs(row.original.tags)}
+        </span>
+      ),
+    }),
+
+    columnHelper.display({
+      id: "tagName",
+      header: HOSTS_COLUMN_LABELS.tagName,
+      cell: ({ row }) => {
+        const name = row.original.tags?.name;
+        return name != null ? (
+          <span className="text-xs text-muted-foreground">{String(name)}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
     }),
 
   ];
@@ -1076,7 +1123,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                 />
 
-                {COLUMN_LABELS[id]}
+                {HOSTS_COLUMN_LABELS[id]}
 
               </label>
 

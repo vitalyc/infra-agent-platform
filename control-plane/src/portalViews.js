@@ -48,6 +48,18 @@ const HOSTS_COLUMN_IDS = [
   "alerts",
   "lastSeen",
   "agentVer",
+  "platform",
+  "agentStatus",
+  "environment",
+  "product",
+  "products",
+  "environments",
+  "liveCount",
+  "missingCount",
+  "deadCount",
+  "metricsAt",
+  "hostTags",
+  "tagName",
 ];
 
 function slugifyViewTitle(title) {
@@ -136,6 +148,22 @@ const SERVICES_COLUMN_IDS = [
   "links",
   "install",
   "actions",
+  "instanceKey",
+  "client",
+  "displayHostname",
+  "hostEnvironment",
+  "hostProduct",
+  "heartbeat",
+  "missingSince",
+  "lastStarted",
+  "configRoots",
+  "configFiles",
+  "logTargets",
+  "health",
+  "counters",
+  "safeConfig",
+  "serviceTags",
+  "tagName",
 ];
 
 function seedPresetsForPageType(pageType) {
