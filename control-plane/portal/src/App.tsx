@@ -4,9 +4,11 @@ import {
   fetchAuthMe,
   fetchHostsViews,
   fetchProducts,
+  fetchServicesViews,
   type AuthSession,
   type HostsView,
   type ProductRegistryEntry,
+  type ServicesView,
 } from "./api/client";
 import { Shell } from "./components/Shell";
 import { HostsPage } from "./pages/HostsPage";
@@ -16,24 +18,33 @@ import { ProductPage } from "./pages/ProductPage";
 import { ServicesPage } from "./pages/ServicesPage";
 
 const LAST_HOSTS_VIEW_KEY = "portal.lastHostsViewId";
+const LAST_SERVICES_VIEW_KEY = "portal.lastServicesViewId";
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [hostViews, setHostViews] = useState<HostsView[]>([]);
+  const [serviceViews, setServiceViews] = useState<ServicesView[]>([]);
   const [products, setProducts] = useState<ProductRegistryEntry[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
 
   const reloadViews = useCallback(async () => {
-    const views = await fetchHostsViews();
-    setHostViews(views.views);
+    const [hosts, services] = await Promise.all([fetchHostsViews(), fetchServicesViews()]);
+    setHostViews(hosts.views);
+    setServiceViews(services.views);
   }, []);
 
   useEffect(() => {
     (async () => {
       try {
-        const [me, views, productResp] = await Promise.all([fetchAuthMe(), fetchHostsViews(), fetchProducts()]);
+        const [me, hosts, services, productResp] = await Promise.all([
+          fetchAuthMe(),
+          fetchHostsViews(),
+          fetchServicesViews(),
+          fetchProducts(),
+        ]);
         setSession(me);
-        setHostViews(views.views);
+        setHostViews(hosts.views);
+        setServiceViews(services.views);
         setProducts(productResp.products || []);
       } catch (e) {
         setBootError(e instanceof Error ? e.message : String(e));
@@ -56,11 +67,20 @@ export default function App() {
   return (
     <Routes>
       <Route
-        element={<Shell session={session} hostViews={hostViews} products={products} onLogout={handleLogout} />}
+        element={
+          <Shell
+            session={session}
+            hostViews={hostViews}
+            serviceViews={serviceViews}
+            products={products}
+            onLogout={handleLogout}
+          />
+        }
       >
         <Route index element={<DefaultHostsRedirect hostViews={hostViews} />} />
         <Route path="hosts/:viewId" element={<HostsRoute hostViews={hostViews} onViewSaved={reloadViews} />} />
-        <Route path="services" element={<ServicesPage />} />
+        <Route path="services" element={<DefaultServicesRedirect serviceViews={serviceViews} />} />
+        <Route path="services/:viewId" element={<ServicesRoute serviceViews={serviceViews} onViewSaved={reloadViews} />} />
         <Route path="logs" element={<LogsPage />} />
         <Route path="jobs" element={<JobsPage />} />
         <Route path="products/:productId" element={<ProductRoute products={products} scope={session.scope} />} />
@@ -73,6 +93,12 @@ function DefaultHostsRedirect({ hostViews }: { hostViews: HostsView[] }) {
   const saved = typeof localStorage !== "undefined" ? localStorage.getItem(LAST_HOSTS_VIEW_KEY) : null;
   const target = saved && hostViews.some((v) => v.id === saved) ? saved : "all";
   return <Navigate to={`/hosts/${target}`} replace />;
+}
+
+function DefaultServicesRedirect({ serviceViews }: { serviceViews: ServicesView[] }) {
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem(LAST_SERVICES_VIEW_KEY) : null;
+  const target = saved && serviceViews.some((v) => v.id === saved) ? saved : "all";
+  return <Navigate to={`/services/${target}`} replace />;
 }
 
 function HostsRoute({
@@ -100,6 +126,33 @@ function HostsRoute({
 
   if (!view) return <div className="text-white/50">No host views configured.</div>;
   return <HostsPage view={view} onViewSaved={onViewSaved} />;
+}
+
+function ServicesRoute({
+  serviceViews,
+  onViewSaved,
+}: {
+  serviceViews: ServicesView[];
+  onViewSaved: () => void;
+}) {
+  const { viewId } = useParams();
+  const navigate = useNavigate();
+  const view = useMemo(() => serviceViews.find((v) => v.id === viewId) || serviceViews[0], [serviceViews, viewId]);
+
+  useEffect(() => {
+    if (viewId && serviceViews.some((v) => v.id === viewId)) {
+      localStorage.setItem(LAST_SERVICES_VIEW_KEY, viewId);
+    }
+  }, [viewId, serviceViews]);
+
+  useEffect(() => {
+    if (viewId && !serviceViews.some((v) => v.id === viewId) && serviceViews.length) {
+      navigate(`/services/${serviceViews[0].id}`, { replace: true });
+    }
+  }, [viewId, serviceViews, navigate]);
+
+  if (!view) return <div className="text-white/50">No service views configured.</div>;
+  return <ServicesPage view={view} onViewSaved={onViewSaved} />;
 }
 
 function ProductRoute({

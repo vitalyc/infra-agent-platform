@@ -1060,24 +1060,36 @@ class Store {
     const uid = String(userId || "");
     const pt = String(pageType || "hosts");
     const saved = this.uiViews.filter((v) => v && v.ownerUserId === uid && v.pageType === pt);
-    if (pt !== "hosts") return saved;
-    const seeds = Object.values(portalViews.HOSTS_SEED_PRESETS);
+    const seeds = Object.values(portalViews.seedPresetsForPageType(pt));
     return [...seeds, ...saved];
   }
 
-  getUiView(viewId, userId) {
+  getUiView(viewId, userId, pageType) {
     const id = String(viewId || "");
-    const seed = portalViews.HOSTS_SEED_PRESETS[id];
-    if (seed) return seed;
+    const pt = String(pageType || "");
+    if (pt) {
+      const seed = portalViews.seedPresetsForPageType(pt)[id];
+      if (seed) return seed;
+    }
     const uid = String(userId || "");
-    return this.uiViews.find((v) => v && v.id === id && v.ownerUserId === uid) || null;
+    const saved = this.uiViews.find((v) => v && v.id === id && v.ownerUserId === uid);
+    if (saved) return saved;
+    if (!pt) {
+      const hostsSeed = portalViews.HOSTS_SEED_PRESETS[id];
+      if (hostsSeed) return hostsSeed;
+    }
+    return null;
   }
 
   createUiView(userId, payload) {
     const uid = String(userId || "").trim();
     if (!uid) throw new Error("view_owner_required");
-    let view = portalViews.normalizeHostsViewPayload(payload, uid, null);
-    if (portalViews.HOSTS_SEED_PRESETS[view.id]) {
+    const pageType = String(payload?.pageType || "hosts");
+    const normalize =
+      pageType === "services" ? portalViews.normalizeServicesViewPayload : portalViews.normalizeHostsViewPayload;
+    const seeds = portalViews.seedPresetsForPageType(pageType);
+    let view = normalize(payload, uid, null);
+    if (seeds[view.id]) {
       view = { ...view, id: `${view.id}-${Date.now()}` };
     }
     if (this.uiViews.some((v) => v && v.id === view.id && v.ownerUserId === uid)) {
@@ -1090,13 +1102,17 @@ class Store {
 
   updateUiView(viewId, userId, payload) {
     const id = String(viewId || "");
-    if (portalViews.HOSTS_SEED_PRESETS[id]) throw new Error("view_read_only");
     const uid = String(userId || "");
     const idx = this.uiViews.findIndex((v) => v && v.id === id && v.ownerUserId === uid);
     if (idx < 0) throw new Error("unknown_view");
-    const view = portalViews.normalizeHostsViewPayload(payload, uid, this.uiViews[idx]);
+    const existing = this.uiViews[idx];
+    const pageType = String(payload?.pageType || existing?.pageType || "hosts");
+    if (portalViews.isReadOnlySeed(pageType, id)) throw new Error("view_read_only");
+    const normalize =
+      pageType === "services" ? portalViews.normalizeServicesViewPayload : portalViews.normalizeHostsViewPayload;
+    const view = normalize(payload, uid, existing);
     view.id = id;
-    view.createdAt = this.uiViews[idx].createdAt || view.createdAt;
+    view.createdAt = existing.createdAt || view.createdAt;
     this.uiViews[idx] = view;
     this.markDirty();
     return view;
@@ -1104,7 +1120,9 @@ class Store {
 
   deleteUiView(viewId, userId) {
     const id = String(viewId || "");
-    if (portalViews.HOSTS_SEED_PRESETS[id]) throw new Error("view_read_only");
+    if (portalViews.HOSTS_SEED_PRESETS[id] || portalViews.SERVICES_SEED_PRESETS[id]) {
+      throw new Error("view_read_only");
+    }
     const uid = String(userId || "");
     const before = this.uiViews.length;
     this.uiViews = this.uiViews.filter((v) => !(v && v.id === id && v.ownerUserId === uid));
@@ -2003,7 +2021,8 @@ async function main() {
         const viewId = decodeURIComponent(uiViewMatch[1]);
         if (method === "GET") {
           if (!(await authorizeUiRequest(req, res))) return;
-          const view = store.getUiView(viewId, req.portalUserId);
+          const pageType = String(url.searchParams.get("type") || "");
+          const view = store.getUiView(viewId, req.portalUserId, pageType);
           if (!view) return sendJson(res, 404, { error: "unknown_view", id: viewId });
           return sendJson(res, 200, { view, server_time: new Date().toISOString() });
         }

@@ -12,7 +12,7 @@ import {
   Terminal,
   Zap,
 } from "lucide-react";
-import type { AuthSession, HostsView, ProductRegistryEntry } from "../api/client";
+import type { AuthSession, HostsView, ProductRegistryEntry, ServicesView } from "../api/client";
 import { AppHeaderBar } from "./AppHeaderBar";
 import { PortalFilterProvider } from "../lib/portalFilters";
 import { PageTitleProvider } from "../lib/pageTitle";
@@ -21,18 +21,22 @@ import { cn } from "../lib/statusUi";
 type ShellProps = {
   session: AuthSession;
   hostViews: HostsView[];
+  serviceViews: ServicesView[];
   products: ProductRegistryEntry[];
   onLogout: () => void;
 };
 
-export function Shell({ session, hostViews, products, onLogout }: ShellProps) {
+export function Shell({ session, hostViews, serviceViews, products, onLogout }: ShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [hostsOpen, setHostsOpen] = useState(true);
+  const [servicesOpen, setServicesOpen] = useState(true);
   const [infraOpen, setInfraOpen] = useState(true);
   const [productsOpen, setProductsOpen] = useState(true);
 
-  const seedViews = hostViews.filter((v) => !v.ownerUserId || v.readOnly);
-  const savedViews = hostViews.filter((v) => v.ownerUserId && !v.readOnly);
+  const seedHostViews = hostViews.filter((v) => !v.ownerUserId || v.readOnly);
+  const savedHostViews = hostViews.filter((v) => v.ownerUserId && !v.readOnly);
+  const seedServiceViews = serviceViews.filter((v) => !v.ownerUserId || v.readOnly);
+  const savedServiceViews = serviceViews.filter((v) => v.ownerUserId && !v.readOnly);
 
   return (
     <PortalFilterProvider scope={session.scope}>
@@ -104,7 +108,7 @@ export function Shell({ session, hostViews, products, onLogout }: ShellProps) {
                 </div>
                 {hostsOpen && !collapsed && (
                   <div className="ml-6 mt-0.5 space-y-0.5 border-l border-border/30 pl-2">
-                    {[...seedViews, ...savedViews].map((view) => (
+                    {[...seedHostViews, ...savedHostViews].map((view) => (
                       <NavLink
                         key={view.id}
                         to={`/hosts/${view.id}`}
@@ -133,7 +137,77 @@ export function Shell({ session, hostViews, products, onLogout }: ShellProps) {
                   </div>
                 )}
               </div>
-              <NavItem to="/services" icon={Layers} label="Services" collapsed={collapsed} />
+              <div>
+                <div
+                  className={cn(
+                    "flex items-center rounded-md transition-all group relative",
+                    collapsed ? "justify-center" : "",
+                  )}
+                >
+                  <NavLink
+                    to="/services/all"
+                    title={collapsed ? "Services" : undefined}
+                    className={({ isActive }) =>
+                      cn(
+                        "flex-1 flex items-center gap-2.5 px-2.5 py-1.5 text-sm rounded-md transition-all relative",
+                        collapsed ? "justify-center px-2" : "",
+                        isActive
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-white/5",
+                      )
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {isActive && (
+                          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-4 bg-primary rounded-r" />
+                        )}
+                        <Layers className={cn("shrink-0 w-4 h-4", isActive ? "text-primary" : "text-sidebar-foreground/50")} />
+                        {!collapsed && <span className="flex-1 text-left truncate">Services</span>}
+                      </>
+                    )}
+                  </NavLink>
+                  {!collapsed && (
+                    <button
+                      type="button"
+                      onClick={() => setServicesOpen((v) => !v)}
+                      className="px-1.5 py-1.5 text-muted-foreground/40 hover:text-muted-foreground transition-colors"
+                    >
+                      <ChevronDown className={cn("w-3 h-3 transition-transform", !servicesOpen && "-rotate-90")} />
+                    </button>
+                  )}
+                </div>
+                {servicesOpen && !collapsed && (
+                  <div className="ml-6 mt-0.5 space-y-0.5 border-l border-border/30 pl-2">
+                    {[...seedServiceViews, ...savedServiceViews].map((view) => (
+                      <NavLink
+                        key={view.id}
+                        to={`/services/${view.id}`}
+                        className={({ isActive }) =>
+                          cn(
+                            "w-full text-left px-2 py-1 rounded text-xs transition-all relative block",
+                            isActive
+                              ? "text-primary font-medium bg-primary/10"
+                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-white/5",
+                          )
+                        }
+                      >
+                        {({ isActive }) => (
+                          <>
+                            {isActive && (
+                              <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-3 bg-primary rounded-r" />
+                            )}
+                            <span>{view.title}</span>
+                            {view.ownerUserId && !view.readOnly ? (
+                              <span className="ml-1 text-[9px] font-mono text-muted-foreground/40">saved</span>
+                            ) : null}
+                          </>
+                        )}
+                      </NavLink>
+                    ))}
+                  </div>
+                )}
+              </div>
               <NavItem to="/logs" icon={FileText} label="Logs" collapsed={collapsed} />
               <NavItem to="/jobs" icon={Terminal} label="Jobs" collapsed={collapsed} />
             </>

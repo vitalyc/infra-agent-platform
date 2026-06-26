@@ -85,6 +85,17 @@ export type HostsView = {
   readOnly?: boolean;
 };
 
+export type ServicesView = {
+  id: string;
+  title: string;
+  ownerUserId: string;
+  pageType: "services";
+  filters: Record<string, unknown>;
+  columns: string[];
+  sorting?: { id: string; desc: boolean }[];
+  readOnly?: boolean;
+};
+
 export type ProductRegistryEntry = {
   id: string;
   label: string;
@@ -170,6 +181,10 @@ export function fetchHostsViews() {
   return apiFetch<{ views: HostsView[] }>("/api/v1/ui/views?type=hosts");
 }
 
+export function fetchServicesViews() {
+  return apiFetch<{ views: ServicesView[] }>("/api/v1/ui/views?type=services");
+}
+
 export function fetchServices() {
   return apiFetch<{ services: ServiceListItem[] }>("/api/v1/services/list");
 }
@@ -190,7 +205,15 @@ export function saveHostsView(payload: Partial<HostsView>) {
   return apiFetch<{ view: HostsView }>("/api/v1/ui/views", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, pageType: "hosts" }),
+  });
+}
+
+export function saveServicesView(payload: Partial<ServicesView>) {
+  return apiFetch<{ view: ServicesView }>("/api/v1/ui/views", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, pageType: "services" }),
   });
 }
 
@@ -198,11 +221,25 @@ export function updateHostsView(viewId: string, payload: Partial<HostsView>) {
   return apiFetch<{ view: HostsView }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, pageType: "hosts" }),
+  });
+}
+
+export function updateServicesView(viewId: string, payload: Partial<ServicesView>) {
+  return apiFetch<{ view: ServicesView }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, pageType: "services" }),
   });
 }
 
 export function deleteHostsView(viewId: string) {
+  return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function deleteServicesView(viewId: string) {
   return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
     method: "DELETE",
   });

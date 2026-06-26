@@ -256,6 +256,8 @@ type ServiceInstanceTableProps = {
   showInstall?: boolean;
   sorting?: SortingState;
   onSortingChange?: OnChangeFn<SortingState>;
+  columnVisibility?: VisibilityState;
+  onColumnVisibilityChange?: OnChangeFn<VisibilityState>;
   emptyMessage?: string;
   embedded?: boolean;
   onServiceChanged?: () => void;
@@ -270,14 +272,18 @@ export function ServiceInstanceTable({
   showInstall = false,
   sorting: controlledSorting,
   onSortingChange,
+  columnVisibility: controlledColumnVisibility,
+  onColumnVisibilityChange,
   emptyMessage = "No services match filters",
   embedded = false,
   onServiceChanged,
   onModalActiveChange,
 }: ServiceInstanceTableProps) {
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() =>
+  const [internalColumnVisibility, setInternalColumnVisibility] = useState<VisibilityState>(() =>
     showInstall ? {} : DEFAULT_COLUMN_VISIBILITY,
   );
+  const columnVisibility = controlledColumnVisibility ?? internalColumnVisibility;
+  const setColumnVisibility = onColumnVisibilityChange ?? setInternalColumnVisibility;
   const [configRow, setConfigRow] = useState<ServiceListItem | null>(null);
   const [editRow, setEditRow] = useState<ServiceListItem | null>(null);
 
@@ -298,7 +304,12 @@ export function ServiceInstanceTable({
       columnVisibility,
     },
     onSortingChange,
-    onColumnVisibilityChange: setColumnVisibility,
+    onColumnVisibilityChange: (updater) => {
+      setColumnVisibility((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        return { ...next, actions: true };
+      });
+    },
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   });

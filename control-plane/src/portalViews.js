@@ -92,9 +92,96 @@ function normalizeHostsViewPayload(payload, ownerUserId, existing) {
   };
 }
 
+const SERVICES_SEED_PRESETS = {
+  all: {
+    id: "all",
+    title: "All Services",
+    ownerUserId: "system",
+    pageType: "services",
+    filters: {},
+    columns: [
+      "status",
+      "service",
+      "host",
+      "pid",
+      "app_version",
+      "environment",
+      "product",
+      "role",
+      "uptime",
+      "cpu",
+      "mem",
+      "logs",
+      "links",
+      "actions",
+    ],
+    sorting: [{ id: "service", desc: false }],
+    readOnly: true,
+  },
+};
+
+const SERVICES_COLUMN_IDS = [
+  "status",
+  "service",
+  "host",
+  "pid",
+  "app_version",
+  "environment",
+  "product",
+  "role",
+  "uptime",
+  "cpu",
+  "mem",
+  "logs",
+  "links",
+  "install",
+  "actions",
+];
+
+function seedPresetsForPageType(pageType) {
+  return String(pageType || "") === "services" ? SERVICES_SEED_PRESETS : HOSTS_SEED_PRESETS;
+}
+
+function isReadOnlySeed(pageType, viewId) {
+  return Boolean(seedPresetsForPageType(pageType)[String(viewId || "")]);
+}
+
+function normalizeServicesViewPayload(payload, ownerUserId, existing) {
+  const prev = existing && typeof existing === "object" ? existing : {};
+  const body = payload && typeof payload === "object" ? payload : {};
+  const title = String(body.title != null ? body.title : prev.title || "").trim();
+  if (!title) throw new Error("view_title_required");
+
+  const filters = body.filters && typeof body.filters === "object" ? body.filters : prev.filters || {};
+  const columnsRaw = Array.isArray(body.columns) ? body.columns : prev.columns || SERVICES_SEED_PRESETS.all.columns;
+  const columns = columnsRaw.map((c) => String(c)).filter((c) => SERVICES_COLUMN_IDS.includes(c));
+  if (!columns.length) throw new Error("view_columns_required");
+
+  const sorting = Array.isArray(body.sorting) ? body.sorting : prev.sorting || [];
+
+  const now = new Date().toISOString();
+  return {
+    id: String(body.id || prev.id || slugifyViewTitle(title)),
+    title,
+    ownerUserId: String(ownerUserId || prev.ownerUserId || ""),
+    pageType: "services",
+    filters,
+    columns,
+    sorting,
+    createdAt: prev.createdAt || now,
+    updatedAt: now,
+    readOnly: false,
+  };
+}
+
 module.exports = {
   HOSTS_SEED_PRESETS,
   HOSTS_COLUMN_IDS,
+  SERVICES_SEED_PRESETS,
+  SERVICES_COLUMN_IDS,
   slugifyViewTitle,
+  seedPresetsForPageType,
+  isReadOnlySeed,
   normalizeHostsViewPayload,
+  normalizeServicesViewPayload,
 };
