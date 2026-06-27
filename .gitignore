@@ -4,6 +4,10 @@ dist/
 .deploy-staging/
 agent-service/.npmrc.ci
 
+# Control-plane frontend build outputs (built in CI via deploy/build-artifact-control-plane.sh)
+control-plane/public/portal/
+control-plane/public/products/
+
 # Runtime / local state
 control-plane/data/
 *.log
