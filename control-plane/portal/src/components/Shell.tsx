@@ -59,8 +59,8 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
       >
         <div
           className={cn(
-            "flex items-center border-b border-sidebar-border h-12",
-            collapsed ? "justify-center" : "px-4 gap-2.5",
+            "flex items-center border-b border-sidebar-border py-2.5",
+            collapsed ? "justify-center px-0" : "px-4 gap-2.5",
           )}
         >
           <div className="w-7 h-7 rounded-md bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
@@ -70,6 +70,11 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
             <div className="flex-1 min-w-0">
               <div className="text-sm font-semibold text-sidebar-foreground truncate">Operations</div>
               <div className="text-[10px] font-mono text-muted-foreground">OPS PORTAL</div>
+              {session.plane_version ? (
+                <div className="text-[9px] font-mono text-muted-foreground/50 truncate" title={`Plane ${session.plane_version}`}>
+                  v{session.plane_version}
+                </div>
+              ) : null}
             </div>
           )}
         </div>

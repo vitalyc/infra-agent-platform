@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { fetchJob, fetchJobs, type JobSnapshot } from "../api/client";
-import { DataTableShell, StatusBadge, inputClassName } from "../components/ui/portalUi";
+import { DataTableShell, inputClassName } from "../components/ui/portalUi";
 import { usePageTitle } from "../lib/pageTitle";
 import {
   formatJobWhen,
   isJobActive,
   jobPrimaryHost,
+  jobStatusClass,
+  jobStatusDotClass,
+  jobStatusTextClass,
   jobTitle,
 } from "../lib/jobFormat";
+import { cn } from "../lib/statusUi";
 
 const POLL_MS = 15000;
 
 export function JobsPage() {
   usePageTitle("Jobs", `Package command runs · refresh ${POLL_MS / 1000}s`);
+  const [searchParams] = useSearchParams();
+  const jobFromUrl = searchParams.get("job");
   const [jobs, setJobs] = useState<JobSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<JobSnapshot | null>(null);
@@ -36,6 +43,10 @@ export function JobsPage() {
     const timer = window.setInterval(load, POLL_MS);
     return () => window.clearInterval(timer);
   }, [load]);
+
+  useEffect(() => {
+    if (jobFromUrl) setSelectedId(jobFromUrl);
+  }, [jobFromUrl]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -153,22 +164,38 @@ export function JobsPage() {
           </div>
           <div className="flex-1 overflow-y-auto">
             {filtered.map((job) => {
-              const active = selectedId === job.job_id;
+              const isActive = selectedId === job.job_id;
               return (
                 <button
                   key={job.job_id}
                   type="button"
                   onClick={() => setSelectedId(job.job_id)}
-                  className={`w-full text-left px-3 py-2.5 border-b border-white/5 hover:bg-white/5 transition-colors ${
-                    active ? "bg-sky-500/10 border-l-2 border-l-sky-500" : ""
-                  }`}
+                  className={cn(
+                    "w-full text-left px-3 py-2.5 border-b border-border/30 transition-all hover:bg-white/5 relative",
+                    isActive && "bg-primary/10 border-l-2 border-l-primary",
+                  )}
                 >
-                  <div className="text-xs font-semibold font-mono text-white truncate">{jobTitle(job)}</div>
-                  <div className="text-[10px] font-mono text-white/40 mt-0.5 truncate">
-                    {job.job_id} · {job.status}
-                    {job.stale ? " · stale" : ""}
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    <span className={cn("w-2 h-2 rounded-full shrink-0", jobStatusDotClass(job.status))} />
+                    <span
+                      className={cn(
+                        "text-[11px] font-semibold font-mono truncate",
+                        isActive ? "text-primary" : "text-foreground",
+                      )}
+                    >
+                      {jobTitle(job)}
+                    </span>
                   </div>
-                  <div className="text-[10px] font-mono text-cyan-500/70 truncate mt-0.5">{jobPrimaryHost(job)}</div>
+                  <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/50 flex gap-1.5 flex-wrap">
+                    <span>{job.job_id}</span>
+                    <span>·</span>
+                    <span className={jobStatusTextClass(job.status)}>{job.status}</span>
+                    {job.stale ? <span className="text-amber-400/80">· stale</span> : null}
+                  </div>
+                  <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/40">
+                    {formatJobWhen(job.updated_at || job.created_at)}
+                  </div>
+                  <div className="pl-3.5 text-[10px] font-mono text-cyan-500/70 truncate mt-0.5">{jobPrimaryHost(job)}</div>
                 </button>
               );
             })}
@@ -184,14 +211,18 @@ export function JobsPage() {
           ) : (
             <>
               <div className="p-4 border-b border-white/10 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold font-mono">{jobTitle(panelJob)}</h2>
-                  <StatusBadge status={panelJob.status} stale={panelJob.stale} />
+                <div className="text-[11px] font-mono font-semibold text-foreground">{jobTitle(panelJob)}</div>
+                <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground/60 flex-wrap">
+                  <span className={cn("inline-flex px-1.5 py-0.5 rounded border uppercase", jobStatusClass(panelJob.status))}>
+                    {panelJob.status}
+                  </span>
+                  <span>·</span>
+                  <span>{panelJob.job_id}</span>
+                  <span>·</span>
+                  <span>{formatJobWhen(panelJob.updated_at || panelJob.created_at)}</span>
+                  {panelJob.stale ? <span className="text-amber-400">· stale</span> : null}
                 </div>
                 <div className="text-xs font-mono text-white/50 space-y-1">
-                  <div>
-                    <span className="text-white/30">ID</span> {panelJob.job_id}
-                  </div>
                   <div>
                     <span className="text-white/30">Hosts</span> {(panelJob.target_agent_ids || []).join(", ") || "—"}
                   </div>
@@ -204,8 +235,6 @@ export function JobsPage() {
                   </div>
                   <div>
                     <span className="text-white/30">Created</span> {formatJobWhen(panelJob.created_at)}
-                    <span className="text-white/20 mx-2">·</span>
-                    <span className="text-white/30">Updated</span> {formatJobWhen(panelJob.updated_at)}
                   </div>
                   {panelJob.stale && panelJob.stale_reason && (
                     <div className="text-amber-400">Stale: {panelJob.stale_reason}</div>
@@ -214,7 +243,7 @@ export function JobsPage() {
               </div>
               <div className="flex-1 overflow-auto p-4">
                 <div className="text-[10px] uppercase tracking-widest text-white/40 mb-2">Console log</div>
-                <pre className="text-xs font-mono text-white/80 whitespace-pre-wrap break-words bg-black/30 border border-white/10 rounded p-3 min-h-[200px]">
+                <pre className="text-xs font-mono text-white/80 whitespace-pre-wrap break-all overflow-x-hidden min-w-0 bg-black/30 border border-white/10 rounded p-3 min-h-[200px]">
                   {panelJob.log_text?.trim() ? panelJob.log_text : "(no log output yet)"}
                 </pre>
               </div>

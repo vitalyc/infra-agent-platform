@@ -19,6 +19,7 @@ const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
+const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
@@ -1287,6 +1288,7 @@ async function main() {
     const id = String(profile.sub || profile.username || profile.preferred_username || profile.email || "anonymous");
     return {
       ok: true,
+      plane_version: getPlaneVersion(),
       user: {
         id,
         display_name: profile.display_name || profile.name || profile.username || id,
@@ -1433,6 +1435,7 @@ async function main() {
         return sendJson(res, 200, {
           status: "ok",
           service: "control-plane",
+          version: getPlaneVersion(),
           uptime: { seconds: process.uptime() },
           time: new Date().toISOString(),
           auth: {

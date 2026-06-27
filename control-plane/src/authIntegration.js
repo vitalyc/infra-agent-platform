@@ -6,6 +6,7 @@ const {
   createAuthMiddleware,
   cookieNames,
 } = require("@tgitech/auth-service-client");
+const { getPlaneVersion } = require("./planeVersion");
 
 const REFRESH_COOKIE_MAX_AGE = 14 * 24 * 3600;
 const REMOTE_ME_CACHE_MAX_MS = 60_000;
@@ -44,6 +45,7 @@ function buildPortalAuthSession(me) {
   const allowed = Array.isArray(me.allowed_products) ? me.allowed_products : [];
   return {
     ok: true,
+    plane_version: getPlaneVersion(),
     user: {
       id,
       display_name: me.email || id,

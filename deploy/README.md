@@ -128,6 +128,34 @@ Same GitHub Actions → S3 → SSM → PM2 pattern as agent-service, but targets
 | `DEPLOY_TARGET_ENV` | optional | `dev` — S3 prefix `control-plane/dev/<version>/` |
 | `CONTROL_PLANE_PORT` | optional | Health check port (default `8090`) |
 
+### IAM on the control-plane EC2 instance
+
+The instance profile (e.g. `DTC-Dev-NodeAppServerRole`) needs:
+
+1. **`AmazonSSMManagedInstanceCore`** — so SSM Run Command works
+2. **S3 read on the deploy bucket** — the on-host script runs `aws s3 cp` as the instance role (GitHub only uploads; the instance downloads)
+
+Example inline policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DeployArtifactsRead",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:ListBucket"],
+      "Resource": [
+        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an",
+        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*"
+      ]
+    }
+  ]
+}
+```
+
+Portal agent hosts use the same bucket under `infra-agent-platform/*`; copy that policy from a working agent role if available.
+
 ### Trigger
 
 **Actions → Deploy control-plane → Run workflow** (manual only). Optionally set the `environment` input (e.g. `dev`).
@@ -167,6 +195,26 @@ CONTROL_PLANE_BASE_URL=http://<control-plane-host>:8090
 ```bash
 curl -fsS http://127.0.0.1:8090/health
 ```
+
+### Troubleshooting SSM deploy
+
+If `SendCommand` fails with **InvalidInstanceId** or **Instances not in a valid state for account**:
+
+1. **Wrong account or region** — workflow uses IAM role in `988025273188` and `us-east-1`. Confirm `i-0ebd887c59201691d` exists there:
+   ```bash
+   aws ec2 describe-instances --region us-east-1 --instance-ids i-0ebd887c59201691d \
+     --query 'Reservations[0].Instances[0].{State:State.Name,AZ:Placement.AvailabilityZone}'
+   ```
+2. **Instance stopped** — start it in EC2 console or `aws ec2 start-instances`.
+3. **Not SSM-managed** — instance needs SSM Agent running and an IAM instance profile with `AmazonSSMManagedInstanceCore`:
+   ```bash
+   aws ssm describe-instance-information --region us-east-1 \
+     --filters Key=InstanceIds,Values=i-0ebd887c59201691d
+   ```
+   Empty result = not registered with Systems Manager.
+4. **Wrong `PLANE_INSTANCE_ID`** — verify the repo variable matches the control-plane host (not an agent portal node).
+
+The workflow now runs these checks before `send-command` and prints a clearer error when validation fails.
 
 ## Post-deploy (agent hosts)
 
