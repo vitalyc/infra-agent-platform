@@ -25,6 +25,7 @@ import { formatRelativeTime } from "../lib/hostUi";
 import { cn } from "../lib/statusUi";
 import { serviceProductLabel } from "../lib/serviceProduct";
 import { resolveServiceVersion } from "../lib/serviceVersion";
+import { HOST_PANEL_SERVICE_COLUMNS, visibilityFromColumnIds } from "../lib/serviceView";
 
 const columnHelper = createColumnHelper<ServiceListItem>();
 
@@ -446,9 +447,12 @@ export function ServiceInstanceTable({
   onServiceChanged,
   onModalActiveChange,
 }: ServiceInstanceTableProps) {
-  const [internalColumnVisibility, setInternalColumnVisibility] = useState<VisibilityState>(() =>
-    showInstall ? {} : DEFAULT_COLUMN_VISIBILITY,
-  );
+  const [internalColumnVisibility, setInternalColumnVisibility] = useState<VisibilityState>(() => {
+    if (embedded) {
+      return visibilityFromColumnIds([...HOST_PANEL_SERVICE_COLUMNS]);
+    }
+    return showInstall ? {} : DEFAULT_COLUMN_VISIBILITY;
+  });
   const columnVisibility = controlledColumnVisibility ?? internalColumnVisibility;
   const setColumnVisibility = onColumnVisibilityChange ?? setInternalColumnVisibility;
   const [configRow, setConfigRow] = useState<ServiceListItem | null>(null);
