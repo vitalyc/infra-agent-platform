@@ -149,12 +149,21 @@ jobs:
               echo "::error::Instance $IID is '$STATE', not running. Start it before deploy."
               exit 1
             fi
-            SSM=$(aws ssm describe-instance-information \
+            SSM_OUT=$(aws ssm describe-instance-information \
               --filters "Key=InstanceIds,Values=$IID" \
-              --query 'InstanceInformationList[0].PingStatus' \
-              --output text 2>/dev/null || echo "None")
-            if [ "$SSM" = "None" ] || [ -z "$SSM" ] || [ "$SSM" = "null" ]; then
-              echo "::error::Instance $IID is not an SSM managed node (PingStatus=$SSM). Install SSM Agent and attach an instance profile with AmazonSSMManagedInstanceCore."
+              --output json 2>&1) || {
+              echo "::error::ssm describe-instance-information failed for $IID. Ensure AWS_ROLE_TO_ASSUME (dev-portal-cicd-role) allows ssm:DescribeInstanceInformation."
+              echo "$SSM_OUT"
+              exit 1
+            }
+            SSM=$(echo "$SSM_OUT" | jq -r '.InstanceInformationList[0].PingStatus // empty')
+            if [ -z "$SSM" ]; then
+              echo "::error::No SSM managed node record for $IID. If Fleet Manager shows Online, the CI role likely lacks ssm:DescribeInstanceInformation (not an agent issue)."
+              echo "API response: $SSM_OUT"
+              exit 1
+            fi
+            if [ "$SSM" = "ConnectionLost" ]; then
+              echo "::error::Instance $IID SSM PingStatus=ConnectionLost. Check amazon-ssm-agent on the host."
               exit 1
             fi
             echo "SSM PingStatus: $SSM"
@@ -185,7 +194,7 @@ jobs:
           CONTROL_PLANE_PORT: ${{ vars.CONTROL_PLANE_PORT }}
         run: |
           set -euo pipefail
-          CONTROL_PLANE_PORT="${CONTROL_PLANE_PORT:-8090}"
+          CONTROL_PLANE_PORT="${CONTROL_PLANE_PORT:-80}"
           HEALTH_URL="http://127.0.0.1:${CONTROL_PLANE_PORT}/health"
 
           SSM_COMMANDS=(
