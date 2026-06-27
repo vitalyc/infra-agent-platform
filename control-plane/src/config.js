@@ -21,6 +21,12 @@ module.exports = loadConfig(process.env, {
 
   /** Default: repo-root `commands/` (control-plane/src → ../.. = infra-agent-platform root). */
   CONTROL_PLANE_COMMANDS_DIR: t.string().default(path.join(__dirname, "..", "..", "commands")),
+  /** When set, package catalog and bundles are loaded from S3 instead of CONTROL_PLANE_COMMANDS_DIR. */
+  CONTROL_PLANE_COMMANDS_S3_BUCKET: t.string().optional(),
+  CONTROL_PLANE_COMMANDS_S3_PREFIX: t.string().default("commands"),
+  CONTROL_PLANE_COMMANDS_S3_REGION: t.string().optional(),
+  /** In-memory catalog index TTL (ms). Default 45s. */
+  CONTROL_PLANE_COMMANDS_CACHE_MS: t.int().default(45_000),
 
   CONTROL_PLANE_LOGS_S3_BUCKET: t.string().optional(),
   CONTROL_PLANE_LOGS_S3_REGION: t.string().default("us-east-1"),

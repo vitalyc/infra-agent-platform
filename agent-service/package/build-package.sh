@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Build dist/agent-service.zip for infra-agent package_command (install scripts + agent-service source).
+set -euo pipefail
+
+PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+AGENT_SERVICE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"
+SCRIPTS_DIR="$PACKAGE_DIR/scripts"
+DIST_DIR="$AGENT_SERVICE_ROOT/dist"
+STAGING="$DIST_DIR/.package-staging"
+OUT_ZIP="$DIST_DIR/agent-service.zip"
+SOURCE_DIR="$AGENT_SERVICE_ROOT"
+
+cleanup_package_build_temp() {
+  rm -rf "$STAGING"
+}
+trap cleanup_package_build_temp EXIT
+
+if [[ ! -f "$SOURCE_DIR/package.json" ]]; then
+  echo "agent-service not found at $SOURCE_DIR" >&2
+  exit 1
+fi
+if [[ ! -d "$SCRIPTS_DIR" ]]; then
+  echo "Package scripts not found at $SCRIPTS_DIR" >&2
+  exit 1
+fi
+
+cleanup_package_build_temp
+mkdir -p "$STAGING/agent-service" "$DIST_DIR"
+
+echo "==> Stage agent-service source + package scripts"
+rsync -a \
+  --exclude node_modules \
+  --exclude dist \
+  --exclude package \
+  --exclude .env \
+  --exclude .npmrc \
+  --exclude '*.log' \
+  "$SOURCE_DIR/" "$STAGING/agent-service/"
+
+cp "$SCRIPTS_DIR/install.sh" "$STAGING/install.sh"
+cp "$SCRIPTS_DIR/install.ps1" "$STAGING/install.ps1"
+cp "$SCRIPTS_DIR/ecosystem.config.cjs" "$STAGING/"
+cp "$SCRIPTS_DIR/commands.json" "$STAGING/"
+chmod +x "$STAGING/install.sh"
+
+echo "==> Create $OUT_ZIP"
+rm -f "$OUT_ZIP"
+(
+  cd "$STAGING"
+  zip -rq "$OUT_ZIP" . -x "*.git*"
+)
+
+SHA="$(sha256sum "$OUT_ZIP" | awk '{print $1}')"
+SIZE="$(wc -c < "$OUT_ZIP" | tr -d ' ')"
+
+echo ""
+echo "Built: $OUT_ZIP"
+echo "SHA256: $SHA"
+echo "Size:   $SIZE bytes"
+echo ""
+echo "Publish to control plane: package/publish-package.sh"
+echo "Package commands: agent-service/install-linux | agent-service/install-windows"
+
+trap - EXIT
+cleanup_package_build_temp

@@ -17,12 +17,14 @@ try {
 }
 const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
+const { createCommandsCatalog } = require("./commandsCatalogStore");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
+const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
-function resolveCommandsCatalogContext(store, commandsRoot, reqUrl) {
+async function resolveCommandsCatalogContext(store, catalog, reqUrl) {
   const url = new URL(reqUrl, "http://localhost");
   const agentId = String(url.searchParams.get("agent_id") || "").trim() || null;
   let platform = String(url.searchParams.get("platform") || "").trim() || null;
@@ -30,25 +32,24 @@ function resolveCommandsCatalogContext(store, commandsRoot, reqUrl) {
     const rec = store.agents.get(agentId);
     platform = commandsPlatform.platformFromHostFacts(rec && rec.host_facts ? rec.host_facts : null);
   }
-  const platforms = commandsPlatform.listAvailablePlatforms(commandsRoot);
+  const platforms = await catalog.listAvailablePlatforms();
   return {
     agent_id: agentId,
     platform,
     platforms,
-    commands_root: commandsRoot,
-    commands_dir: commandsRoot,
-    platform_dir: platform ? commandsPlatform.resolvePlatformDir(commandsRoot, platform) : commandsRoot,
+    commands_root: catalog.describeRoot(),
+    commands_dir: catalog.describeDir(platform),
   };
 }
 
-function listPackagesForContext(commandsRoot, ctx) {
+async function listPackagesForContext(catalog, ctx) {
   if (ctx.platform) {
-    return commandsCatalog.listPackagesForPlatform(commandsRoot, ctx.platform);
+    return catalog.listPackagesForPlatform(ctx.platform);
   }
   const platforms = ctx.platforms.length ? ctx.platforms : commandsPlatform.KNOWN_PLATFORMS;
   const byKey = new Map();
   for (const p of platforms) {
-    for (const pkg of commandsCatalog.listPackagesForPlatform(commandsRoot, p)) {
+    for (const pkg of await catalog.listPackagesForPlatform(p)) {
       byKey.set(pkg.package_key, pkg);
     }
   }
@@ -1287,6 +1288,7 @@ async function main() {
     const id = String(profile.sub || profile.username || profile.preferred_username || profile.email || "anonymous");
     return {
       ok: true,
+      plane_version: getPlaneVersion(),
       user: {
         id,
         display_name: profile.display_name || profile.name || profile.username || id,
@@ -1314,7 +1316,14 @@ async function main() {
   });
   store.loadFromDisk();
 
-  const commandsDirResolved = path.resolve(String(config.CONTROL_PLANE_COMMANDS_DIR || "").trim());
+  const commandsBucket = String(config.CONTROL_PLANE_COMMANDS_S3_BUCKET || "").trim() || null;
+  const commandsRegion =
+    String(config.CONTROL_PLANE_COMMANDS_S3_REGION || config.AWS_REGION || "us-east-1").trim() || "us-east-1";
+  let commandsS3Client = null;
+  if (commandsBucket) {
+    commandsS3Client = new S3Client({ region: commandsRegion });
+  }
+  const packageCatalog = createCommandsCatalog(config, commandsS3Client);
 
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
@@ -1433,6 +1442,7 @@ async function main() {
         return sendJson(res, 200, {
           status: "ok",
           service: "control-plane",
+          version: getPlaneVersion(),
           uptime: { seconds: process.uptime() },
           time: new Date().toISOString(),
           auth: {
@@ -1703,11 +1713,12 @@ async function main() {
 
       if (method === "GET" && pathname === "/api/v1/packages") {
         if (!(await authorizeUiRequest(req, res))) return;
-        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
-        const list = listPackagesForContext(commandsDirResolved, ctx);
+        const ctx = await resolveCommandsCatalogContext(store, packageCatalog, req.url);
+        const list = await listPackagesForContext(packageCatalog, ctx);
         return sendJson(res, 200, {
           commands_root: ctx.commands_root,
           commands_dir: ctx.commands_dir,
+          catalog_mode: packageCatalog.mode,
           platform: ctx.platform,
           platforms: ctx.platforms,
           agent_id: ctx.agent_id,
@@ -1726,8 +1737,8 @@ async function main() {
       if (method === "GET" && pkgCommandsMatch) {
         if (!(await authorizeUiRequest(req, res))) return;
         const packageKey = decodeURIComponent(pkgCommandsMatch[1]);
-        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
-        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey, ctx.platform);
+        const ctx = await resolveCommandsCatalogContext(store, packageCatalog, req.url);
+        const info = await packageCatalog.getPackageCommands(packageKey, ctx.platform);
         if (!info) return sendJson(res, 404, { error: "unknown_package" });
         return sendJson(res, 200, {
           package_key: packageKey,
@@ -1743,8 +1754,8 @@ async function main() {
       if (method === "GET" && pkgArtifactMetaMatch) {
         if (!(await authorizeUiRequest(req, res))) return;
         const packageKey = decodeURIComponent(pkgArtifactMetaMatch[1]);
-        const ctx = resolveCommandsCatalogContext(store, commandsDirResolved, req.url);
-        const info = commandsCatalog.getPackageCommands(commandsDirResolved, packageKey, ctx.platform);
+        const ctx = await resolveCommandsCatalogContext(store, packageCatalog, req.url);
+        const info = await packageCatalog.getPackageCommands(packageKey, ctx.platform);
         if (!info) return sendJson(res, 404, { error: "unknown_package" });
         if (info.kind !== "zip") {
           return sendJson(res, 400, {
@@ -1781,11 +1792,11 @@ async function main() {
         if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
         if (!commandsPlatform.isSafePlatformKey(platformKey)) return sendJson(res, 400, { error: "invalid_platform" });
         if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
-        const resolved = commandsCatalog.resolvePackageZipPath(commandsDirResolved, packageKey, platformKey);
+        const resolved = await packageCatalog.readPackageZip(packageKey, platformKey);
         if (!resolved) return sendJson(res, 404, { error: "unknown_zip_package" });
-        const buf = fs.readFileSync(resolved.zipPath);
+        const buf = resolved.buffer;
         // eslint-disable-next-line no-console
-        console.log(`[commands] bundle ${platformKey}/${packageKey}.zip agent=${agentIdPath} bytes=${buf.length}`);
+        console.log(`[commands] bundle ${platformKey}/${packageKey}.zip agent=${agentIdPath} bytes=${buf.length} src=${packageCatalog.mode}`);
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Length", buf.length);
@@ -1802,12 +1813,12 @@ async function main() {
         if (!commandsCatalog.isSafePackageKey(packageKey)) return sendJson(res, 400, { error: "invalid_package_key" });
         const rec = store.agents.get(agentIdPath);
         const platformKey = commandsPlatform.platformFromHostFacts(rec && rec.host_facts ? rec.host_facts : null);
-        const resolved = commandsCatalog.resolvePackageZipPath(commandsDirResolved, packageKey, platformKey);
+        const resolved = await packageCatalog.readPackageZip(packageKey, platformKey);
         if (!resolved) return sendJson(res, 404, { error: "unknown_zip_package" });
-        const buf = fs.readFileSync(resolved.zipPath);
+        const buf = resolved.buffer;
         // eslint-disable-next-line no-console
         console.log(
-          `[commands] bundle ${packageKey}.zip scope=${resolved.catalog_scope} platform=${platformKey || "-"} agent=${agentIdPath} bytes=${buf.length}`,
+          `[commands] bundle ${packageKey}.zip scope=${resolved.catalog_scope} platform=${platformKey || "-"} agent=${agentIdPath} bytes=${buf.length} src=${packageCatalog.mode}`,
         );
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/zip");
@@ -2514,6 +2525,7 @@ async function main() {
   server.listen(port, () => {
     console.log(`control-plane listening on http://${host}:${port}`);
     console.log(`control-plane state file: ${stateFile}`);
+    console.log(`[commands] catalog mode=${packageCatalog.mode} root=${packageCatalog.describeRoot()}`);
     if (apiLogEnabled) {
       console.log(
         `[api] request logging enabled (/api/*, /auth/*${apiLogHeartbeat ? ", heartbeats" : ""})`,

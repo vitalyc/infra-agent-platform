@@ -124,7 +124,10 @@ function listCommandsFromManifest(zip, packageKey, platformKey) {
 }
 
 function listCommandsInZip(zipPath, packageKey, platformKey) {
-  const zip = new AdmZip(zipPath);
+  return listCommandsInZipArchive(new AdmZip(zipPath), packageKey, platformKey);
+}
+
+function listCommandsInZipArchive(zip, packageKey, platformKey) {
   const fromManifest = listCommandsFromManifest(zip, packageKey, platformKey);
   if (fromManifest) return fromManifest;
   const extRe = runnableExtPattern(platformKey);
@@ -146,6 +149,14 @@ function listCommandsInZip(zipPath, packageKey, platformKey) {
   }
   out.sort((a, b) => a.command_ref.localeCompare(b.command_ref));
   return out;
+}
+
+function listCommandsInZipBuffer(buf, packageKey, platformKey) {
+  return listCommandsInZipArchive(new AdmZip(buf), packageKey, platformKey);
+}
+
+function sha256Buffer(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
 function listCommandsInDirectory(dirPath, packageKey, platformKey) {
@@ -267,6 +278,10 @@ module.exports = {
   resolvePackageZipPath,
   getPackageCommands,
   sha256File,
+  sha256Buffer,
+  listCommandsInZip,
+  listCommandsInZipBuffer,
+  listCommandsInZipArchive,
   isSafePackageKey,
   filterCommandsForPlatform,
 };

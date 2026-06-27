@@ -45,6 +45,7 @@ import {
 import { ActionMenu, type ActionMenuItem } from "../components/ActionMenu";
 import { EnvChip } from "../components/EnvChip";
 import { ExpandedHostPanel } from "../components/ExpandedHostPanel";
+import { PackageJobModal } from "../components/PackageJobModal";
 
 import {
 
@@ -467,11 +468,10 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() =>
-
-    visibilityFromColumnIds(view.columns),
-
-  );
+  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() => ({
+    ...visibilityFromColumnIds(view.columns),
+    packageJob: true,
+  }));
 
   const [search, setSearch] = useState("");
 
@@ -483,6 +483,10 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const [showColumns, setShowColumns] = useState(false);
 
+  const [packageJobHost, setPackageJobHost] = useState<HostListItem | null>(null);
+
+  const [focusJob, setFocusJob] = useState<{ agentId: string; jobId: string } | null>(null);
+
   const [saveTitle, setSaveTitle] = useState("");
 
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -491,7 +495,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   useEffect(() => {
     setSorting(Array.isArray(view.sorting) ? view.sorting.map((s) => ({ id: s.id, desc: Boolean(s.desc) })) : []);
-    setColumnVisibility(visibilityFromColumnIds(view.columns));
+    setColumnVisibility({ ...visibilityFromColumnIds(view.columns), packageJob: true });
     const f = view.filters && typeof view.filters === "object" ? view.filters : {};
     setSearch(typeof f.search === "string" ? f.search : "");
     setStatusFilter(typeof f.status === "string" ? f.status : "all");
@@ -587,6 +591,23 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     () => [
       columnHelper.display({ id: "select", header: () => null, cell: () => null }),
       ...buildDataColumns(),
+      columnHelper.display({
+        id: "packageJob",
+        header: "Package",
+        cell: ({ row }) => (
+          <button
+            type="button"
+            title="Queue a command package for this host OS"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPackageJobHost(row.original);
+            }}
+            className="px-2 py-0.5 text-[10px] font-mono border border-primary/30 text-primary rounded hover:bg-primary/10 transition-colors whitespace-nowrap"
+          >
+            Package job
+          </button>
+        ),
+      }),
       columnHelper.display({ id: "expander", header: () => null, cell: () => null }),
     ],
     [],
@@ -657,7 +678,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     onColumnVisibilityChange: (updater) => {
       setColumnVisibility((prev) => {
         const next = typeof updater === "function" ? updater(prev) : updater;
-        return { ...next, select: true, expander: true };
+        return { ...next, select: true, expander: true, packageJob: true };
       });
     },
 
@@ -1067,6 +1088,10 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                             defaultTab={view.expandedRow?.defaultTab === "jobs" ? "jobs" : "services"}
 
+                            focusJobId={focusJob?.agentId === agentId ? focusJob.jobId : undefined}
+
+                            onOpenPackageJob={() => setPackageJobHost(row.original)}
+
                           />
 
                         </td>
@@ -1181,6 +1206,17 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
         </Modal>
 
+      )}
+
+      {packageJobHost && (
+        <PackageJobModal
+          host={packageJobHost}
+          onClose={() => setPackageJobHost(null)}
+          onQueued={(agentId, jobId) => {
+            setFocusJob({ agentId, jobId });
+            setExpandedIds((prev) => new Set(prev).add(agentId));
+          }}
+        />
       )}
 
     </div>

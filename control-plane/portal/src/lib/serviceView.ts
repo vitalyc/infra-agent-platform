@@ -34,6 +34,23 @@ export const SERVICES_COLUMN_IDS = [
   "tagName",
 ] as const;
 
+/** Default columns for services nested under an expanded host row (no host column). */
+export const HOST_PANEL_SERVICE_COLUMNS = [
+  "status",
+  "service",
+  "pid",
+  "app_version",
+  "environment",
+  "product",
+  "role",
+  "uptime",
+  "cpu",
+  "mem",
+  "logs",
+  "links",
+  "actions",
+] as const;
+
 export const SERVICES_COLUMN_LABELS: Record<(typeof SERVICES_COLUMN_IDS)[number], string> = {
   status: "Status",
   service: "Service",

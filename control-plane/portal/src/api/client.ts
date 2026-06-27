@@ -12,6 +12,7 @@ export type PortalScope = {
 
 export type AuthSession = {
   ok: boolean;
+  plane_version?: string | null;
   user: PortalUser;
   scope: PortalScope;
 };
@@ -104,6 +105,48 @@ export type ProductRegistryEntry = {
   element: string;
   bundle: string;
   devBundle?: string;
+};
+
+export type PackageListItem = {
+  package_key: string;
+  kind: string;
+  platform?: string | null;
+  catalog_scope?: string | null;
+  install_entries?: string[];
+};
+
+export type PackagesResponse = {
+  commands_root?: string;
+  commands_dir?: string;
+  platform?: string | null;
+  platforms?: string[];
+  agent_id?: string | null;
+  packages: PackageListItem[];
+  server_time?: string;
+};
+
+export type PackageCommand = {
+  command_ref: string;
+  entry_relative_path: string;
+  disruptive?: boolean;
+};
+
+export type PackageCommandsResponse = {
+  package_key: string;
+  platform?: string | null;
+  catalog_scope?: string | null;
+  kind?: string;
+  commands: PackageCommand[];
+};
+
+export type PackageArtifactMeta = {
+  package_key: string;
+  platform?: string | null;
+  catalog_scope?: string | null;
+  kind?: string;
+  sha256?: string;
+  size_bytes?: number | null;
+  artifact_path_suffix_template?: string;
 };
 
 export type JobSnapshot = {
@@ -200,6 +243,39 @@ export function fetchJobs(limit = 100) {
 
 export function fetchJob(jobId: string) {
   return apiFetch<{ job: JobSnapshot }>(`/api/v1/ui/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function fetchPackages(agentId?: string) {
+  const q = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
+  return apiFetch<PackagesResponse>(`/api/v1/packages${q}`);
+}
+
+function packageMetaQuery(platform: string | null | undefined, agentId?: string) {
+  const params = new URLSearchParams();
+  if (platform) params.set("platform", platform);
+  if (agentId) params.set("agent_id", agentId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export function fetchPackageCommands(packageKey: string, platform?: string | null, agentId?: string) {
+  return apiFetch<PackageCommandsResponse>(
+    `/api/v1/packages/${encodeURIComponent(packageKey)}/commands${packageMetaQuery(platform, agentId)}`,
+  );
+}
+
+export function fetchPackageArtifactMeta(packageKey: string, platform?: string | null, agentId?: string) {
+  return apiFetch<PackageArtifactMeta>(
+    `/api/v1/packages/${encodeURIComponent(packageKey)}/artifact-meta${packageMetaQuery(platform, agentId)}`,
+  );
+}
+
+export function createPackageJob(body: Record<string, unknown>) {
+  return apiFetch<{ job_id: string }>("/api/v1/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 export function saveHostsView(payload: Partial<HostsView>) {
