@@ -180,9 +180,14 @@ sudo -u ec2-user cp /path/to/control-plane/.env.example /opt/control-plane/share
 # edit: CONTROL_PLANE_BIND=0.0.0.0, tokens, Cognito/auth-service, S3 logs, etc.
 # CONTROL_PLANE_STATE_FILE=/opt/control-plane/shared/data/control-plane-state.json
 # CONTROL_PLANE_COMMANDS_DIR=/opt/control-plane/current/commands
+# Or load packages from S3 (recommended for production):
+# CONTROL_PLANE_COMMANDS_S3_BUCKET=deployment-storage-988025273188-us-east-1-an
+# CONTROL_PLANE_COMMANDS_S3_PREFIX=commands
+# CONTROL_PLANE_COMMANDS_S3_REGION=us-east-1
+# CONTROL_PLANE_COMMANDS_CACHE_MS=45000
 ```
 
-Release tarball includes **`control-plane/`** (with built portal + product bundles), **`lib/`**, and **`commands/`** (empty placeholder if not in repo).
+S3 layout mirrors local `commands/`: `*.zip` at prefix root (cross-platform) and `{prefix}/AL2023/*.zip`, `{prefix}/win/*.zip`. Catalog index is cached in memory (default 45s); zip bytes are cached by ETag.
 
 After control-plane is live, set on each agent host `/opt/infra-agent/shared/.env`:
 
