@@ -1727,6 +1727,7 @@ async function main() {
             kind: p.kind,
             platform: p.platform || ctx.platform || null,
             catalog_scope: p.catalog_scope || null,
+            package_version: p.package_version || null,
             install_entries: Array.isArray(p.install_entries) ? p.install_entries : [],
           })),
           server_time: new Date().toISOString(),
@@ -1745,6 +1746,7 @@ async function main() {
           platform: ctx.platform,
           catalog_scope: info.catalog_scope || null,
           kind: info.kind,
+          package_version: info.package_version || null,
           commands: info.commands,
           server_time: new Date().toISOString(),
         });
@@ -1773,6 +1775,7 @@ async function main() {
           platform: ctx.platform,
           catalog_scope: info.catalog_scope || null,
           kind: "zip",
+          package_version: info.package_version || null,
           sha256: info.sha256,
           size_bytes: info.size_bytes,
           artifact_path_suffix_template: bundleSuffix,

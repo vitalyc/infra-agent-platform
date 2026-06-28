@@ -51,6 +51,7 @@ rsync -a \
   --exclude install.ps1 \
   --exclude commands.json \
   --exclude ecosystem.config.cjs \
+  --exclude agent-ui \
   --exclude '.env' \
   --exclude 'node_modules' \
   "$ROOT/" "$NEW_DIR/"

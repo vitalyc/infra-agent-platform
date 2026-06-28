@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 
 $PackageDir = $PSScriptRoot
 $AgentServiceRoot = Split-Path $PackageDir -Parent
+$AgentUiRoot = Join-Path (Split-Path $AgentServiceRoot -Parent) "agent-ui"
 $ScriptsDir = Join-Path $PackageDir "scripts"
 $DistDir = Join-Path $AgentServiceRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
@@ -19,6 +20,9 @@ if (-not (Test-Path (Join-Path $SourceDir "package.json"))) {
 if (-not (Test-Path $ScriptsDir)) {
   throw "Package scripts not found at $ScriptsDir"
 }
+if (-not (Test-Path (Join-Path $AgentUiRoot "package.json"))) {
+  throw "agent-ui not found at $AgentUiRoot (expected package.json)"
+}
 
 Clear-PackageBuildTemp
 New-Item -ItemType Directory -Force -Path $Staging | Out-Null
@@ -28,6 +32,10 @@ try {
 Write-Host "==> Stage agent-service source + package scripts"
 robocopy $SourceDir (Join-Path $Staging "agent-service") /E /XD node_modules dist package /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy agent-service failed: $LASTEXITCODE" }
+
+Write-Host "==> Stage agent-ui (Windows install)"
+robocopy $AgentUiRoot (Join-Path $Staging "agent-ui") /E /XD node_modules /XF .env *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "robocopy agent-ui failed: $LASTEXITCODE" }
 
 Copy-Item (Join-Path $ScriptsDir "install.sh") (Join-Path $Staging "install.sh") -Force
 Copy-Item (Join-Path $ScriptsDir "install.ps1") $Staging -Force
@@ -45,6 +53,17 @@ function Set-UnixLineEndings {
 foreach ($lfFile in @("install.sh", "commands.json")) {
   Set-UnixLineEndings -Path (Join-Path $Staging $lfFile)
 }
+
+function Set-WindowsLineEndings {
+  param([Parameter(Mandatory)][string]$Path)
+  $text = [System.IO.File]::ReadAllText($Path)
+  $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
+  $text = $text -replace "`n", "`r`n"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
+}
+
+Set-WindowsLineEndings -Path (Join-Path $Staging "install.ps1")
 
 Write-Host "==> Create $OutZip"
 if (Test-Path $OutZip) { Remove-Item -Force $OutZip }

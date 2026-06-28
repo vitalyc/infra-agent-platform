@@ -8,6 +8,7 @@ import {
   type JobSnapshot,
   type ServiceListItem,
 } from "../api/client";
+import { LogTextActions } from "./LogTextActions";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
 import { formatJobWhen, jobStatusClass, jobStatusDotClass, jobStatusTextClass, jobTitle } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
@@ -111,9 +112,16 @@ function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJo
                 <span>{formatJobWhen(active.updated_at || active.created_at)}</span>
               </div>
             </div>
-            <pre className="flex-1 overflow-y-auto overflow-x-hidden p-3 font-mono text-[10px] leading-relaxed text-muted-foreground/80 whitespace-pre-wrap break-all m-0 min-w-0">
-              {active.log_text?.trim() || "No log output for this job."}
-            </pre>
+            <div className="relative flex-1 min-h-0 min-w-0">
+              <LogTextActions
+                className="absolute top-1.5 right-1.5 z-10"
+                text={active.log_text?.trim() || ""}
+                filename={`${active.job_id}-${jobTitle(active)}.log`.replace(/[^\w.-]+/g, "_")}
+              />
+              <pre className="h-full overflow-y-auto overflow-x-hidden p-3 pr-10 font-mono text-[10px] leading-relaxed text-muted-foreground/80 whitespace-pre-wrap break-all m-0 min-w-0">
+                {active.log_text?.trim() || "No log output for this job."}
+              </pre>
+            </div>
           </>
         ) : (
           <div className="p-3 text-xs text-muted-foreground/40 font-mono">Select a job</div>

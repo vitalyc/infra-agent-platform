@@ -64,6 +64,20 @@ function safeResolveUnder(root, rel) {
   return abs;
 }
 
+/** Resolve per-agent bundle URL (multi-target jobs may keep {agent_id} or another agent id in the path). */
+function resolveArtifactDownloadUrl(urlStr, agentId) {
+  let resolved = String(urlStr || "");
+  if (resolved.includes("{agent_id}")) {
+    resolved = resolved.replace(/\{agent_id\}/g, encodeURIComponent(agentId));
+  } else {
+    resolved = resolved.replace(
+      /(\/api\/v1\/agents\/)([^/]+)(\/command-bundles\/)/,
+      `$1${encodeURIComponent(agentId)}$3`,
+    );
+  }
+  return resolved;
+}
+
 async function postJson(requestJson, url, token, body, timeoutMs) {
   return requestJson("POST", url, token, body, timeoutMs);
 }
@@ -196,7 +210,7 @@ async function runPackageCommandJob(opts) {
   }, timeoutMs);
 
   const artifact = job.package && job.package.artifact ? job.package.artifact : {};
-  const urlStr = String(artifact.url || "");
+  const urlStr = resolveArtifactDownloadUrl(String(artifact.url || ""), agentId);
   const expectedSha = String(artifact.sha256 || "").toLowerCase().trim();
   if (!urlStr || !expectedSha) throw new Error("missing_artifact");
 

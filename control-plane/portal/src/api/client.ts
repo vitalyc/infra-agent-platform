@@ -112,6 +112,7 @@ export type PackageListItem = {
   kind: string;
   platform?: string | null;
   catalog_scope?: string | null;
+  package_version?: string | null;
   install_entries?: string[];
 };
 
@@ -136,6 +137,7 @@ export type PackageCommandsResponse = {
   platform?: string | null;
   catalog_scope?: string | null;
   kind?: string;
+  package_version?: string | null;
   commands: PackageCommand[];
 };
 
@@ -144,6 +146,7 @@ export type PackageArtifactMeta = {
   platform?: string | null;
   catalog_scope?: string | null;
   kind?: string;
+  package_version?: string | null;
   sha256?: string;
   size_bytes?: number | null;
   artifact_path_suffix_template?: string;

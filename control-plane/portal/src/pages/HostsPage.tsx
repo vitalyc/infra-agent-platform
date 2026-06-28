@@ -483,7 +483,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const [showColumns, setShowColumns] = useState(false);
 
-  const [packageJobHost, setPackageJobHost] = useState<HostListItem | null>(null);
+  const [packageJobHosts, setPackageJobHosts] = useState<HostListItem[] | null>(null);
 
   const [focusJob, setFocusJob] = useState<{ agentId: string; jobId: string } | null>(null);
 
@@ -600,7 +600,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
             title="Queue a command package for this host OS"
             onClick={(e) => {
               e.stopPropagation();
-              setPackageJobHost(row.original);
+              setPackageJobHosts([row.original]);
             }}
             className="px-2 py-0.5 text-[10px] font-mono border border-primary/30 text-primary rounded hover:bg-primary/10 transition-colors whitespace-nowrap"
           >
@@ -827,9 +827,18 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
             type="button"
 
-            disabled
+            disabled={rowSelection.size === 0}
 
-            title="Select hosts to deploy"
+            title={
+              rowSelection.size === 0
+                ? "Select hosts to deploy the same package command"
+                : `Deploy package to ${rowSelection.size} selected host(s)`
+            }
+
+            onClick={() => {
+              const selected = filteredHosts.filter((h) => rowSelection.has(h.agent_id));
+              if (selected.length) setPackageJobHosts(selected);
+            }}
 
             className={cn(
 
@@ -837,7 +846,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
               rowSelection.size > 0
 
-                ? "bg-primary/20 border-primary/40 text-primary"
+                ? "bg-primary/20 border-primary/40 text-primary hover:bg-primary/30 cursor-pointer"
 
                 : "bg-muted/20 border-border/50 text-muted-foreground/40 cursor-not-allowed",
 
@@ -1090,7 +1099,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                             focusJobId={focusJob?.agentId === agentId ? focusJob.jobId : undefined}
 
-                            onOpenPackageJob={() => setPackageJobHost(row.original)}
+                            onOpenPackageJob={() => setPackageJobHosts([row.original])}
 
                           />
 
@@ -1208,13 +1217,17 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
       )}
 
-      {packageJobHost && (
+      {packageJobHosts && packageJobHosts.length > 0 && (
         <PackageJobModal
-          host={packageJobHost}
-          onClose={() => setPackageJobHost(null)}
-          onQueued={(agentId, jobId) => {
-            setFocusJob({ agentId, jobId });
-            setExpandedIds((prev) => new Set(prev).add(agentId));
+          hosts={packageJobHosts}
+          onClose={() => setPackageJobHosts(null)}
+          onQueued={(agentIds, jobId) => {
+            setFocusJob({ agentId: agentIds[0], jobId });
+            setExpandedIds((prev) => {
+              const next = new Set(prev);
+              for (const id of agentIds) next.add(id);
+              return next;
+            });
           }}
         />
       )}

@@ -1,23 +1,48 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import type { HostListItem } from "../api/client";
-import { loadPackageCommandOptions, queuePackageCommandJob, type PackageCommandOption } from "../lib/packageJob";
+import {
+  loadPackageCommandOptions,
+  queuePackageCommandJob,
+  formatPackageCommandOptionLabel,
+  formatPackageListItemLabel,
+  formatPackageVersionLabel,
+  type PackageCommandOption,
+} from "../lib/packageJob";
+import type { PackageListItem } from "../api/client";
 import { btnPrimaryClassName, inputClassName, PortalModal } from "./ui/portalUi";
 
 type PackageJobModalProps = {
-  host: HostListItem;
+  hosts: HostListItem[];
   onClose: () => void;
-  onQueued: (agentId: string, jobId: string) => void;
+  onQueued?: (agentIds: string[], jobId: string) => void;
 };
 
-export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProps) {
-  const agentId = host.agent_id;
-  const hostPlatform = host.commands_platform || "";
-  const osFamily = host.os_family || "";
+function hostPlatformKey(host: HostListItem): string {
+  return String(host.commands_platform || host.os_family || "").trim();
+}
+
+export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalProps) {
+  const targets = useMemo(() => hosts.filter((h) => h?.agent_id), [hosts]);
+  const primaryHost = targets[0];
+  const agentIds = targets.map((h) => h.agent_id);
+  const hostPlatform = primaryHost ? hostPlatformKey(primaryHost) : "";
+
+  const platformKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const h of targets) {
+      const key = hostPlatformKey(h);
+      if (key) keys.add(key);
+    }
+    return [...keys];
+  }, [targets]);
+
+  const mixedPlatforms = platformKeys.length > 1;
 
   const [loading, setLoading] = useState(true);
   const [catalogPlatform, setCatalogPlatform] = useState<string | null>(null);
   const [options, setOptions] = useState<PackageCommandOption[]>([]);
+  const [packages, setPackages] = useState<PackageListItem[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState("");
   const [requireApproval, setRequireApproval] = useState(false);
@@ -26,18 +51,31 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
   const [queueError, setQueueError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!primaryHost || mixedPlatforms) {
+      setLoading(false);
+      setOptions([]);
+      setPackages([]);
+      setCatalogError(null);
+      setSelectedIdx("");
+      setQueuedJobId(null);
+      setQueueError(null);
+      return;
+    }
+
     let cancelled = false;
     setLoading(true);
     setCatalogError(null);
     setOptions([]);
+    setPackages([]);
     setSelectedIdx("");
     setQueuedJobId(null);
     setQueueError(null);
 
-    loadPackageCommandOptions(agentId, hostPlatform)
-      .then(({ catalogPlatform: platform, options: rows }) => {
+    loadPackageCommandOptions(primaryHost.agent_id, hostPlatform)
+      .then(({ catalogPlatform: platform, packages: pkgRows, options: rows }) => {
         if (cancelled) return;
         setCatalogPlatform(platform);
+        setPackages(pkgRows);
         setOptions(rows);
       })
       .catch((e) => {
@@ -50,17 +88,26 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
     return () => {
       cancelled = true;
     };
-  }, [agentId, hostPlatform]);
+  }, [primaryHost, hostPlatform, mixedPlatforms]);
 
-  const hostLine = [agentId, hostPlatform && osFamily ? `${hostPlatform} / ${osFamily}` : hostPlatform || osFamily]
-    .filter(Boolean)
-    .join(" — ");
+  const hostSummary =
+    targets.length === 1
+      ? [primaryHost.agent_id, hostPlatform && primaryHost.os_family ? `${hostPlatform} / ${primaryHost.os_family}` : hostPlatform || primaryHost.os_family]
+          .filter(Boolean)
+          .join(" — ")
+      : `${targets.length} hosts (${platformKeys[0] || "unknown OS"})`;
 
-  const platformHint = catalogPlatform
-    ? `Host OS: ${catalogPlatform} — showing commands/*.zip (cross-platform) + commands/${catalogPlatform}/`
-    : "Select a host to filter install scripts (.sh vs .ps1/.cmd)";
+  const platformHint = mixedPlatforms
+    ? `Selected hosts use different OS platforms (${platformKeys.join(", ")}). Select hosts with the same platform to deploy one package command.`
+    : catalogPlatform
+      ? `Host OS: ${catalogPlatform} — showing commands/*.zip (cross-platform) + commands/${catalogPlatform}/`
+      : "Select a host to filter install scripts (.sh vs .ps1/.cmd)";
 
   async function handleQueue() {
+    if (mixedPlatforms) {
+      setQueueError("Selected hosts must share the same OS platform.");
+      return;
+    }
     const idx = selectedIdx !== "" ? Number(selectedIdx) : NaN;
     const choice = Number.isFinite(idx) && options[idx] ? options[idx] : null;
     if (!choice?.sha256) {
@@ -71,13 +118,13 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
     setQueueError(null);
     try {
       const jobId = await queuePackageCommandJob({
-        host: agentId,
+        hosts: agentIds,
         hostPlatform,
         choice,
         requireUserApproval: requireApproval,
       });
       setQueuedJobId(jobId || null);
-      onQueued(agentId, jobId);
+      onQueued?.(agentIds, jobId);
     } catch (e) {
       setQueueError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -85,9 +132,16 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
     }
   }
 
+  const selectedChoice =
+    selectedIdx !== "" && Number.isFinite(Number(selectedIdx)) && options[Number(selectedIdx)]
+      ? options[Number(selectedIdx)]
+      : null;
+
+  const queueDisabled = loading || queueing || !!queuedJobId || !options.length || mixedPlatforms || !targets.length;
+
   return (
     <PortalModal
-      title="Queue package job"
+      title={targets.length > 1 ? `Queue package job (${targets.length} hosts)` : "Queue package job"}
       size="lg"
       onClose={onClose}
       footer={
@@ -97,19 +151,34 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
           </button>
           <button
             type="button"
-            disabled={loading || queueing || !!queuedJobId || !options.length}
+            disabled={queueDisabled}
             onClick={() => void handleQueue()}
             className={btnPrimaryClassName("px-3 py-1.5 text-xs disabled:opacity-40 disabled:cursor-not-allowed")}
           >
-            {queueing ? "Queueing…" : "Queue job"}
+            {queueing ? "Queueing…" : targets.length > 1 ? `Queue job on ${targets.length} hosts` : "Queue job"}
           </button>
         </>
       }
     >
       <div className="space-y-3 text-sm">
         <p>
-          Host <strong className="font-mono text-foreground">{hostLine}</strong>
+          {targets.length === 1 ? (
+            <>
+              Host <strong className="font-mono text-foreground">{hostSummary}</strong>
+            </>
+          ) : (
+            <>
+              Targets <strong className="font-mono text-foreground">{hostSummary}</strong>
+            </>
+          )}
         </p>
+        {targets.length > 1 && (
+          <div className="text-xs font-mono text-muted-foreground border border-border rounded-md p-2 max-h-24 overflow-auto">
+            {targets.map((h) => (
+              <div key={h.agent_id}>{h.agent_id}</div>
+            ))}
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">{platformHint}</p>
         <p className="text-xs text-muted-foreground leading-relaxed">
           Cross-platform zips live in <code className="text-primary/80">commands/*.zip</code> (each zip should contain{" "}
@@ -122,35 +191,58 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
         </p>
 
         <div>
+          <div className="text-xs text-muted-foreground mb-1">Packages</div>
+          {!loading && !catalogError && !mixedPlatforms && packages.length > 0 && (
+            <div className="text-xs font-mono border border-border rounded-md p-2 mb-3 bg-muted/20">
+              {packages.map((pkg) => (
+                <div key={pkg.package_key}>{formatPackageListItemLabel(pkg)}</div>
+              ))}
+            </div>
+          )}
+          {!loading && !catalogError && !mixedPlatforms && !packages.length && (
+            <div className="text-xs text-muted-foreground mb-3">No packages available for this host.</div>
+          )}
+
           <label htmlFor="packageJobCommandSelect" className="block text-xs text-muted-foreground mb-1">
             Command
           </label>
           <select
             id="packageJobCommandSelect"
             className={inputClassName("w-full px-3 py-2 text-xs font-mono")}
-            disabled={loading || !options.length}
+            disabled={loading || !options.length || mixedPlatforms}
             value={selectedIdx}
             onChange={(e) => setSelectedIdx(e.target.value)}
           >
+            {mixedPlatforms && <option value="">Mixed OS platforms in selection</option>}
             {loading && <option value="">Loading catalog…</option>}
             {!loading && catalogError && <option value="">Catalog error: {catalogError}</option>}
-            {!loading && !catalogError && !options.length && (
+            {!loading && !catalogError && !mixedPlatforms && !options.length && (
               <option value="">
                 (No install script for this host — add commands/&lt;pkg&gt;.zip with install.sh and/or install.ps1)
               </option>
             )}
-            {!loading && !catalogError && options.length > 0 && (
+            {!loading && !catalogError && !mixedPlatforms && options.length > 0 && (
               <>
                 <option value="">Select a command…</option>
                 {options.map((row, idx) => (
                   <option key={`${row.package_key}-${row.command_ref}-${idx}`} value={String(idx)}>
-                    {row.command_ref} ← {row.entry_relative_path}
+                    {formatPackageCommandOptionLabel(row)}
                   </option>
                 ))}
               </>
             )}
           </select>
         </div>
+
+        {selectedChoice && (
+          <div className="text-xs font-mono text-muted-foreground border border-border rounded-md p-2 bg-muted/10">
+            <div>
+              {selectedChoice.package_key}
+              {formatPackageVersionLabel(selectedChoice.package_version)}
+            </div>
+            {selectedChoice.sha256 && <div className="mt-1 break-all">sha256: {selectedChoice.sha256}</div>}
+          </div>
+        )}
 
         <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer">
           <input
@@ -170,7 +262,10 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
           {queueError && <div className="text-red-400">{queueError}</div>}
           {queuedJobId && (
             <div className="space-y-2 text-foreground">
-              <div>Queued package job {queuedJobId}.</div>
+              <div>
+                Queued package job {queuedJobId}
+                {targets.length > 1 ? ` on ${targets.length} hosts` : ""}.
+              </div>
               <div className="flex flex-wrap gap-3">
                 <Link
                   to={`/jobs?job=${encodeURIComponent(queuedJobId)}`}
@@ -179,16 +274,18 @@ export function PackageJobModal({ host, onClose, onQueued }: PackageJobModalProp
                 >
                   View job log →
                 </Link>
-                <button
-                  type="button"
-                  className="text-primary hover:underline"
-                  onClick={() => {
-                    onQueued(agentId, queuedJobId);
-                    onClose();
-                  }}
-                >
-                  Open in host panel →
-                </button>
+                {targets.length === 1 && (
+                  <button
+                    type="button"
+                    className="text-primary hover:underline"
+                    onClick={() => {
+                      onQueued?.(agentIds, queuedJobId);
+                      onClose();
+                    }}
+                  >
+                    Open in host panel →
+                  </button>
+                )}
               </div>
             </div>
           )}
