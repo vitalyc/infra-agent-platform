@@ -351,6 +351,13 @@ export function deleteServiceInstance(agentId: string, serviceType: string, inst
   });
 }
 
+export function deleteAgent(agentId: string) {
+  return apiFetch<{ agent_id: string; deleted: boolean; deleted_at: string }>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export type LogFileEntry = {
   basename: string;
   key: string;

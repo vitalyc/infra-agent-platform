@@ -286,6 +286,7 @@ async function main() {
         requestJson,
         timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
         localUiBridge,
+        workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
       });
       // eslint-disable-next-line no-console
       console.log("[package-jobs] finished job " + pkgJob.job_id);

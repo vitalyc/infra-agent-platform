@@ -7,6 +7,40 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const AdmZip = require("adm-zip");
 
+function resolvePackageJobWorkBase(configuredWorkDir) {
+  const configured = String(configuredWorkDir || "").trim();
+  if (configured) return configured;
+
+  const cwd = process.cwd();
+  if (path.basename(cwd) === "agent-service" && path.basename(path.dirname(cwd)) === "current") {
+    return path.join(path.dirname(path.dirname(cwd)), "shared", "jobs");
+  }
+  if (path.basename(cwd) === "current") {
+    return path.join(path.dirname(cwd), "shared", "jobs");
+  }
+  if (process.platform === "win32") return "C:\\infra-agent\\shared\\jobs";
+  return "/opt/infra-agent/shared/jobs";
+}
+
+async function ensurePackageJobWorkRoot(workBase, agentId, jobId) {
+  const primary = path.join(workBase, agentId, jobId);
+  try {
+    await fs.promises.mkdir(primary, { recursive: true });
+    return primary;
+  } catch (e) {
+    if (e && e.code !== "EACCES" && e.code !== "EPERM") throw e;
+    const uid = typeof process.getuid === "function" ? String(process.getuid()) : "";
+    const scope = uid || process.env.USERNAME || process.env.USER || "agent";
+    const fallback = path.join(os.tmpdir(), "infra-agent-jobs", scope, agentId, jobId);
+    await fs.promises.mkdir(fallback, { recursive: true });
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[package-jobs] work dir fallback: ${fallback} (${e.code} creating ${primary})`,
+    );
+    return fallback;
+  }
+}
+
 function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
@@ -231,8 +265,23 @@ async function runPackageCommandJob(opts) {
     return { failed: true, reason: "sha256_mismatch" };
   }
 
-  const workRoot = path.join(os.tmpdir(), "infra-agent-jobs", agentId, jobId);
-  await fs.promises.mkdir(workRoot, { recursive: true });
+  const workBase = resolvePackageJobWorkBase(opts.workDir);
+  let workRoot;
+  try {
+    workRoot = await ensurePackageJobWorkRoot(workBase, agentId, jobId);
+  } catch (e) {
+    const reason = e && e.code ? `work_dir_${String(e.code).toLowerCase()}` : "work_dir_error";
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      job_id: jobId,
+      agent_id: agentId,
+      state: "failed",
+      exit_code: null,
+      duration_seconds: Math.floor((Date.now() - t0) / 1000),
+      cancelled: false,
+      reason,
+    }, timeoutMs);
+    throw e;
+  }
   const extractRoot = path.join(workRoot, "pkg");
   await fs.promises.rm(extractRoot, { recursive: true, force: true });
   await fs.promises.mkdir(extractRoot, { recursive: true });
@@ -384,4 +433,10 @@ async function runPackageCommandJob(opts) {
   return { exitCode };
 }
 
-module.exports = { runPackageCommandJob, fetchBinary, sha256Hex };
+module.exports = {
+  runPackageCommandJob,
+  fetchBinary,
+  sha256Hex,
+  resolvePackageJobWorkBase,
+  ensurePackageJobWorkRoot,
+};

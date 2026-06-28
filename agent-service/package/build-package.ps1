@@ -39,7 +39,9 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy agent-ui failed: $LASTEXITCODE" }
 
 Copy-Item (Join-Path $ScriptsDir "install.sh") (Join-Path $Staging "install.sh") -Force
 Copy-Item (Join-Path $ScriptsDir "install.ps1") $Staging -Force
+Copy-Item (Join-Path $ScriptsDir "deploy-linux-core.sh") $Staging -Force
 Copy-Item (Join-Path $ScriptsDir "ecosystem.config.cjs") $Staging -Force
+Copy-Item (Join-Path $ScriptsDir "ecosystem.windows.config.cjs") $Staging -Force
 Copy-Item (Join-Path $ScriptsDir "commands.json") $Staging -Force
 
 function Set-UnixLineEndings {
@@ -50,7 +52,7 @@ function Set-UnixLineEndings {
   [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
 }
 
-foreach ($lfFile in @("install.sh", "commands.json")) {
+foreach ($lfFile in @("install.sh", "deploy-linux-core.sh", "commands.json")) {
   Set-UnixLineEndings -Path (Join-Path $Staging $lfFile)
 }
 

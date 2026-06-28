@@ -9,6 +9,7 @@ import {
   type ServiceListItem,
 } from "../api/client";
 import { LogTextActions } from "./LogTextActions";
+import { InvalidateHostButton } from "./InvalidateHostButton";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
 import { formatJobWhen, jobStatusClass, jobStatusDotClass, jobStatusTextClass, jobTitle } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
@@ -136,9 +137,10 @@ type ExpandedHostPanelProps = {
   defaultTab: "services" | "jobs";
   focusJobId?: string | null;
   onOpenPackageJob?: () => void;
+  onInvalidated?: () => void;
 };
 
-export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJob }: ExpandedHostPanelProps) {
+export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJob, onInvalidated }: ExpandedHostPanelProps) {
   const [tab, setTab] = useState<"services" | "jobs">(defaultTab);
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
@@ -282,6 +284,12 @@ export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJ
           >
             Restart Host
           </button>
+          <InvalidateHostButton
+            agentId={agentId}
+            displayName={hostname}
+            variant="panel"
+            onInvalidated={onInvalidated}
+          />
         </div>
       </div>
 

@@ -468,10 +468,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() => ({
-    ...visibilityFromColumnIds(view.columns),
-    packageJob: true,
-  }));
+  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() => visibilityFromColumnIds(view.columns));
 
   const [search, setSearch] = useState("");
 
@@ -495,7 +492,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   useEffect(() => {
     setSorting(Array.isArray(view.sorting) ? view.sorting.map((s) => ({ id: s.id, desc: Boolean(s.desc) })) : []);
-    setColumnVisibility({ ...visibilityFromColumnIds(view.columns), packageJob: true });
+    setColumnVisibility(visibilityFromColumnIds(view.columns));
     const f = view.filters && typeof view.filters === "object" ? view.filters : {};
     setSearch(typeof f.search === "string" ? f.search : "");
     setStatusFilter(typeof f.status === "string" ? f.status : "all");
@@ -587,27 +584,24 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     });
   }, []);
 
+  const handleHostInvalidated = useCallback((agentId: string) => {
+    setHosts((prev) => prev.filter((h) => h.agent_id !== agentId));
+    setExpandedIds((prev) => {
+      const n = new Set(prev);
+      n.delete(agentId);
+      return n;
+    });
+    setRowSelection((prev) => {
+      const n = new Set(prev);
+      n.delete(agentId);
+      return n;
+    });
+  }, []);
+
   const columns = useMemo(
     () => [
       columnHelper.display({ id: "select", header: () => null, cell: () => null }),
       ...buildDataColumns(),
-      columnHelper.display({
-        id: "packageJob",
-        header: "Package",
-        cell: ({ row }) => (
-          <button
-            type="button"
-            title="Queue a command package for this host OS"
-            onClick={(e) => {
-              e.stopPropagation();
-              setPackageJobHosts([row.original]);
-            }}
-            className="px-2 py-0.5 text-[10px] font-mono border border-primary/30 text-primary rounded hover:bg-primary/10 transition-colors whitespace-nowrap"
-          >
-            Package job
-          </button>
-        ),
-      }),
       columnHelper.display({ id: "expander", header: () => null, cell: () => null }),
     ],
     [],
@@ -678,7 +672,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     onColumnVisibilityChange: (updater) => {
       setColumnVisibility((prev) => {
         const next = typeof updater === "function" ? updater(prev) : updater;
-        return { ...next, select: true, expander: true, packageJob: true };
+        return { ...next, select: true, expander: true };
       });
     },
 
@@ -1100,6 +1094,8 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                             focusJobId={focusJob?.agentId === agentId ? focusJob.jobId : undefined}
 
                             onOpenPackageJob={() => setPackageJobHosts([row.original])}
+
+                            onInvalidated={() => handleHostInvalidated(agentId)}
 
                           />
 

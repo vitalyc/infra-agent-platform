@@ -22,6 +22,8 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_TIMEOUT_MS: t.int().default(3000),
   CONTROL_PLANE_PUSH_MS: t.int().default(5000),
   PACKAGE_COMMAND_JOB_POLL_MS: t.int().default(15_000),
+  /** Directory for package_command extract/work dirs (default: <install-root>/shared/jobs). */
+  PACKAGE_COMMAND_JOB_WORK_DIR: t.string().optional(),
   /** If set, agent-ui must send Authorization: Bearer <token> for /v1/ui/* (except optional static). */
   AGENT_UI_BEARER_TOKEN: t.string().optional().secret(),
   AGENT_ID: t.string().optional(),

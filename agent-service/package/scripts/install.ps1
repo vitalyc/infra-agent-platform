@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # Install or update agent-service + agent-ui under C:\infra-agent (Windows).
 $ErrorActionPreference = "Stop"
+$ConfirmPreference = "None"
 
 $AppName = "infra-agent-service"
 $BaseDir = "C:\infra-agent"
@@ -9,6 +10,7 @@ $SharedDir = Join-Path $BaseDir "shared"
 $ServiceDir = "agent-service"
 $UiDir = "agent-ui"
 $Pm2BinDir = "C:\pm2\npm"
+$Pm2Home = "C:\pm2\home"
 
 if (-not $PSScriptRoot) {
   throw "Cannot resolve package root (PSScriptRoot is empty)."
@@ -19,16 +21,17 @@ $ReleaseStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd.HHmmss")
 $ReleaseVersion = if ($env:RUN_ID) { "${ReleaseStamp}-$($env:RUN_ID)" } else { $ReleaseStamp }
 
 $NewDir = Join-Path $ReleasesDir $ReleaseVersion
+$ServiceSrc = Join-Path $Root $ServiceDir
 $ServiceRoot = Join-Path $NewDir $ServiceDir
 $UiLauncherDir = Join-Path $NewDir "$UiDir\launcher"
 
 Write-Host "Installing $AppName + $UiDir $ReleaseVersion -> $NewDir"
 
-New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs") | Out-Null
+New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs"), (Join-Path $SharedDir "jobs") | Out-Null
 
 $envFile = Join-Path $SharedDir ".env"
 if (-not (Test-Path -LiteralPath $envFile)) {
-  $example = Join-Path $Root "$ServiceDir\.env.example"
+  $example = Join-Path $ServiceSrc ".env.example"
   if (Test-Path -LiteralPath $example) {
     Copy-Item -LiteralPath $example -Destination $envFile
     Write-Warning "Created $envFile from .env.example - edit before production use."
@@ -39,33 +42,66 @@ if (-not (Test-Path -LiteralPath $envFile)) {
 
 if (Test-Path -LiteralPath $NewDir) {
   Write-Warning "Release already exists, removing: $NewDir"
-  Remove-Item -LiteralPath $NewDir -Recurse -Force
+  Remove-Item -LiteralPath $NewDir -Recurse -Force -Confirm:$false
 }
 New-Item -ItemType Directory -Force -Path $NewDir | Out-Null
 
-$excludeNames = @("install.sh", "install.ps1", "commands.json", "ecosystem.config.cjs")
-Get-ChildItem -Path $Root -Force | Where-Object {
-  $_.Name -notin $excludeNames
-} | Copy-Item -Destination $NewDir -Recurse -Force
-
-if (-not (Test-Path -LiteralPath $ServiceRoot)) {
+if (-not (Test-Path -LiteralPath $ServiceSrc)) {
   throw "Missing $ServiceDir\ in package root"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $NewDir $UiDir))) {
+
+robocopy $ServiceSrc $ServiceRoot /E /XD node_modules /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+if ($LASTEXITCODE -ge 8) {
+  throw "robocopy $ServiceDir -> release failed: $LASTEXITCODE"
+}
+
+$uiSrc = Join-Path $Root $UiDir
+if (-not (Test-Path -LiteralPath $uiSrc)) {
   throw "Missing $UiDir\ in package root (required for Windows install)"
+}
+robocopy $uiSrc (Join-Path $NewDir $UiDir) /E /XD node_modules /XF .env *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+if ($LASTEXITCODE -ge 8) {
+  throw "robocopy $UiDir -> release failed: $LASTEXITCODE"
+}
+
+if (-not (Test-Path -LiteralPath (Join-Path $ServiceRoot "package.json"))) {
+  throw "Missing package.json in release ($ServiceRoot)"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $UiLauncherDir "start.cmd"))) {
   throw "Missing $UiDir\launcher\start.cmd in package root"
 }
 
-Copy-Item -LiteralPath $envFile -Destination (Join-Path $ServiceRoot ".env") -Force
-Copy-Item -LiteralPath (Join-Path $Root "ecosystem.config.cjs") -Destination (Join-Path $SharedDir "ecosystem.config.cjs") -Force
+function Link-SharedFileToService {
+  param(
+    [Parameter(Mandatory)][string]$Name,
+    [switch]$Required
+  )
+  $sharedPath = Join-Path $SharedDir $Name
+  $servicePath = Join-Path $BaseDir "current\$ServiceDir\$Name"
+  if (-not (Test-Path -LiteralPath $sharedPath)) {
+    if ($Required) { throw "Missing $sharedPath" }
+    return
+  }
+  $serviceDir = Split-Path $servicePath -Parent
+  if (-not (Test-Path -LiteralPath $serviceDir)) {
+    New-Item -ItemType Directory -Force -Path $serviceDir | Out-Null
+  }
+  if (Test-Path -LiteralPath $servicePath) {
+    Remove-Item -LiteralPath $servicePath -Force -Confirm:$false
+  }
+  New-Item -ItemType HardLink -Path $servicePath -Target $sharedPath | Out-Null
+}
+
+Copy-Item -LiteralPath (Join-Path $Root "ecosystem.windows.config.cjs") -Destination (Join-Path $SharedDir "ecosystem.config.cjs") -Force
 
 $npmrc = Join-Path $SharedDir ".npmrc"
 if (-not (Test-Path -LiteralPath $npmrc)) {
   throw "Missing $npmrc (GitHub Packages auth for @tgitech/*)."
 }
-Copy-Item -LiteralPath $npmrc -Destination (Join-Path $ServiceRoot ".npmrc") -Force
+if (Test-Path -LiteralPath (Join-Path $ServiceRoot ".npmrc")) {
+  Remove-Item -LiteralPath (Join-Path $ServiceRoot ".npmrc") -Force -Confirm:$false
+}
+New-Item -ItemType HardLink -Path (Join-Path $ServiceRoot ".npmrc") -Target $npmrc | Out-Null
 
 Push-Location $ServiceRoot
 try {
@@ -80,20 +116,47 @@ try {
   Pop-Location
 }
 
-$current = Join-Path $BaseDir "current"
-if (Test-Path -LiteralPath $current) {
-  Remove-Item -LiteralPath $current -Force
+function Remove-CurrentJunction {
+  param([Parameter(Mandatory)][string]$Path)
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  # Remove-Item on a junction with a populated target prompts for confirmation; rmdir removes the link only.
+  cmd.exe /c "rmdir `"$Path`""
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to remove current junction: $Path (exit $LASTEXITCODE)"
+  }
 }
+
+$current = Join-Path $BaseDir "current"
+Remove-CurrentJunction -Path $current
 New-Item -ItemType Junction -Path $current -Target $NewDir | Out-Null
 
-function Ensure-Pm2OnPath {
-  if (Get-Command pm2 -ErrorAction SilentlyContinue) { return }
-  if (Test-Path -LiteralPath (Join-Path $Pm2BinDir "pm2.cmd")) {
-    $env:Path = "$Pm2BinDir;$env:Path"
+Link-SharedFileToService -Name ".env"
+Link-SharedFileToService -Name ".npmrc" -Required
+
+function Get-Pm2Cmd {
+  $cmd = Join-Path $Pm2BinDir "pm2.cmd"
+  if (Test-Path -LiteralPath $cmd) { return $cmd }
+  $resolved = Get-Command pm2.cmd -ErrorAction SilentlyContinue
+  if ($resolved) { return $resolved.Source }
+  throw "pm2.cmd not found. Run pm2-windows/install first."
+}
+
+function Invoke-Pm2 {
+  param([Parameter(Mandatory)][string[]]$Pm2Args)
+  $pm2Cmd = Get-Pm2Cmd
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $pm2Cmd @Pm2Args 2>&1 | ForEach-Object { Write-Host $_.ToString() }
+    return $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
   }
-  if (-not (Get-Command pm2 -ErrorAction SilentlyContinue)) {
-    throw "pm2 not found on PATH. Run pm2-windows/install first."
-  }
+}
+
+function Test-Pm2AppExists {
+  param([Parameter(Mandatory)][string]$Name)
+  return (Invoke-Pm2 @("describe", $Name)) -eq 0
 }
 
 function Install-AgentUiLauncher {
@@ -102,7 +165,14 @@ function Install-AgentUiLauncher {
     throw "Missing UI launcher: $startCmd"
   }
 
-  $startup = [Environment]::GetFolderPath("Startup")
+  # Package jobs run as SYSTEM: per-user Startup is wrong/skipped. Common Startup runs at each user logon.
+  if ($env:USERNAME -eq "SYSTEM") {
+    $startup = [Environment]::GetFolderPath("CommonStartup")
+    Write-Host "Registering UI launcher in All Users Startup (install ran as SYSTEM)..."
+  } else {
+    $startup = [Environment]::GetFolderPath("Startup")
+  }
+
   $shortcutPath = Join-Path $startup "InfraAgentUI.lnk"
   $wsh = New-Object -ComObject WScript.Shell
   $lnk = $wsh.CreateShortcut($shortcutPath)
@@ -114,23 +184,26 @@ function Install-AgentUiLauncher {
   Write-Host "[OK] UI launcher shortcut -> $shortcutPath"
 }
 
-Ensure-Pm2OnPath
+if ($env:Path -notlike "*$Pm2BinDir*") {
+  $env:Path = "$Pm2BinDir;$env:Path"
+}
+$env:PM2_HOME = $Pm2Home
+
 $ecosystem = Join-Path $SharedDir "ecosystem.config.cjs"
-& pm2 describe $AppName 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
-  & pm2 reload $ecosystem --only $AppName
-} else {
-  & pm2 start $ecosystem --only $AppName
+if (Test-Pm2AppExists -Name $AppName) {
+  $null = Invoke-Pm2 @("delete", $AppName)
 }
-if ($LASTEXITCODE -ne 0) {
-  throw "pm2 start/reload failed with exit code $LASTEXITCODE"
+$exitCode = Invoke-Pm2 @("start", $ecosystem, "--only", $AppName)
+if ($exitCode -ne 0) {
+  throw "pm2 start/reload failed with exit code $exitCode"
 }
-& pm2 save
-if ($LASTEXITCODE -ne 0) {
-  throw "pm2 save failed with exit code $LASTEXITCODE"
+
+$exitCode = Invoke-Pm2 @("save")
+if ($exitCode -ne 0) {
+  throw "pm2 save failed with exit code $exitCode"
 }
 
 Install-AgentUiLauncher
 
 Write-Host "[OK] $AppName $ReleaseVersion deployed at $current"
-Write-Host "[OK] $UiDir launcher registered for interactive session startup"
+Write-Host "[OK] $UiDir launcher step finished"
