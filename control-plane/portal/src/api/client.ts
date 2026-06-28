@@ -422,3 +422,28 @@ export function fetchLogContent(
     `/api/v1/agents/${encodeURIComponent(agentId)}/services/logs?${q}`,
   );
 }
+
+export type HostLogType = "host_events" | "file_upload" | "server";
+
+export type HostLogTextResponse = {
+  type: string;
+  agent_id: string | null;
+  mode: string;
+  lines: number;
+  content: string;
+  server_time: string;
+};
+
+export function fetchHostLogText(
+  agentId: string,
+  opts: { type?: HostLogType; mode?: "tail" | "full"; lines?: number } = {},
+) {
+  const q = new URLSearchParams({
+    type: opts.type || "host_events",
+    mode: opts.mode || "tail",
+    lines: String(opts.lines ?? 200),
+    format: "json",
+    agent_id: agentId,
+  });
+  return apiFetch<HostLogTextResponse>(`/api/v1/log-text?${q}`);
+}

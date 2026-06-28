@@ -1,5 +1,5 @@
 import { deleteServiceInstance, type ServiceListItem } from "../api/client";
-import { buildPortalLogsUrl } from "../lib/logsUrl";
+import { buildPortalLogsHref } from "../lib/logsUrl";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 
 const PHASE1_TITLE = "Phase 1 — coming soon";
@@ -29,7 +29,7 @@ export function ServiceActionMenu({ row, className, onChanged, onViewConfig, onE
     {
       label: "View Logs",
       onClick: () => {
-        window.location.href = buildPortalLogsUrl(row.host, row.service, row.instance_key);
+        window.location.href = buildPortalLogsHref(row.host, row.service, row.instance_key);
       },
     },
     { label: "View Config", onClick: () => onViewConfig?.() },

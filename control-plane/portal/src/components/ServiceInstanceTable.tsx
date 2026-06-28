@@ -17,7 +17,7 @@ import { ServiceActionMenu } from "./ServiceActionMenu";
 import { ServiceConfigModal } from "./ServiceConfigModal";
 import { ServiceEditModal } from "./ServiceEditModal";
 import { DataTableShell, StatusBadge } from "./ui/portalUi";
-import { buildPortalLogsUrl } from "../lib/logsUrl";
+import { buildPortalLogsHref } from "../lib/logsUrl";
 import { normalizeEnvForFilter } from "../lib/inventoryLabels";
 import { serviceGroupClient } from "../lib/serviceGroup";
 import { compactJson, logTargetsSummary, pathList, tagPairs } from "../lib/tableFormat";
@@ -214,7 +214,7 @@ function buildColumns(
       header: "Logs",
       cell: ({ row }) => (
         <a
-          href={buildPortalLogsUrl(row.original.host, row.original.service, row.original.instance_key)}
+          href={buildPortalLogsHref(row.original.host, row.original.service, row.original.instance_key)}
           className="text-xs text-sky-400 hover:text-sky-300 no-underline"
         >
           View
