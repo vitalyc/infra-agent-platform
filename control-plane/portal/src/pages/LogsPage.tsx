@@ -15,6 +15,7 @@ import { inputClassName, btnPrimaryClassName } from "../components/ui/portalUi";
 import { LogSidebarDownloadButton } from "../components/LogSidebarDownloadButton";
 import { downloadHostLogFile, downloadServiceLogFile } from "../lib/logDownload";
 import { usePageTitle } from "../lib/pageTitle";
+import { cn } from "../lib/statusUi";
 
 const AUTO_REFRESH_MS = 30000;
 const HOST_SERVICE_KEY = "__agent-service__";
@@ -481,9 +482,9 @@ export function LogsPage() {
         </div>
 
         <div className="flex flex-col gap-1">
-          <label className="text-[10px] uppercase tracking-widest text-white/40">Mode</label>
+          <label className="text-[10px] uppercase tracking-widest text-muted-foreground">Mode</label>
           <select
-            className="bg-[#0f141e] border border-white/10 rounded px-2 py-1.5 text-sm"
+            className={inputClassName("px-2 py-1.5")}
             value={mode}
             onChange={(e) => setMode(e.target.value as "tail" | "full")}
           >
@@ -493,18 +494,18 @@ export function LogsPage() {
         </div>
 
         <div className="flex flex-col gap-1 w-24">
-          <label className="text-[10px] uppercase tracking-widest text-white/40">Lines</label>
+          <label className="text-[10px] uppercase tracking-widest text-muted-foreground">Lines</label>
           <input
             type="number"
             min={1}
             max={10000}
-            className="bg-[#0f141e] border border-white/10 rounded px-2 py-1.5 text-sm"
+            className={inputClassName("px-2 py-1.5")}
             value={lines}
             onChange={(e) => setLines(Math.min(10000, Math.max(1, Number(e.target.value) || 200)))}
           />
         </div>
 
-        <label className="flex items-center gap-2 text-sm text-white/70 pb-1.5">
+        <label className="flex items-center gap-2 text-sm text-muted-foreground pb-1.5">
           <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
           Auto-refresh 30s
         </label>
@@ -523,17 +524,17 @@ export function LogsPage() {
       {error ? <div className="text-red-400 text-sm">{error}</div> : null}
 
       {!selectedHostId ? (
-        <div className="text-white/50 text-sm">
+        <div className="text-muted-foreground text-sm">
           Select a host to view agent-service logs or pick a service instance for S3 log files.
         </div>
       ) : (
         <div className="flex gap-3 flex-1 min-h-0" style={{ minHeight: "420px" }}>
-          <div className="w-72 shrink-0 flex flex-col border border-white/10 rounded bg-[#0a0e16] min-h-0">
-            <div className="p-2 border-b border-white/10">
+          <div className="w-72 shrink-0 flex flex-col border border-border rounded bg-card min-h-0">
+            <div className="p-2 border-b border-border">
               <input
                 type="search"
                 placeholder={isHostScope ? "Filter…" : "Filter files…"}
-                className="w-full bg-[#0f141e] border border-white/10 rounded px-2 py-1 text-xs"
+                className={cn(inputClassName(), "w-full px-2 py-1 text-xs")}
                 value={fileFilter}
                 onChange={(e) => setFileFilter(e.target.value)}
               />
@@ -549,8 +550,8 @@ export function LogsPage() {
                   return (
                     <div
                       key={f.id}
-                      className={`flex items-start gap-0.5 border-b border-white/5 hover:bg-white/5 ${
-                        selectedFile === f.id ? "bg-white/10" : ""
+                      className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
+                        selectedFile === f.id ? "bg-muted/50" : ""
                       }`}
                     >
                       <button
@@ -559,7 +560,7 @@ export function LogsPage() {
                         onClick={() => handleHostFileSelect(f.id)}
                       >
                         <div className="font-mono truncate">{f.label}</div>
-                        <div className="text-white/40">{formatHostLogSubline(meta)}</div>
+                        <div className="text-muted-foreground">{formatHostLogSubline(meta)}</div>
                       </button>
                       <LogSidebarDownloadButton
                         disabled={!canDownload}
@@ -570,13 +571,13 @@ export function LogsPage() {
                   );
                 })
               ) : loadingFiles ? (
-                <div className="p-3 text-white/50">Loading file list…</div>
+                <div className="p-3 text-muted-foreground">Loading file list…</div>
               ) : filteredS3Files.length ? (
                 filteredS3Files.map((f) => (
                   <div
                     key={f.basename}
-                    className={`flex items-start gap-0.5 border-b border-white/5 hover:bg-white/5 ${
-                      selectedFile === f.basename ? "bg-white/10" : ""
+                    className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
+                      selectedFile === f.basename ? "bg-muted/50" : ""
                     }`}
                   >
                     <button
@@ -585,7 +586,7 @@ export function LogsPage() {
                       onClick={() => handleS3FileSelect(f.basename)}
                     >
                       <div className="font-mono truncate">{f.basename}</div>
-                      <div className="text-white/40">{formatBytes(f.size)}</div>
+                      <div className="text-muted-foreground">{formatBytes(f.size)}</div>
                     </button>
                     <LogSidebarDownloadButton
                       loading={downloadingKey === f.basename}
@@ -594,24 +595,24 @@ export function LogsPage() {
                   </div>
                 ))
               ) : (
-                <div className="p-3 text-white/50 space-y-2">
+                <div className="p-3 text-muted-foreground space-y-2">
                   <div>No log files found.</div>
                   {filesMeta?.prefix ? (
-                    <div className="text-[10px] text-white/30 break-all">S3 prefix: {filesMeta.prefix}</div>
+                    <div className="text-[10px] text-muted-foreground/60 break-all">S3 prefix: {filesMeta.prefix}</div>
                   ) : null}
                   {filesMeta?.empty_hint ? (
-                    <div className="text-[10px] text-white/30">{filesMeta.empty_hint}</div>
+                    <div className="text-[10px] text-muted-foreground/60">{filesMeta.empty_hint}</div>
                   ) : null}
                 </div>
               )}
             </div>
           </div>
 
-          <div className="flex-1 flex flex-col border border-white/10 rounded bg-[#05080f] min-h-0 min-w-0">
-            <div className="px-3 py-2 border-b border-white/10 text-xs text-white/50 font-mono truncate">
+          <div className="flex-1 flex flex-col border border-border rounded bg-card min-h-0 min-w-0">
+            <div className="px-3 py-2 border-b border-border text-xs text-muted-foreground font-mono truncate">
               {viewerTitle}
             </div>
-            <pre className="flex-1 overflow-auto p-3 text-xs font-mono text-white/85 whitespace-pre-wrap break-words m-0">
+            <pre className="flex-1 overflow-auto p-3 text-xs font-mono text-foreground/90 whitespace-pre-wrap break-words m-0">
               {loadingLog && !logText ? "Loading log content…" : logText || "(empty)"}
             </pre>
           </div>

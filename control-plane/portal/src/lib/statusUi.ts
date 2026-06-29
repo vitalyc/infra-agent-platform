@@ -4,6 +4,31 @@ export function cn(...inputs: ClassValue[]) {
   return clsx(inputs);
 }
 
+/** Light-mode classes first, then dark:-prefixed variants (requires `.dark` on `<html>`). */
+export function dualTheme(light: string, dark: string): string {
+  const darkPrefixed = dark
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((c) => `dark:${c}`)
+    .join(" ");
+  return `${light} ${darkPrefixed}`;
+}
+
+export const destructiveButtonClass = dualTheme(
+  "border bg-red-50 border-red-300 text-red-700 hover:bg-red-100",
+  "border bg-red-950/40 border-red-800/40 text-red-400 hover:bg-red-950/60",
+);
+
+export const destructiveButtonDisabledClass = dualTheme(
+  "border bg-red-50 border-red-200 text-red-500/50 cursor-not-allowed",
+  "border bg-red-950/40 border-red-800/40 text-red-400/50 cursor-not-allowed",
+);
+
+export const destructiveConfirmButtonClass = dualTheme(
+  "border bg-red-600 border-red-700 text-white hover:bg-red-700",
+  "border bg-red-950/60 border-red-800/50 text-red-300 hover:bg-red-950/80",
+);
+
 const STATUS_LABEL: Record<string, string> = {
   healthy: "Healthy",
   warning: "Warning",
@@ -13,20 +38,64 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const STATUS_BADGE: Record<string, string> = {
-  healthy: "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
-  live: "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
-  success: "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
-  succeeded: "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
-  warning: "bg-amber-950/60 text-amber-400 border-amber-800/40",
-  missing: "bg-amber-950/60 text-amber-400 border-amber-800/40",
-  awaiting_user: "bg-amber-950/60 text-amber-400 border-amber-800/40",
-  critical: "bg-red-950/60 text-red-400 border-red-800/40",
-  dead: "bg-red-950/60 text-red-400 border-red-800/40",
-  failed: "bg-red-950/60 text-red-400 border-red-800/40",
-  offline: "bg-slate-800/60 text-slate-400 border-slate-700/40",
-  running: "bg-sky-950/60 text-sky-400 border-sky-800/40",
-  downloading: "bg-sky-950/60 text-sky-400 border-sky-800/40",
+  healthy: dualTheme(
+    "bg-emerald-100 text-emerald-800 border-emerald-300",
+    "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
+  ),
+  live: dualTheme(
+    "bg-emerald-100 text-emerald-800 border-emerald-300",
+    "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
+  ),
+  success: dualTheme(
+    "bg-emerald-100 text-emerald-800 border-emerald-300",
+    "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
+  ),
+  succeeded: dualTheme(
+    "bg-emerald-100 text-emerald-800 border-emerald-300",
+    "bg-emerald-950/60 text-emerald-400 border-emerald-800/40",
+  ),
+  warning: dualTheme(
+    "bg-amber-100 text-amber-900 border-amber-300",
+    "bg-amber-950/60 text-amber-400 border-amber-800/40",
+  ),
+  missing: dualTheme(
+    "bg-amber-100 text-amber-900 border-amber-300",
+    "bg-amber-950/60 text-amber-400 border-amber-800/40",
+  ),
+  awaiting_user: dualTheme(
+    "bg-amber-100 text-amber-900 border-amber-300",
+    "bg-amber-950/60 text-amber-400 border-amber-800/40",
+  ),
+  critical: dualTheme(
+    "bg-red-100 text-red-800 border-red-300",
+    "bg-red-950/60 text-red-400 border-red-800/40",
+  ),
+  dead: dualTheme(
+    "bg-red-100 text-red-800 border-red-300",
+    "bg-red-950/60 text-red-400 border-red-800/40",
+  ),
+  failed: dualTheme(
+    "bg-red-100 text-red-800 border-red-300",
+    "bg-red-950/60 text-red-400 border-red-800/40",
+  ),
+  offline: dualTheme(
+    "bg-slate-100 text-slate-700 border-slate-300",
+    "bg-slate-800/60 text-slate-400 border-slate-700/40",
+  ),
+  running: dualTheme(
+    "bg-sky-100 text-sky-800 border-sky-300",
+    "bg-sky-950/60 text-sky-400 border-sky-800/40",
+  ),
+  downloading: dualTheme(
+    "bg-sky-100 text-sky-800 border-sky-300",
+    "bg-sky-950/60 text-sky-400 border-sky-800/40",
+  ),
 };
+
+const STATUS_BADGE_DEFAULT = dualTheme(
+  "bg-slate-100 text-slate-700 border-slate-300",
+  "bg-slate-800/60 text-slate-400 border-slate-700/40",
+);
 
 export function statusLabel(status: string) {
   const s = String(status || "").toLowerCase();
@@ -34,21 +103,21 @@ export function statusLabel(status: string) {
 }
 
 const STATUS_DOT: Record<string, string> = {
-  healthy: "bg-emerald-400",
+  healthy: "bg-emerald-600 dark:bg-emerald-400",
   offline: "bg-slate-500",
-  live: "bg-emerald-400",
-  succeeded: "bg-emerald-400",
-  warning: "bg-amber-400",
-  missing: "bg-amber-400",
-  critical: "bg-red-500",
-  dead: "bg-red-500",
-  failed: "bg-red-500",
-  running: "bg-sky-400",
+  live: "bg-emerald-600 dark:bg-emerald-400",
+  succeeded: "bg-emerald-600 dark:bg-emerald-400",
+  warning: "bg-amber-600 dark:bg-amber-400",
+  missing: "bg-amber-600 dark:bg-amber-400",
+  critical: "bg-red-600 dark:bg-red-500",
+  dead: "bg-red-600 dark:bg-red-500",
+  failed: "bg-red-600 dark:bg-red-500",
+  running: "bg-sky-600 dark:bg-sky-400",
 };
 
 export function statusBadgeClass(status: string) {
   const s = String(status || "").toLowerCase();
-  return STATUS_BADGE[s] ?? "bg-slate-800/60 text-slate-400 border-slate-700/40";
+  return STATUS_BADGE[s] ?? STATUS_BADGE_DEFAULT;
 }
 
 export function statusDotClass(status: string) {

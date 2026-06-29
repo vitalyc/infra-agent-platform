@@ -1,7 +1,11 @@
 import { useState } from "react";
 
 import { deleteAgent } from "../api/client";
-import { cn } from "../lib/statusUi";
+import {
+  cn,
+  destructiveButtonClass,
+  destructiveConfirmButtonClass,
+} from "../lib/statusUi";
 import { PortalModal } from "./ui/portalUi";
 
 type InvalidateHostButtonProps = {
@@ -49,8 +53,11 @@ export function InvalidateHostButton({
         }}
         className={cn(
           variant === "panel"
-            ? "px-2.5 py-1 text-[11px] font-mono bg-red-950/40 border border-red-800/40 rounded text-red-400 hover:bg-red-950/60 transition-colors"
-            : "px-2 py-0.5 text-[10px] font-mono border border-red-800/40 text-red-400 rounded hover:bg-red-950/40 transition-colors whitespace-nowrap",
+            ? cn("px-2.5 py-1 text-[11px] font-mono rounded transition-colors", destructiveButtonClass)
+            : cn(
+                "px-2 py-0.5 text-[10px] font-mono rounded transition-colors whitespace-nowrap",
+                destructiveButtonClass,
+              ),
         )}
       >
         Invalidate
@@ -76,7 +83,10 @@ export function InvalidateHostButton({
                 type="button"
                 disabled={busy}
                 onClick={() => void confirm()}
-                className="px-3 py-1.5 text-sm font-medium rounded-md bg-red-950/60 border border-red-800/50 text-red-300 hover:bg-red-950/80 transition-colors disabled:opacity-50"
+                className={cn(
+                  "px-3 py-1.5 text-sm font-medium rounded-md transition-colors disabled:opacity-50",
+                  destructiveConfirmButtonClass,
+                )}
               >
                 {busy ? "Invalidating…" : "Invalidate"}
               </button>
@@ -93,7 +103,7 @@ export function InvalidateHostButton({
               fresh data.
             </p>
             <p>If the host is gone or unreachable, it will disappear from this list.</p>
-            {error && <p className="text-red-400 font-mono text-xs">{error}</p>}
+            {error && <p className="text-red-600 dark:text-red-400 font-mono text-xs">{error}</p>}
           </div>
         </PortalModal>
       )}

@@ -1,3 +1,5 @@
+import { dualTheme } from "./statusUi";
+
 export type EnvFilterColors = {
   text: string;
   activeBg: string;
@@ -7,49 +9,65 @@ export type EnvFilterColors = {
 
 const ENV_STYLES: Record<string, { badge: string; filter: EnvFilterColors }> = {
   prod: {
-    badge: "bg-violet-950/60 text-violet-300 border-violet-800/40",
+    badge: dualTheme(
+      "bg-violet-100 text-violet-800 border-violet-300",
+      "bg-violet-950/60 text-violet-300 border-violet-800/40",
+    ),
     filter: {
-      text: "text-violet-400",
-      activeBg: "bg-violet-950/70",
-      activeBorder: "border-violet-600/60",
-      activeText: "text-violet-200",
+      text: dualTheme("text-violet-700", "text-violet-400"),
+      activeBg: dualTheme("bg-violet-100", "bg-violet-950/70"),
+      activeBorder: dualTheme("border-violet-400", "border-violet-600/60"),
+      activeText: dualTheme("text-violet-900", "text-violet-200"),
     },
   },
   staging: {
-    badge: "bg-cyan-950/60 text-cyan-300 border-cyan-800/40",
+    badge: dualTheme(
+      "bg-cyan-100 text-cyan-800 border-cyan-300",
+      "bg-cyan-950/60 text-cyan-300 border-cyan-800/40",
+    ),
     filter: {
-      text: "text-cyan-400",
-      activeBg: "bg-cyan-950/70",
-      activeBorder: "border-cyan-600/60",
-      activeText: "text-cyan-200",
+      text: dualTheme("text-cyan-700", "text-cyan-400"),
+      activeBg: dualTheme("bg-cyan-100", "bg-cyan-950/70"),
+      activeBorder: dualTheme("border-cyan-400", "border-cyan-600/60"),
+      activeText: dualTheme("text-cyan-900", "text-cyan-200"),
     },
   },
   dev: {
-    badge: "bg-emerald-950/60 text-emerald-300 border-emerald-800/40",
+    badge: dualTheme(
+      "bg-emerald-100 text-emerald-800 border-emerald-300",
+      "bg-emerald-950/60 text-emerald-300 border-emerald-800/40",
+    ),
     filter: {
-      text: "text-emerald-400",
-      activeBg: "bg-emerald-950/70",
-      activeBorder: "border-emerald-600/60",
-      activeText: "text-emerald-200",
+      text: dualTheme("text-emerald-700", "text-emerald-400"),
+      activeBg: dualTheme("bg-emerald-100", "bg-emerald-950/70"),
+      activeBorder: dualTheme("border-emerald-400", "border-emerald-600/60"),
+      activeText: dualTheme("text-emerald-900", "text-emerald-200"),
     },
   },
   unassigned: {
-    badge: "bg-slate-800/60 text-slate-400 border-slate-700/40",
+    badge: dualTheme(
+      "bg-slate-100 text-slate-700 border-slate-300",
+      "bg-slate-800/60 text-slate-400 border-slate-700/40",
+    ),
     filter: {
-      text: "text-slate-400",
-      activeBg: "bg-slate-800/70",
-      activeBorder: "border-slate-600/60",
-      activeText: "text-slate-200",
+      text: dualTheme("text-slate-600", "text-slate-400"),
+      activeBg: dualTheme("bg-slate-100", "bg-slate-800/70"),
+      activeBorder: dualTheme("border-slate-400", "border-slate-600/60"),
+      activeText: dualTheme("text-slate-800", "text-slate-200"),
     },
   },
 };
 
-const DEFAULT_BADGE = "bg-slate-800/60 text-slate-300 border-slate-700/40";
+const DEFAULT_BADGE = dualTheme(
+  "bg-slate-100 text-slate-700 border-slate-300",
+  "bg-slate-800/60 text-slate-300 border-slate-700/40",
+);
+
 const DEFAULT_FILTER: EnvFilterColors = {
-  text: "text-slate-400",
-  activeBg: "bg-slate-800/70",
-  activeBorder: "border-slate-600/60",
-  activeText: "text-slate-200",
+  text: dualTheme("text-slate-600", "text-slate-400"),
+  activeBg: dualTheme("bg-slate-100", "bg-slate-800/70"),
+  activeBorder: dualTheme("border-slate-400", "border-slate-600/60"),
+  activeText: dualTheme("text-slate-800", "text-slate-200"),
 };
 
 /** Normalize environment labels to a shared color key (Gather UI: prod, staging). */

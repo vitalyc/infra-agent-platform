@@ -54,7 +54,7 @@ export function MetricBar({ value, warn = 70, crit = 90, className }: MetricBarP
   if (v == null) return <span className="text-muted-foreground/30 text-xs font-mono">—</span>;
   return (
     <div className={cn("flex items-center gap-2 min-w-[88px]", className)}>
-      <div className="w-14 h-1.5 bg-white/10 rounded-full overflow-hidden">
+      <div className="w-14 h-1.5 bg-foreground/10 rounded-full overflow-hidden">
         <div className={cn("h-full rounded-full", metricBarColor(v, warn, crit))} style={{ width: `${v}%` }} />
       </div>
       <span className="text-[11px] font-mono tabular-nums text-muted-foreground w-7">{v}%</span>
@@ -84,10 +84,10 @@ export function PeakMetricBar({ current, peak, warn = 75, crit = 90 }: PeakMetri
 
   return (
     <div className="flex items-center gap-2">
-      <div className="relative w-14 h-1.5 bg-white/10 rounded-full overflow-visible shrink-0">
+      <div className="relative w-14 h-1.5 bg-foreground/10 rounded-full overflow-visible shrink-0">
         <div className={cn("absolute left-0 top-0 h-full rounded-full", barColor)} style={{ width: `${cur}%` }} />
         {showPeakMarker && (
-          <div className="absolute top-[-1px] w-px h-[calc(100%+2px)] bg-white/50" style={{ left: `${pk}%` }} />
+          <div className="absolute top-[-1px] w-px h-[calc(100%+2px)] bg-foreground/40" style={{ left: `${pk}%` }} />
         )}
       </div>
       <div className="flex flex-col leading-none gap-0.5">
