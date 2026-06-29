@@ -412,7 +412,21 @@ class Store {
         require_user_approval: Boolean(policy.require_user_approval),
         materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
         user_approval_timeout_seconds:
-          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 3600,
+          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+        user_approval_prompt:
+          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+            ? {
+                title:
+                  policy.user_approval_prompt.title != null
+                    ? String(policy.user_approval_prompt.title).trim() || null
+                    : null,
+                description:
+                  policy.user_approval_prompt.description != null
+                    ? String(policy.user_approval_prompt.description).trim() || null
+                    : null,
+              }
+            : null,
       },
       timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
       disruptive: Boolean(payload.disruptive),
@@ -696,6 +710,11 @@ class Store {
         config_files: Array.isArray(s.config_files) ? s.config_files : [],
         log_targets: Array.isArray(s.log_targets) ? s.log_targets : (Array.isArray(prev.log_targets) ? prev.log_targets : []),
         safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : (prev.safe_config || {}),
+        cognito_pools: Array.isArray(s.cognito_pools) ? s.cognito_pools : (Array.isArray(prev.cognito_pools) ? prev.cognito_pools : null),
+        cognito_pools_error:
+          s.cognito_pools_error != null && String(s.cognito_pools_error).trim()
+            ? String(s.cognito_pools_error)
+            : prev.cognito_pools_error || null,
         last_started_at: s.last_started_at || prev.last_started_at || null,
         process_metrics:
           s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : (prev.process_metrics || null),

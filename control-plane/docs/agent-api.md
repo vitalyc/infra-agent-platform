@@ -225,7 +225,12 @@ Example `pending_jobs` entry:
   "policy": {
     "require_user_approval": true,
     "materialize_before_user_approval": false,
-    "user_approval_timeout_seconds": 3600
+    "user_approval_timeout_seconds": 600,
+    "user_approval_auto_accept_on_timeout": true,
+    "user_approval_prompt": {
+      "title": "Install CUDA update",
+      "description": "Optional longer text shown in agent-ui."
+    }
   },
   "timeout_seconds": 7200,
   "disruptive": true

@@ -253,7 +253,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           />
           <span>
             Require approval on host (<code className="text-primary/80">agent-ui</code> at{" "}
-            <code className="text-primary/80">http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>)
+            <code className="text-primary/80">http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>). Host user has ~10 minutes to
+            respond; otherwise the job auto-accepts and runs.
           </span>
         </label>
 

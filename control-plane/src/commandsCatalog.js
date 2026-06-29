@@ -131,6 +131,8 @@ function listCommandsFromManifest(zip, packageKey, platformKey) {
     out.push({
       command_ref: String(cmd.command_ref),
       display_name: cmd.display_name ? String(cmd.display_name) : String(cmd.command_ref),
+      approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
+      approval_description: cmd.approval_description ? String(cmd.approval_description) : null,
       entry_relative_path: rel,
       disruptive: cmd.disruptive !== false,
     });

@@ -62,6 +62,8 @@ export type ServiceListItem = {
   config_files: string[];
   log_targets: unknown[];
   safe_config: Record<string, unknown>;
+  cognito_pools?: unknown[] | null;
+  cognito_pools_error?: string | null;
   status: string;
   heartbeat: string | null;
   missing_since_at: string | null;
@@ -129,6 +131,9 @@ export type PackagesResponse = {
 export type PackageCommand = {
   command_ref: string;
   entry_relative_path: string;
+  display_name?: string;
+  approval_title?: string | null;
+  approval_description?: string | null;
   disruptive?: boolean;
 };
 

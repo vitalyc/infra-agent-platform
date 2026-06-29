@@ -179,8 +179,9 @@ async function runPackageCommandJob(opts) {
       detail: { reason: "awaiting_agent_ui" },
     }, timeoutMs);
     const approvalTimeoutSec =
-      policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 3600;
+      policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600;
     const approvalTimeoutMs = Math.max(10_000, Math.min(approvalTimeoutSec * 1000, 7 * 24 * 3600 * 1000));
+    const autoAcceptOnTimeout = policy.user_approval_auto_accept_on_timeout !== false;
     if (!localUiBridge) {
       await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
         job_id: jobId,
@@ -197,16 +198,31 @@ async function runPackageCommandJob(opts) {
     }
     const decision = await localUiBridge.waitForPackageJobApproval(job, approvalTimeoutMs);
     if (decision === "timeout") {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
-        job_id: jobId,
-        agent_id: agentId,
-        state: "failed",
-        exit_code: null,
-        duration_seconds: Math.floor(approvalTimeoutMs / 1000),
-        cancelled: false,
-        reason: "approval_timeout",
-      }, timeoutMs);
-      return { failed: true, reason: "approval_timeout" };
+      if (autoAcceptOnTimeout) {
+        // eslint-disable-next-line no-console
+        console.log(
+          `[package-jobs] job=${jobId} approval timed out after ${Math.floor(approvalTimeoutMs / 1000)}s — auto-accepting`,
+        );
+        await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
+          job_id: jobId,
+          agent_id: agentId,
+          state: "awaiting_user",
+          ts: new Date().toISOString(),
+          detail: { reason: "approval_auto_accepted", timeout_seconds: Math.floor(approvalTimeoutMs / 1000) },
+        }, timeoutMs);
+        // continue to download/run
+      } else {
+        await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+          job_id: jobId,
+          agent_id: agentId,
+          state: "failed",
+          exit_code: null,
+          duration_seconds: Math.floor(approvalTimeoutMs / 1000),
+          cancelled: false,
+          reason: "approval_timeout",
+        }, timeoutMs);
+        return { failed: true, reason: "approval_timeout" };
+      }
     }
     if (decision === "cancel") {
       await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {

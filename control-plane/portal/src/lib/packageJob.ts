@@ -19,6 +19,9 @@ export type PackageCommandOption = {
   sha256: string;
   size_bytes: number | null;
   disruptive: boolean;
+  display_name?: string;
+  approval_title?: string | null;
+  approval_description?: string | null;
 };
 
 export function formatPackageVersionLabel(version: string | null | undefined): string {
@@ -127,6 +130,9 @@ export async function loadPackageCommandOptions(
         sha256: String(mdata.sha256 || ""),
         size_bytes: mdata.size_bytes != null ? Number(mdata.size_bytes) : null,
         disruptive: Boolean(cmd.disruptive),
+        display_name: cmd.display_name ? String(cmd.display_name) : undefined,
+        approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
+        approval_description: cmd.approval_description ? String(cmd.approval_description) : null,
       });
     }
   }
@@ -145,6 +151,14 @@ export async function queuePackageCommandJob(opts: {
   if (!agentIds.length) throw new Error("No target hosts selected.");
   const artifactUrl = buildArtifactUrlForJob(agentIds, choice, hostPlatform);
   const packageVersion = choice.package_version ? String(choice.package_version).trim() : null;
+  const approvalTitle =
+    (choice.approval_title && String(choice.approval_title).trim()) ||
+    (choice.display_name && String(choice.display_name).trim()) ||
+    choice.command_ref;
+  const approvalDescription =
+    choice.approval_description && String(choice.approval_description).trim()
+      ? String(choice.approval_description).trim()
+      : null;
   const body = {
     type: "package_command",
     targets: { agent_ids: agentIds },
@@ -164,7 +178,17 @@ export async function queuePackageCommandJob(opts: {
       relative_path: choice.entry_relative_path,
       kind: entryKindFromPath(choice.entry_relative_path),
     },
-    policy: { require_user_approval: requireUserApproval },
+    policy: requireUserApproval
+      ? {
+          require_user_approval: true,
+          user_approval_timeout_seconds: 600,
+          user_approval_auto_accept_on_timeout: true,
+          user_approval_prompt: {
+            title: approvalTitle,
+            ...(approvalDescription ? { description: approvalDescription } : {}),
+          },
+        }
+      : { require_user_approval: false },
     timeout_seconds: 300,
     disruptive: Boolean(choice.disruptive),
   };

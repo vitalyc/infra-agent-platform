@@ -177,6 +177,8 @@ function buildServiceListItem(rec, service) {
     config_files: Array.isArray(s.config_files) ? s.config_files : [],
     log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
     safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
+    cognito_pools: Array.isArray(s.cognito_pools) ? s.cognito_pools : null,
+    cognito_pools_error: s.cognito_pools_error || null,
     status: s.status || "unknown",
     heartbeat: s.last_seen_at || null,
     missing_since_at: s.missing_since_at || null,
