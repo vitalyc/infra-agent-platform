@@ -1,4 +1,8 @@
 @import "tailwindcss";
+
+/* Class-based dark mode (gather-ops / shadcn-neutral). Without this, v4 only uses prefers-color-scheme. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @import "./themes/shadcn-neutral.css";
 @import "./themes/gather-ops.css";
 @import "./themes/white-blue.css";
