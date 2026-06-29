@@ -7,6 +7,7 @@ const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
 const { runPackageCommandJob } = require("./packageCommandJobRunner");
+const { runPm2ServiceActionJob } = require("./pm2ServiceActionJobRunner");
 const { LocalUiBridge } = require("./localUiBridge");
 const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
@@ -253,7 +254,8 @@ async function main() {
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
   let lastPackageJobIdleLogMs = 0;
-  async function pollPackageJobsTick() {
+  const SUPPORTED_ASSIGNMENT_TYPES = new Set(["package_command", "pm2_service_action"]);
+  async function pollAgentJobsTick() {
     if (!controlPlaneBaseUrl || packageJobInFlight) return;
     packageJobInFlight = true;
     try {
@@ -267,33 +269,44 @@ async function main() {
       );
       if (data && data.control_token) controlToken = data.control_token;
       const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
-      const pkgJob = jobs.find((j) => j && j.type === "package_command");
-      if (!pkgJob) {
+      const pendingJob = jobs.find((j) => j && SUPPORTED_ASSIGNMENT_TYPES.has(String(j.type || "")));
+      if (!pendingJob) {
         const now = Date.now();
         if (now - lastPackageJobIdleLogMs > 60_000) {
           lastPackageJobIdleLogMs = now;
           // eslint-disable-next-line no-console
-          console.log("[package-jobs] poll: no queued package_command jobs for agent_id=" + agentId);
+          console.log("[agent-jobs] poll: no queued jobs for agent_id=" + agentId);
         }
         return;
       }
       // eslint-disable-next-line no-console
-      console.log("[package-jobs] picked job " + pkgJob.job_id + " ref=" + (pkgJob.command_ref || ""));
-      await runPackageCommandJob({
-        job: pkgJob,
-        agentId,
-        controlPlaneBaseUrl,
-        controlToken,
-        requestJson,
-        timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
-        localUiBridge,
-        workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
-      });
+      console.log("[agent-jobs] picked job " + pendingJob.job_id + " type=" + (pendingJob.type || "") + " ref=" + (pendingJob.command_ref || ""));
+      if (pendingJob.type === "pm2_service_action") {
+        await runPm2ServiceActionJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
+        });
+      } else {
+        await runPackageCommandJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+          localUiBridge,
+          workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
+        });
+      }
       // eslint-disable-next-line no-console
-      console.log("[package-jobs] finished job " + pkgJob.job_id);
+      console.log("[agent-jobs] finished job " + pendingJob.job_id);
     } catch (e) {
       // eslint-disable-next-line no-console
-      console.error("[package-jobs]", e && e.message ? e.message : e);
+      console.error("[agent-jobs]", e && e.message ? e.message : e);
     } finally {
       packageJobInFlight = false;
     }
@@ -753,9 +766,9 @@ async function main() {
   let packageJobTimer = null;
   if (controlPlaneBaseUrl && packageCommandJobPollMs > 0) {
     packageJobTimer = setInterval(() => {
-      pollPackageJobsTick().catch(() => {});
+      pollAgentJobsTick().catch(() => {});
     }, packageCommandJobPollMs);
-    pollPackageJobsTick().catch(() => {});
+    pollAgentJobsTick().catch(() => {});
   }
   processDiscovery.start();
   // initial push attempt

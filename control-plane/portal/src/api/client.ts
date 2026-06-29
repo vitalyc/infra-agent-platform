@@ -286,6 +286,23 @@ export function createPackageJob(body: Record<string, unknown>) {
   });
 }
 
+export function createPm2ServiceActionJob(opts: {
+  agentId: string;
+  serviceType: string;
+  instanceKey: string;
+  action: "restart" | "stop";
+}) {
+  return createPackageJob({
+    type: "pm2_service_action",
+    action: opts.action,
+    targets: { agent_ids: [opts.agentId] },
+    scope: {
+      service_type: opts.serviceType,
+      instance_key: opts.instanceKey,
+    },
+  });
+}
+
 export function saveHostsView(payload: Partial<HostsView>) {
   return apiFetch<{ view: HostsView }>("/api/v1/ui/views", {
     method: "POST",

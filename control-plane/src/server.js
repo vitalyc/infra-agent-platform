@@ -17,6 +17,7 @@ try {
 }
 const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
+const { resolvePm2ProcessName } = require(path.join(__dirname, "..", "..", "lib", "pm2-service-name.js"));
 const { createCommandsCatalog } = require("./commandsCatalogStore");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
@@ -444,6 +445,57 @@ class Store {
     };
   }
 
+  createPm2ServiceActionJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "pm2_service_action") throw new Error("invalid_job_type");
+    const action = String(payload.action || "").trim().toLowerCase();
+    if (action !== "restart" && action !== "stop") throw new Error("invalid_pm2_action");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    if (agentIds.length !== 1) throw new Error("pm2_service_action_single_agent_required");
+    const scope = payload.scope && typeof payload.scope === "object" ? payload.scope : {};
+    const serviceType = String(scope.service_type || "").trim();
+    const instanceKey = String(scope.instance_key || "").trim();
+    if (!serviceType || !instanceKey) throw new Error("service_scope_required");
+    const agentId = agentIds[0];
+    const svc = this.getServiceInstance(agentId, serviceType, instanceKey);
+    if (!svc) throw new Error("unknown_service_instance");
+    if (svc.status === "dead") throw new Error("service_not_live");
+    if (action === "stop" && svc.status !== "live") throw new Error("service_not_live");
+    const pm2Name = resolvePm2ProcessName(svc);
+    if (!pm2Name) throw new Error("pm2_name_unresolved");
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "pm2_service_action",
+      status: "queued",
+      action,
+      command_ref: `pm2/${action}`,
+      pm2_name: pm2Name,
+      scope: { service_type: serviceType, instance_key: instanceKey },
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 120,
+      disruptive: action === "stop",
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} pm2_service_action agent=${agentId} action=${action} pm2=${pm2Name} service=${serviceType}`);
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
+    };
+  }
+
+  createJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type === "package_command") return this.createPackageCommandJob(payload);
+    if (type === "pm2_service_action") return this.createPm2ServiceActionJob(payload);
+    throw new Error("invalid_job_type");
+  }
+
   getJob(jobId) {
     return this.jobs.get(jobId) || null;
   }
@@ -481,17 +533,31 @@ class Store {
   }
 
   _jobToAssignment(job) {
-    return {
+    const base = {
       job_id: job.job_id,
       type: job.type,
       created_at: job.created_at,
       command_ref: job.command_ref,
-      package: job.package,
-      entry: job.entry,
-      policy: job.policy,
       timeout_seconds: job.timeout_seconds,
       disruptive: job.disruptive,
     };
+    if (job.type === "package_command") {
+      return {
+        ...base,
+        package: job.package,
+        entry: job.entry,
+        policy: job.policy,
+      };
+    }
+    if (job.type === "pm2_service_action") {
+      return {
+        ...base,
+        action: job.action,
+        pm2_name: job.pm2_name,
+        scope: job.scope,
+      };
+    }
+    return base;
   }
 
   _assertJobAgent(jobId, agentId) {
@@ -1617,7 +1683,7 @@ async function main() {
         try {
           const raw = await readRequestBody(req, 2 * 1024 * 1024);
           const payload = raw ? JSON.parse(raw) : {};
-          const result = store.createPackageCommandJob(payload);
+          const result = store.createJob(payload);
           return sendJson(res, 201, result);
         } catch (e) {
           const code = e && e.message ? String(e.message) : "invalid_request";
@@ -2537,6 +2603,11 @@ async function main() {
       if (msg === "unknown_agent") return sendJson(res, 404, { error: "unknown_agent" });
       if (msg === "unknown_service_instance") return sendJson(res, 404, { error: "unknown_service_instance" });
       if (msg === "service_not_dead") return sendJson(res, 409, { error: "service_not_dead" });
+      if (msg === "service_not_live") return sendJson(res, 409, { error: "service_not_live" });
+      if (msg === "pm2_name_unresolved") return sendJson(res, 400, { error: "pm2_name_unresolved" });
+      if (msg === "invalid_pm2_action") return sendJson(res, 400, { error: "invalid_pm2_action" });
+      if (msg === "pm2_service_action_single_agent_required") return sendJson(res, 400, { error: "pm2_service_action_single_agent_required" });
+      if (msg === "service_scope_required") return sendJson(res, 400, { error: "service_scope_required" });
       if (msg === "view_read_only") return sendJson(res, 403, { error: "view_read_only" });
       if (msg === "unknown_view") return sendJson(res, 404, { error: "unknown_view" });
       if (msg === "view_id_conflict") return sendJson(res, 409, { error: "view_id_conflict" });

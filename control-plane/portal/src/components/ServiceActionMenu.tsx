@@ -1,8 +1,7 @@
-import { deleteServiceInstance, type ServiceListItem } from "../api/client";
+import { createPm2ServiceActionJob, deleteServiceInstance, type ServiceListItem } from "../api/client";
 import { buildPortalLogsHref } from "../lib/logsUrl";
+import { resolvePm2ProcessName } from "../lib/pm2ServiceName";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
-
-const PHASE1_TITLE = "Phase 1 — coming soon";
 
 type ServiceActionMenuProps = {
   row: ServiceListItem;
@@ -13,6 +12,10 @@ type ServiceActionMenuProps = {
 };
 
 export function ServiceActionMenu({ row, className, onChanged, onViewConfig, onEdit }: ServiceActionMenuProps) {
+  const pm2Name = resolvePm2ProcessName(row);
+  const isDead = row.status === "dead";
+  const isLive = row.status === "live";
+
   async function handleDelete() {
     const msg = `Delete dead service entry ${row.service} (${row.instance_key}) from host ${row.host}?`;
     if (!window.confirm(msg)) return;
@@ -24,7 +27,26 @@ export function ServiceActionMenu({ row, className, onChanged, onViewConfig, onE
     }
   }
 
-  const isDead = row.status === "dead";
+  async function runPm2Action(action: "restart" | "stop") {
+    if (!pm2Name) return;
+    const verb = action === "stop" ? "Stop" : "Restart";
+    const msg = `${verb} PM2 process "${pm2Name}" for ${row.service} on ${row.host}?`;
+    if (!window.confirm(msg)) return;
+    try {
+      const result = await createPm2ServiceActionJob({
+        agentId: row.host,
+        serviceType: row.service,
+        instanceKey: row.instance_key,
+        action,
+      });
+      window.alert(`Queued ${verb.toLowerCase()} job ${result.job_id}. Check Jobs tab for status.`);
+      onChanged?.();
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const pm2MissingTitle = pm2Name ? undefined : "Set tags.pm2_name on the service, or use service_type as PM2 name";
   const items: ActionMenuItem[] = [
     {
       label: "View Logs",
@@ -34,8 +56,20 @@ export function ServiceActionMenu({ row, className, onChanged, onViewConfig, onE
     },
     { label: "View Config", onClick: () => onViewConfig?.() },
     { label: "Edit", onClick: () => onEdit?.() },
-    { label: "Restart", danger: true, disabled: true, title: PHASE1_TITLE },
-    { label: "Stop", danger: true, disabled: true, title: PHASE1_TITLE },
+    {
+      label: "Restart",
+      danger: true,
+      disabled: isDead || !pm2Name,
+      title: isDead ? "Service is dead" : pm2MissingTitle,
+      onClick: () => void runPm2Action("restart"),
+    },
+    {
+      label: "Stop",
+      danger: true,
+      disabled: !isLive || !pm2Name,
+      title: !isLive ? "Service is not running" : pm2MissingTitle,
+      onClick: () => void runPm2Action("stop"),
+    },
   ];
   if (isDead) {
     items.push({ label: "Delete", danger: true, onClick: handleDelete });
