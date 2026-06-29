@@ -37,7 +37,7 @@ export function ServiceConfigModal({ row, onClose }: ServiceConfigModalProps) {
         <ConfigField label="Config roots" value={row.config_roots} />
         <ConfigField label="Config files" value={row.config_files} />
         <ConfigField label="Log targets" value={row.log_targets} />
-        {row.cognito_pools != null || row.cognito_pools_error ? (
+        {(Array.isArray(row.cognito_pools) && row.cognito_pools.length > 0) || row.cognito_pools_error ? (
           <ConfigField
             label="Cognito pools"
             value={
@@ -46,9 +46,8 @@ export function ServiceConfigModal({ row, onClose }: ServiceConfigModalProps) {
                 : row.cognito_pools
             }
           />
-        ) : (
-          <ConfigField label="Safe config (sanitized values)" value={row.safe_config} />
-        )}
+        ) : null}
+        <ConfigField label="Safe config (sanitized values)" value={row.safe_config} />
       </div>
     </PortalModal>
   );

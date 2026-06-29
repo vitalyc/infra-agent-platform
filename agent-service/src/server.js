@@ -9,6 +9,7 @@ const { ProcessDiscoveryMonitor } = require("./processDiscovery");
 const { runPackageCommandJob } = require("./packageCommandJobRunner");
 const { LocalUiBridge } = require("./localUiBridge");
 const hostMetrics = require("./hostMetrics");
+const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -218,12 +219,6 @@ async function resolveAgentId() {
   return os.hostname();
 }
 
-function nestedAppMeta(meta) {
-  if (!meta || typeof meta !== "object") return {};
-  if (meta.meta && typeof meta.meta === "object") return meta.meta;
-  return {};
-}
-
 async function main() {
   const port = config.AGENT_LOCAL_PORT;
   const host = config.AGENT_LOCAL_BIND;
@@ -429,7 +424,7 @@ async function main() {
     const serviceInstances = snapshot.map((x) => {
       const processMetrics = hostMetrics.metricsForPid(processMetricsByPid, x.pid);
       const appStartedAt = x.meta && x.meta.started_at ? x.meta.started_at : null;
-      const appMeta = nestedAppMeta(x.meta);
+      const cognito = resolveCognitoPools(x.meta);
       return {
         service_type: x.service_type,
         instance_key: x.instance_key,
@@ -444,17 +439,9 @@ async function main() {
         config_roots: x.meta && Array.isArray(x.meta.config_roots) ? x.meta.config_roots : [],
         config_files: x.meta && Array.isArray(x.meta.config_files) ? x.meta.config_files : [],
         log_targets: x.meta && Array.isArray(x.meta.log_targets) ? x.meta.log_targets : [],
-        safe_config:
-          appMeta.safe_config && typeof appMeta.safe_config === "object"
-            ? appMeta.safe_config
-            : x.meta && x.meta.safe_config && typeof x.meta.safe_config === "object"
-              ? x.meta.safe_config
-              : {},
-        cognito_pools: Array.isArray(appMeta.cognito_pools) ? appMeta.cognito_pools : null,
-        cognito_pools_error:
-          appMeta.cognito_pools_error != null && String(appMeta.cognito_pools_error).trim()
-            ? String(appMeta.cognito_pools_error)
-            : null,
+        safe_config: resolveSafeConfig(x.meta),
+        cognito_pools: cognito.cognito_pools,
+        cognito_pools_error: cognito.cognito_pools_error,
         last_started_at: processMetrics && processMetrics.started_at ? processMetrics.started_at : appStartedAt,
         process_metrics: processMetrics || undefined,
       };
