@@ -149,12 +149,21 @@ jobs:
               echo "::error::Instance $IID is '$STATE', not running. Start it before deploy."
               exit 1
             fi
-            SSM=$(aws ssm describe-instance-information \
+            SSM_OUT=$(aws ssm describe-instance-information \
               --filters "Key=InstanceIds,Values=$IID" \
-              --query 'InstanceInformationList[0].PingStatus' \
-              --output text 2>/dev/null || echo "None")
-            if [ "$SSM" = "None" ] || [ -z "$SSM" ] || [ "$SSM" = "null" ]; then
-              echo "::error::Instance $IID is not an SSM managed node (PingStatus=$SSM). Install SSM Agent and attach an instance profile with AmazonSSMManagedInstanceCore."
+              --output json 2>&1) || {
+              echo "::error::ssm describe-instance-information failed for $IID. Ensure AWS_ROLE_TO_ASSUME (dev-portal-cicd-role) allows ssm:DescribeInstanceInformation."
+              echo "$SSM_OUT"
+              exit 1
+            }
+            SSM=$(echo "$SSM_OUT" | jq -r '.InstanceInformationList[0].PingStatus // empty')
+            if [ -z "$SSM" ]; then
+              echo "::error::No SSM managed node record for $IID. If Fleet Manager shows Online, the CI role likely lacks ssm:DescribeInstanceInformation (not an agent issue)."
+              echo "API response: $SSM_OUT"
+              exit 1
+            fi
+            if [ "$SSM" = "ConnectionLost" ]; then
+              echo "::error::Instance $IID SSM PingStatus=ConnectionLost. Check amazon-ssm-agent on the host."
               exit 1
             fi
             echo "SSM PingStatus: $SSM"
@@ -173,6 +182,7 @@ jobs:
           aws s3 cp release.tgz "$P/release.tgz"
           aws s3 cp release.tgz.sha256 "$P/release.tgz.sha256"
           aws s3 cp .github/scripts/ecosystem.control-plane.config.cjs "$P/ecosystem.config.cjs"
+          aws s3 cp .github/scripts/deploy-linux-core.sh "$P/deploy-linux-core.sh"
           aws s3 cp .github/scripts/deploy_ec2.sh "$P/deploy_ec2.sh"
 
       - name: Deploy via SSM
@@ -185,7 +195,7 @@ jobs:
           CONTROL_PLANE_PORT: ${{ vars.CONTROL_PLANE_PORT }}
         run: |
           set -euo pipefail
-          CONTROL_PLANE_PORT="${CONTROL_PLANE_PORT:-8090}"
+          CONTROL_PLANE_PORT="${CONTROL_PLANE_PORT:-80}"
           HEALTH_URL="http://127.0.0.1:${CONTROL_PLANE_PORT}/health"
 
           SSM_COMMANDS=(
@@ -195,8 +205,9 @@ jobs:
             "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz           /tmp/release.tgz"
             "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz.sha256    /tmp/release.tgz.sha256"
             "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/ecosystem.config.cjs  /tmp/ecosystem.config.cjs"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/deploy-linux-core.sh /tmp/deploy-linux-core.sh"
             "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/deploy_ec2.sh         /tmp/deploy_ec2.sh"
-            "chmod +x /tmp/deploy_ec2.sh"
+            "chmod +x /tmp/deploy_ec2.sh /tmp/deploy-linux-core.sh"
             "runuser -l ec2-user -c 'bash -lc \"
               APP_NAME=infra-control-plane \
               INSTALL_ROOT=/opt/control-plane \
@@ -210,7 +221,7 @@ jobs:
               PIPELINE=$PIPELINE \
               bash /tmp/deploy_ec2.sh
             \"'"
-            "rm -f /tmp/release.tgz /tmp/release.tgz.sha256 /tmp/ecosystem.config.cjs /tmp/deploy_ec2.sh || true"
+            "rm -f /tmp/release.tgz /tmp/release.tgz.sha256 /tmp/ecosystem.config.cjs /tmp/deploy-linux-core.sh /tmp/deploy_ec2.sh || true"
             "echo Current: \$(readlink -f /opt/control-plane/current 2>/dev/null || echo N/A)"
             "runuser -l ec2-user -c 'pm2 ls || true'"
           )

@@ -1,13 +1,43 @@
-import { cn } from "../lib/statusUi";
+import { cn, dualTheme } from "../lib/statusUi";
 import { envFilterChipColors } from "../lib/envUi";
 
 const PRODUCT_CHIP_COLORS: Record<string, { text: string; activeBg: string; activeBorder: string; activeText: string }> = {
-  unassigned: { text: "text-slate-400", activeBg: "bg-slate-800/70", activeBorder: "border-slate-600/60", activeText: "text-slate-200" },
-  renderbox: { text: "text-emerald-400", activeBg: "bg-emerald-950/70", activeBorder: "border-emerald-600/60", activeText: "text-emerald-200" },
-  core: { text: "text-blue-400", activeBg: "bg-blue-950/70", activeBorder: "border-blue-600/60", activeText: "text-blue-200" },
-  dtcad: { text: "text-amber-400", activeBg: "bg-amber-950/70", activeBorder: "border-amber-600/60", activeText: "text-amber-200" },
-  highlights: { text: "text-pink-400", activeBg: "bg-pink-950/70", activeBorder: "border-pink-600/60", activeText: "text-pink-200" },
-  reports: { text: "text-teal-400", activeBg: "bg-teal-950/70", activeBorder: "border-teal-600/60", activeText: "text-teal-200" },
+  unassigned: {
+    text: dualTheme("text-slate-600", "dark:text-slate-400"),
+    activeBg: dualTheme("bg-slate-100", "dark:bg-slate-800/70"),
+    activeBorder: dualTheme("border-slate-400", "dark:border-slate-600/60"),
+    activeText: dualTheme("text-slate-800", "dark:text-slate-200"),
+  },
+  renderbox: {
+    text: dualTheme("text-emerald-700", "dark:text-emerald-400"),
+    activeBg: dualTheme("bg-emerald-100", "dark:bg-emerald-950/70"),
+    activeBorder: dualTheme("border-emerald-400", "dark:border-emerald-600/60"),
+    activeText: dualTheme("text-emerald-900", "dark:text-emerald-200"),
+  },
+  core: {
+    text: dualTheme("text-blue-700", "dark:text-blue-400"),
+    activeBg: dualTheme("bg-blue-100", "dark:bg-blue-950/70"),
+    activeBorder: dualTheme("border-blue-400", "dark:border-blue-600/60"),
+    activeText: dualTheme("text-blue-900", "dark:text-blue-200"),
+  },
+  dtcad: {
+    text: dualTheme("text-amber-700", "dark:text-amber-400"),
+    activeBg: dualTheme("bg-amber-100", "dark:bg-amber-950/70"),
+    activeBorder: dualTheme("border-amber-400", "dark:border-amber-600/60"),
+    activeText: dualTheme("text-amber-900", "dark:text-amber-200"),
+  },
+  highlights: {
+    text: dualTheme("text-pink-700", "dark:text-pink-400"),
+    activeBg: dualTheme("bg-pink-100", "dark:bg-pink-950/70"),
+    activeBorder: dualTheme("border-pink-400", "dark:border-pink-600/60"),
+    activeText: dualTheme("text-pink-900", "dark:text-pink-200"),
+  },
+  reports: {
+    text: dualTheme("text-teal-700", "dark:text-teal-400"),
+    activeBg: dualTheme("bg-teal-100", "dark:bg-teal-950/70"),
+    activeBorder: dualTheme("border-teal-400", "dark:border-teal-600/60"),
+    activeText: dualTheme("text-teal-900", "dark:text-teal-200"),
+  },
 };
 
 function ChipRow({

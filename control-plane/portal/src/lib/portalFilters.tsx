@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { fetchHosts, fetchServices, type HostListItem, type PortalScope, type ServiceListItem } from "../api/client";
-import { enrichHostsFromServices, hostEnvironmentsForFilter, hostProductsForFilter } from "./hostInventory";
+import { hostEnvironmentsForFilter, hostProductsForFilter } from "./hostInventory";
 import { UNASSIGNED, normalizeEnvForFilter, normalizeProductForFilter } from "./inventoryLabels";
 import { serviceProduct } from "./serviceProduct";
 
@@ -79,19 +79,17 @@ export function PortalFilterProvider({ scope, children }: { scope: PortalScope; 
     };
   }, []);
 
-  const enrichedHosts = useMemo(() => enrichHostsFromServices(hosts, services), [hosts, services]);
-
   const inventoryEnvs = useMemo(() => {
-    const fromHosts = enrichedHosts.flatMap((h) => hostEnvironmentsForFilter(h));
+    const fromHosts = hosts.flatMap((h) => hostEnvironmentsForFilter(h));
     const fromServices = services.map((s) => normalizeEnvForFilter(s.environment));
     return [...fromHosts, ...fromServices];
-  }, [enrichedHosts, services]);
+  }, [hosts, services]);
 
   const inventoryProducts = useMemo(() => {
-    const fromHosts = enrichedHosts.flatMap((h) => hostProductsForFilter(h));
+    const fromHosts = hosts.flatMap((h) => hostProductsForFilter(h));
     const fromServices = services.map((s) => normalizeProductForFilter(serviceProduct(s)));
     return [...fromHosts, ...fromServices];
-  }, [enrichedHosts, services]);
+  }, [hosts, services]);
 
   const envOptions = useMemo(
     () => resolveOptions(scope, inventoryEnvs, "environments"),

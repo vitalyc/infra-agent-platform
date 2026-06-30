@@ -207,6 +207,7 @@ function createS3CommandsCatalog({ s3Client, bucket, prefix, region, cacheMs }) 
       kind: "zip",
       catalog_scope: entry.catalog_scope,
       platform: entry.catalog_scope === "platform" ? entry.platform : platformKey || null,
+      package_version: commandsCatalog.packageVersionFromZipBuffer(meta.buffer, entry.package_key),
       s3Key: entry.s3Key,
       etag: entry.etag,
       size_bytes: meta.size_bytes,
@@ -259,6 +260,7 @@ function createS3CommandsCatalog({ s3Client, bucket, prefix, region, cacheMs }) 
         sha256: meta.sha256,
         size_bytes: meta.size_bytes,
         platform: platformKey || entry.platform || null,
+        package_version: commandsCatalog.packageVersionFromZipBuffer(meta.buffer, packageKey),
         commands,
         s3Key: entry.s3Key,
       };

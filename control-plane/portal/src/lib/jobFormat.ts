@@ -1,4 +1,5 @@
 import type { JobSnapshot } from "../api/client";
+import { dualTheme } from "./statusUi";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "timed_out", "rejected"]);
 
@@ -27,31 +28,56 @@ export function isJobActive(status: string): boolean {
 
 export function jobStatusClass(status: string): string {
   const s = String(status || "").toLowerCase();
-  if (s === "succeeded") return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
-  if (s === "failed" || s === "timed_out" || s === "rejected" || s === "user_rejected") {
-    return "bg-red-500/15 text-red-400 border-red-500/30";
+  if (s === "succeeded") {
+    return dualTheme(
+      "bg-emerald-100 text-emerald-800 border-emerald-300",
+      "dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30",
+    );
   }
-  if (s === "running" || s === "downloading") return "bg-sky-500/15 text-sky-400 border-sky-500/30";
-  if (s === "awaiting_user" || s === "deferred") return "bg-amber-500/15 text-amber-400 border-amber-500/30";
-  return "bg-white/5 text-white/60 border-white/10";
+  if (s === "failed" || s === "timed_out" || s === "rejected" || s === "user_rejected") {
+    return dualTheme(
+      "bg-red-100 text-red-800 border-red-300",
+      "dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30",
+    );
+  }
+  if (s === "running" || s === "downloading") {
+    return dualTheme(
+      "bg-sky-100 text-sky-800 border-sky-300",
+      "dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/30",
+    );
+  }
+  if (s === "awaiting_user" || s === "deferred") {
+    return dualTheme(
+      "bg-amber-100 text-amber-900 border-amber-300",
+      "dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/30",
+    );
+  }
+  return dualTheme(
+    "bg-slate-100 text-slate-700 border-slate-300",
+    "dark:bg-white/5 dark:text-white/60 dark:border-white/10",
+  );
 }
 
 /** Text color for job status in compact list rows (matches jobStatusClass badge text). */
 export function jobStatusTextClass(status: string): string {
   const s = String(status || "").toLowerCase();
-  if (s === "succeeded") return "text-emerald-400";
-  if (s === "failed" || s === "timed_out" || s === "rejected" || s === "user_rejected") return "text-red-400";
-  if (s === "running" || s === "downloading") return "text-sky-400";
-  if (s === "awaiting_user" || s === "deferred") return "text-amber-400";
-  return "text-white/60";
+  if (s === "succeeded") return dualTheme("text-emerald-700", "dark:text-emerald-400");
+  if (s === "failed" || s === "timed_out" || s === "rejected" || s === "user_rejected") {
+    return dualTheme("text-red-700", "dark:text-red-400");
+  }
+  if (s === "running" || s === "downloading") return dualTheme("text-sky-700", "dark:text-sky-400");
+  if (s === "awaiting_user" || s === "deferred") return dualTheme("text-amber-800", "dark:text-amber-400");
+  return dualTheme("text-slate-600", "dark:text-white/60");
 }
 
 /** Dot indicator for job status in compact list rows (matches jobStatusClass badge text). */
 export function jobStatusDotClass(status: string): string {
   const s = String(status || "").toLowerCase();
-  if (s === "succeeded") return "bg-emerald-400";
-  if (s === "failed" || s === "timed_out" || s === "rejected" || s === "user_rejected") return "bg-red-500";
-  if (s === "running" || s === "downloading") return "bg-sky-400";
-  if (s === "awaiting_user" || s === "deferred") return "bg-amber-400";
-  return "bg-white/40";
+  if (s === "succeeded") return "bg-emerald-600 dark:bg-emerald-400";
+  if (s === "failed" || s === "timed_out" || s === "rejected" || s === "user_rejected") {
+    return "bg-red-600 dark:bg-red-500";
+  }
+  if (s === "running" || s === "downloading") return "bg-sky-600 dark:bg-sky-400";
+  if (s === "awaiting_user" || s === "deferred") return "bg-amber-600 dark:bg-amber-400";
+  return "bg-slate-400 dark:bg-white/40";
 }

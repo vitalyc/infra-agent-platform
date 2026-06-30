@@ -4,6 +4,7 @@ set -euo pipefail
 
 PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENT_SERVICE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"
+AGENT_UI_ROOT="$(cd "$AGENT_SERVICE_ROOT/../agent-ui" && pwd)"
 SCRIPTS_DIR="$PACKAGE_DIR/scripts"
 DIST_DIR="$AGENT_SERVICE_ROOT/dist"
 STAGING="$DIST_DIR/.package-staging"
@@ -23,6 +24,10 @@ if [[ ! -d "$SCRIPTS_DIR" ]]; then
   echo "Package scripts not found at $SCRIPTS_DIR" >&2
   exit 1
 fi
+if [[ ! -f "$AGENT_UI_ROOT/package.json" ]]; then
+  echo "agent-ui not found at $AGENT_UI_ROOT" >&2
+  exit 1
+fi
 
 cleanup_package_build_temp
 mkdir -p "$STAGING/agent-service" "$DIST_DIR"
@@ -36,6 +41,13 @@ rsync -a \
   --exclude .npmrc \
   --exclude '*.log' \
   "$SOURCE_DIR/" "$STAGING/agent-service/"
+
+echo "==> Stage agent-ui (Windows install)"
+rsync -a \
+  --exclude node_modules \
+  --exclude .env \
+  --exclude '*.log' \
+  "$AGENT_UI_ROOT/" "$STAGING/agent-ui/"
 
 cp "$SCRIPTS_DIR/install.sh" "$STAGING/install.sh"
 cp "$SCRIPTS_DIR/install.ps1" "$STAGING/install.ps1"

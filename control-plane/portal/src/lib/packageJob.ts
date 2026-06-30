@@ -5,6 +5,7 @@ import {
   fetchPackages,
   type PackageArtifactMeta,
   type PackageCommand,
+  type PackageListItem,
 } from "../api/client";
 
 export type PackageCommandOption = {
@@ -14,10 +15,28 @@ export type PackageCommandOption = {
   artifact_path_suffix_template: string;
   command_ref: string;
   entry_relative_path: string;
+  package_version: string | null;
   sha256: string;
   size_bytes: number | null;
   disruptive: boolean;
+  display_name?: string;
+  approval_title?: string | null;
+  approval_description?: string | null;
 };
+
+export function formatPackageVersionLabel(version: string | null | undefined): string {
+  const v = String(version || "").trim();
+  return v ? ` (v${v})` : "";
+}
+
+export function formatPackageCommandOptionLabel(row: PackageCommandOption): string {
+  return `${row.command_ref}${formatPackageVersionLabel(row.package_version)} ← ${row.entry_relative_path}`;
+}
+
+export function formatPackageListItemLabel(pkg: PackageListItem): string {
+  const version = formatPackageVersionLabel(pkg.package_version);
+  return `${pkg.package_key}${version}`;
+}
 
 export function entryKindFromPath(rel: string): string {
   const dot = rel.lastIndexOf(".");
@@ -28,29 +47,59 @@ export function entryKindFromPath(rel: string): string {
   return "exe";
 }
 
-function buildArtifactUrl(
-  host: string,
-  choice: PackageCommandOption,
-  hostPlatform: string,
-): string {
-  const base = window.location.origin;
+function buildArtifactUrlSuffixTemplate(choice: PackageCommandOption, hostPlatform: string): string {
   if (choice.artifact_path_suffix_template) {
-    return base + choice.artifact_path_suffix_template.replace("{agent_id}", encodeURIComponent(host));
+    return choice.artifact_path_suffix_template;
   }
   if (choice.catalog_scope === "platform") {
     const plat = choice.platform || hostPlatform;
     return (
-      `${base}/api/v1/agents/${encodeURIComponent(host)}/command-bundles/` +
+      `/api/v1/agents/{agent_id}/command-bundles/` +
       `${encodeURIComponent(plat)}/${encodeURIComponent(choice.package_key)}.zip`
     );
   }
-  return `${base}/api/v1/agents/${encodeURIComponent(host)}/command-bundles/${encodeURIComponent(choice.package_key)}.zip`;
+  return `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(choice.package_key)}.zip`;
 }
+
+/** Single-host jobs resolve {agent_id}; multi-host jobs keep the placeholder for each agent at download time. */
+function buildArtifactUrlForJob(
+  hosts: string[],
+  choice: PackageCommandOption,
+  hostPlatform: string,
+): string {
+  const base = window.location.origin;
+  const suffix = buildArtifactUrlSuffixTemplate(choice, hostPlatform);
+  if (hosts.length === 1) {
+    return base + suffix.replace("{agent_id}", encodeURIComponent(hosts[0]));
+  }
+  return base + suffix;
+}
+
+function resolvePackageVersion(
+  pkg: PackageListItem,
+  commands: PackageCommandsResponseLike,
+  artifact: PackageArtifactMeta,
+): string | null {
+  const fromCommands = String(commands.package_version || "").trim();
+  if (fromCommands) return fromCommands;
+  const fromArtifact = String(artifact.package_version || "").trim();
+  if (fromArtifact) return fromArtifact;
+  const fromList = String(pkg.package_version || "").trim();
+  return fromList || null;
+}
+
+type PackageCommandsResponseLike = {
+  package_version?: string | null;
+};
 
 export async function loadPackageCommandOptions(
   agentId: string,
   hostPlatform: string,
-): Promise<{ catalogPlatform: string | null; options: PackageCommandOption[] }> {
+): Promise<{
+  catalogPlatform: string | null;
+  packages: PackageListItem[];
+  options: PackageCommandOption[];
+}> {
   const pdata = await fetchPackages(agentId);
   const catalogPlatform = pdata.platform || hostPlatform || null;
   const packages = Array.isArray(pdata.packages) ? pdata.packages : [];
@@ -64,6 +113,7 @@ export async function loadPackageCommandOptions(
       fetchPackageCommands(key, catalogPlatform, agentId),
       fetchPackageArtifactMeta(key, catalogPlatform, agentId),
     ]);
+    const packageVersion = resolvePackageVersion(p, cdata, mdata);
     const cmds = Array.isArray(cdata.commands) ? cdata.commands : [];
     for (const cmd of cmds as PackageCommand[]) {
       if (!cmd?.command_ref || !cmd.entry_relative_path) continue;
@@ -76,31 +126,47 @@ export async function loadPackageCommandOptions(
           : "",
         command_ref: String(cmd.command_ref),
         entry_relative_path: String(cmd.entry_relative_path),
+        package_version: packageVersion,
         sha256: String(mdata.sha256 || ""),
         size_bytes: mdata.size_bytes != null ? Number(mdata.size_bytes) : null,
         disruptive: Boolean(cmd.disruptive),
+        display_name: cmd.display_name ? String(cmd.display_name) : undefined,
+        approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
+        approval_description: cmd.approval_description ? String(cmd.approval_description) : null,
       });
     }
   }
 
-  return { catalogPlatform, options: rows };
+  return { catalogPlatform, packages: zipPackages, options: rows };
 }
 
 export async function queuePackageCommandJob(opts: {
-  host: string;
+  hosts: string[];
   hostPlatform: string;
   choice: PackageCommandOption;
   requireUserApproval: boolean;
 }): Promise<string> {
-  const { host, hostPlatform, choice, requireUserApproval } = opts;
-  const artifactUrl = buildArtifactUrl(host, choice, hostPlatform);
+  const { hosts, hostPlatform, choice, requireUserApproval } = opts;
+  const agentIds = hosts.map((h) => String(h || "").trim()).filter(Boolean);
+  if (!agentIds.length) throw new Error("No target hosts selected.");
+  const artifactUrl = buildArtifactUrlForJob(agentIds, choice, hostPlatform);
+  const packageVersion = choice.package_version ? String(choice.package_version).trim() : null;
+  const approvalTitle =
+    (choice.approval_title && String(choice.approval_title).trim()) ||
+    (choice.display_name && String(choice.display_name).trim()) ||
+    choice.command_ref;
+  const approvalDescription =
+    choice.approval_description && String(choice.approval_description).trim()
+      ? String(choice.approval_description).trim()
+      : null;
   const body = {
     type: "package_command",
-    targets: { agent_ids: [host] },
+    targets: { agent_ids: agentIds },
     command_ref: choice.command_ref,
-    package_version: "catalog",
+    package_version: packageVersion,
     package: {
       package_key: choice.package_key,
+      package_version: packageVersion,
       artifact: {
         kind: "zip",
         url: artifactUrl,
@@ -112,7 +178,17 @@ export async function queuePackageCommandJob(opts: {
       relative_path: choice.entry_relative_path,
       kind: entryKindFromPath(choice.entry_relative_path),
     },
-    policy: { require_user_approval: requireUserApproval },
+    policy: requireUserApproval
+      ? {
+          require_user_approval: true,
+          user_approval_timeout_seconds: 600,
+          user_approval_auto_accept_on_timeout: true,
+          user_approval_prompt: {
+            title: approvalTitle,
+            ...(approvalDescription ? { description: approvalDescription } : {}),
+          },
+        }
+      : { require_user_approval: false },
     timeout_seconds: 300,
     disruptive: Boolean(choice.disruptive),
   };

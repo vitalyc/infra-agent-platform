@@ -73,7 +73,11 @@ class InMemoryInventoryStore {
     if (!rec || this._isExpired(rec, nowMs)) return { unknown: true };
 
     // Update limited fields; keep meta snapshot mostly last payload.
-    rec.meta = { ...rec.meta, ...payload };
+    const next = { ...rec.meta, ...payload };
+    if (payload.meta && typeof payload.meta === "object" && rec.meta?.meta && typeof rec.meta.meta === "object") {
+      next.meta = { ...rec.meta.meta, ...payload.meta };
+    }
+    rec.meta = next;
     rec.pid = payload.pid || rec.pid;
     rec.version = payload.version || rec.version;
     rec.updatedAtMs = nowMs;

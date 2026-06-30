@@ -65,49 +65,45 @@ function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now()) {
   return fresh ? "live" : "dead";
 }
 
-function hostProducts(rec) {
+function ec2InstanceTags(hostFacts) {
+  const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
+  if (ec2.tags_available === false) return {};
+  const tags = ec2.tags && typeof ec2.tags === "object" ? ec2.tags : {};
+  return { ...tags };
+}
+
+function effectiveHostTags(rec) {
+  const operatorTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const ec2Tags = ec2InstanceTags(rec.host_facts);
+  return { ...ec2Tags, ...operatorTags };
+}
+
+const HOST_PRODUCT_TAG_KEYS = ["app", "tgi-portal-service"];
+
+function hostProductsFromTags(hostTags) {
+  const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
   const products = new Set();
-  let hasUnassigned = false;
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
-  if (hostTags.product) products.add(String(hostTags.product));
-  const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-  for (const s of services) {
-    const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
-    const group = s.group && typeof s.group === "object" ? s.group : {};
-    let found = false;
-    if (tags.product) {
-      products.add(String(tags.product));
-      found = true;
-    }
-    if (group.product) {
-      products.add(String(group.product));
-      found = true;
-    }
-    if (!found) hasUnassigned = true;
+  for (const key of HOST_PRODUCT_TAG_KEYS) {
+    if (ht[key] != null && String(ht[key]).trim()) products.add(String(ht[key]));
   }
-  if (!services.length && !hostTags.product) hasUnassigned = true;
-  if (hasUnassigned) products.add("unassigned");
+  if (!products.size) products.add("unassigned");
   return Array.from(products);
 }
 
+function hostEnvironmentsFromTags(hostTags) {
+  const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
+  if (ht.environment != null && String(ht.environment).trim()) return [String(ht.environment)];
+  return ["unassigned"];
+}
+
+function hostProducts(rec) {
+  return hostProductsFromTags(effectiveHostTags(rec));
+}
+
 function hostEnvironments(rec) {
-  const envs = new Set();
-  let hasUnassigned = false;
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
-  const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-  if (!services.length) {
-    if (hostTags.environment) envs.add(String(hostTags.environment));
-    else hasUnassigned = true;
-  } else {
-    for (const s of services) {
-      const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
-      const env = resolveEnvironment(hostTags, tags);
-      if (env) envs.add(env);
-      else hasUnassigned = true;
-    }
-  }
-  if (hasUnassigned) envs.add("unassigned");
-  return Array.from(envs);
+  return hostEnvironmentsFromTags(effectiveHostTags(rec));
 }
 
 function buildHostListItem(rec, opts) {
@@ -122,7 +118,7 @@ function buildHostListItem(rec, opts) {
     agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
-    tags: rec.tags && typeof rec.tags === "object" ? rec.tags : {},
+    tags: effectiveHostTags(rec),
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
     gpu: null,
     service_counts: serviceCounts(services),
@@ -157,7 +153,7 @@ function resolveEnvironment(hostTags, serviceTags) {
 
 function buildServiceListItem(rec, service) {
   const s = service || {};
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const hostTags = effectiveHostTags(rec);
   const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
   const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
   return {
@@ -177,6 +173,8 @@ function buildServiceListItem(rec, service) {
     config_files: Array.isArray(s.config_files) ? s.config_files : [],
     log_targets: Array.isArray(s.log_targets) ? s.log_targets : [],
     safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
+    cognito_pools: Array.isArray(s.cognito_pools) ? s.cognito_pools : null,
+    cognito_pools_error: s.cognito_pools_error || null,
     status: s.status || "unknown",
     heartbeat: s.last_seen_at || null,
     missing_since_at: s.missing_since_at || null,
@@ -195,6 +193,7 @@ module.exports = {
   displayHostname,
   hostMetrics,
   touchMetricsPeaks,
+  effectiveHostTags,
   buildHostListItem,
   buildHostDetail,
   buildHostServiceRow,

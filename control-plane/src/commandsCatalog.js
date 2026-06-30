@@ -95,7 +95,7 @@ function filterCommandsForPlatform(commands, platformKey) {
   return commands.filter((c) => commandsPlatform.entryMatchesPlatform(c.entry_relative_path, platformKey));
 }
 
-function listCommandsFromManifest(zip, packageKey, platformKey) {
+function readManifestMeta(zip, packageKey) {
   const ent = zip.getEntry("commands.json");
   if (!ent || ent.isDirectory) return null;
   let manifest;
@@ -106,9 +106,24 @@ function listCommandsFromManifest(zip, packageKey, platformKey) {
   }
   if (!manifest || manifest.schema_version !== 1) return null;
   if (String(manifest.package_key || "") !== packageKey) return null;
-  if (!Array.isArray(manifest.commands) || manifest.commands.length === 0) return null;
+  const package_version = String(manifest.package_version || "").trim() || null;
+  return { manifest, package_version };
+}
+
+function packageVersionFromZipArchive(zip, packageKey) {
+  const meta = readManifestMeta(zip, packageKey);
+  return meta ? meta.package_version : null;
+}
+
+function packageVersionFromZipBuffer(buf, packageKey) {
+  return packageVersionFromZipArchive(new AdmZip(buf), packageKey);
+}
+
+function listCommandsFromManifest(zip, packageKey, platformKey) {
+  const meta = readManifestMeta(zip, packageKey);
+  if (!meta || !Array.isArray(meta.manifest.commands) || meta.manifest.commands.length === 0) return null;
   const out = [];
-  for (const cmd of manifest.commands) {
+  for (const cmd of meta.manifest.commands) {
     if (!cmd || !cmd.command_ref || !cmd.entry_relative) continue;
     const rel = String(cmd.entry_relative).replace(/\\/g, "/");
     if (rel.includes("..") || rel.startsWith("/")) continue;
@@ -116,6 +131,8 @@ function listCommandsFromManifest(zip, packageKey, platformKey) {
     out.push({
       command_ref: String(cmd.command_ref),
       display_name: cmd.display_name ? String(cmd.display_name) : String(cmd.command_ref),
+      approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
+      approval_description: cmd.approval_description ? String(cmd.approval_description) : null,
       entry_relative_path: rel,
       disruptive: cmd.disruptive !== false,
     });
@@ -189,11 +206,13 @@ function listCrossPlatformPackages(commandsRoot, platformKey) {
   const out = [];
   for (const pkg of zips) {
     if (pkg.kind !== "zip") continue;
-    const cmds = listCommandsInZip(pkg.path, pkg.package_key, platformKey);
+    const zip = new AdmZip(pkg.path);
+    const cmds = listCommandsInZipArchive(zip, pkg.package_key, platformKey);
     if (!cmds.length) continue;
     out.push({
       ...pkg,
       platform: platformKey || null,
+      package_version: packageVersionFromZipArchive(zip, pkg.package_key),
       install_entries: cmds.map((c) => c.entry_relative_path),
     });
   }
@@ -216,11 +235,13 @@ function listPackagesForPlatform(commandsRoot, platformKey) {
           byKey.set(pkg.package_key, { ...pkg, platform: platformKey });
           continue;
         }
-        const cmds = listCommandsInZip(pkg.path, pkg.package_key, platformKey);
+        const zip = new AdmZip(pkg.path);
+        const cmds = listCommandsInZipArchive(zip, pkg.package_key, platformKey);
         if (!cmds.length) continue;
         byKey.set(pkg.package_key, {
           ...pkg,
           platform: platformKey,
+          package_version: packageVersionFromZipArchive(zip, pkg.package_key),
           install_entries: cmds.map((c) => c.entry_relative_path),
         });
       }
@@ -234,6 +255,8 @@ function getPackageCommands(commandsRoot, packageKey, platformKey) {
   const resolved = resolvePackageZipPath(commandsRoot, packageKey, platformKey);
   if (resolved) {
     const st = fs.statSync(resolved.zipPath);
+    const zip = new AdmZip(resolved.zipPath);
+    const commands = listCommandsInZipArchive(zip, packageKey, platformKey);
     return {
       kind: "zip",
       zipPath: resolved.zipPath,
@@ -242,7 +265,8 @@ function getPackageCommands(commandsRoot, packageKey, platformKey) {
       sha256: sha256File(resolved.zipPath),
       size_bytes: st.size,
       platform: platformKey || null,
-      commands: listCommandsInZip(resolved.zipPath, packageKey, platformKey),
+      package_version: packageVersionFromZipArchive(zip, packageKey),
+      commands,
     };
   }
   const platformDir = platformKey
@@ -282,6 +306,7 @@ module.exports = {
   listCommandsInZip,
   listCommandsInZipBuffer,
   listCommandsInZipArchive,
+  packageVersionFromZipBuffer,
   isSafePackageKey,
   filterCommandsForPlatform,
 };

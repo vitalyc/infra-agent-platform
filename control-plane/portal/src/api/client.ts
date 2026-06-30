@@ -62,6 +62,8 @@ export type ServiceListItem = {
   config_files: string[];
   log_targets: unknown[];
   safe_config: Record<string, unknown>;
+  cognito_pools?: unknown[] | null;
+  cognito_pools_error?: string | null;
   status: string;
   heartbeat: string | null;
   missing_since_at: string | null;
@@ -112,6 +114,7 @@ export type PackageListItem = {
   kind: string;
   platform?: string | null;
   catalog_scope?: string | null;
+  package_version?: string | null;
   install_entries?: string[];
 };
 
@@ -128,6 +131,9 @@ export type PackagesResponse = {
 export type PackageCommand = {
   command_ref: string;
   entry_relative_path: string;
+  display_name?: string;
+  approval_title?: string | null;
+  approval_description?: string | null;
   disruptive?: boolean;
 };
 
@@ -136,6 +142,7 @@ export type PackageCommandsResponse = {
   platform?: string | null;
   catalog_scope?: string | null;
   kind?: string;
+  package_version?: string | null;
   commands: PackageCommand[];
 };
 
@@ -144,6 +151,7 @@ export type PackageArtifactMeta = {
   platform?: string | null;
   catalog_scope?: string | null;
   kind?: string;
+  package_version?: string | null;
   sha256?: string;
   size_bytes?: number | null;
   artifact_path_suffix_template?: string;
@@ -278,6 +286,23 @@ export function createPackageJob(body: Record<string, unknown>) {
   });
 }
 
+export function createPm2ServiceActionJob(opts: {
+  agentId: string;
+  serviceType: string;
+  instanceKey: string;
+  action: "restart" | "stop";
+}) {
+  return createPackageJob({
+    type: "pm2_service_action",
+    action: opts.action,
+    targets: { agent_ids: [opts.agentId] },
+    scope: {
+      service_type: opts.serviceType,
+      instance_key: opts.instanceKey,
+    },
+  });
+}
+
 export function saveHostsView(payload: Partial<HostsView>) {
   return apiFetch<{ view: HostsView }>("/api/v1/ui/views", {
     method: "POST",
@@ -348,6 +373,13 @@ export function deleteServiceInstance(agentId: string, serviceType: string, inst
   });
 }
 
+export function deleteAgent(agentId: string) {
+  return apiFetch<{ agent_id: string; deleted: boolean; deleted_at: string }>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export type LogFileEntry = {
   basename: string;
   key: string;
@@ -411,4 +443,29 @@ export function fetchLogContent(
   return apiFetch<LogContentResponse>(
     `/api/v1/agents/${encodeURIComponent(agentId)}/services/logs?${q}`,
   );
+}
+
+export type HostLogType = "host_events" | "file_upload" | "server";
+
+export type HostLogTextResponse = {
+  type: string;
+  agent_id: string | null;
+  mode: string;
+  lines: number;
+  content: string;
+  server_time: string;
+};
+
+export function fetchHostLogText(
+  agentId: string,
+  opts: { type?: HostLogType; mode?: "tail" | "full"; lines?: number } = {},
+) {
+  const q = new URLSearchParams({
+    type: opts.type || "host_events",
+    mode: opts.mode || "tail",
+    lines: String(opts.lines ?? 200),
+    format: "json",
+    agent_id: agentId,
+  });
+  return apiFetch<HostLogTextResponse>(`/api/v1/log-text?${q}`);
 }
