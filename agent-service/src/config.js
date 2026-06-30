@@ -17,6 +17,12 @@ module.exports = loadConfig(process.env, {
   PROCESS_DISCOVERY_POLL_MS: t.int().default(5000),
   PROCESS_DISCOVERY_DEBUG: t.string().default("off"),
 
+  PM2_DISCOVERY_ENABLED: t.bool().default(true),
+  PM2_DISCOVERY_POLL_MS: t.int().default(10_000),
+  PM2_DISCOVERY_EXCLUDE: t.string().default("infra-agent-service"),
+  PM2_DISCOVERY_DEBUG: t.bool().default(false),
+  SERVICE_CONFIG_DIR: t.string().optional(),
+
   CONTROL_PLANE_BASE_URL: t.string().optional(),
   CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().optional().secret(),
   CONTROL_PLANE_TIMEOUT_MS: t.int().default(3000),

@@ -27,7 +27,7 @@ $UiLauncherDir = Join-Path $NewDir "$UiDir\launcher"
 
 Write-Host "Installing $AppName + $UiDir $ReleaseVersion -> $NewDir"
 
-New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs"), (Join-Path $SharedDir "jobs") | Out-Null
+New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs"), (Join-Path $SharedDir "jobs"), (Join-Path $SharedDir "service-config") | Out-Null
 
 $envFile = Join-Path $SharedDir ".env"
 if (-not (Test-Path -LiteralPath $envFile)) {

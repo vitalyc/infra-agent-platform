@@ -1,28 +1,5 @@
 const { spawn } = require("child_process");
-const fs = require("fs");
-const path = require("path");
-
-const PM2_WIN_BIN_DIR = "C:\\pm2\\npm";
-const PM2_WIN_HOME = "C:\\pm2\\home";
-
-function resolvePm2Cmd() {
-  if (process.platform === "win32") {
-    const cmd = path.join(PM2_WIN_BIN_DIR, "pm2.cmd");
-    if (fs.existsSync(cmd)) return cmd;
-  }
-  return "pm2";
-}
-
-function buildPm2Env() {
-  const env = { ...process.env };
-  if (process.platform === "win32") {
-    if (env.Path && !env.Path.includes(PM2_WIN_BIN_DIR)) {
-      env.Path = `${PM2_WIN_BIN_DIR};${env.Path}`;
-    }
-    env.PM2_HOME = PM2_WIN_HOME;
-  }
-  return env;
-}
+const { resolvePm2Cmd, buildPm2Env } = require("./pm2Client");
 
 async function postJson(requestJson, url, token, body, timeoutMs) {
   return requestJson("POST", url, token, body, timeoutMs);
