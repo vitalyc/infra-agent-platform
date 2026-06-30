@@ -45,6 +45,16 @@
             "maxLength": 256,
             "description": "Optional operator-facing label; defaults to command_ref."
           },
+          "approval_title": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional title shown in agent-ui when user approval is required; defaults to display_name or command_ref."
+          },
+          "approval_description": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Optional longer description shown in agent-ui approval prompt."
+          },
           "entry_relative": {
             "type": "string",
             "minLength": 1,

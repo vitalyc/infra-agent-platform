@@ -69,6 +69,49 @@
     }
   }
 
+  function formatCountdown(seconds) {
+    const s = Math.max(0, Number(seconds) || 0);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ":" + String(r).padStart(2, "0");
+  }
+
+  function formatCountdownFromIso(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return "—";
+    return formatCountdown(Math.ceil((t - Date.now()) / 1000));
+  }
+
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let countdownTimer = null;
+
+  function syncCountdownTimer() {
+    const els = document.querySelectorAll(".ui-auto-accept-countdown");
+    if (!els.length) {
+      if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+      return;
+    }
+    els.forEach((el) => {
+      const until = el.getAttribute("data-until");
+      const autoAccept = el.getAttribute("data-auto-accept") !== "0";
+      if (!until) return;
+      const remaining = Math.max(0, Math.ceil((Date.parse(until) - Date.now()) / 1000));
+      const strong = el.querySelector("strong");
+      if (strong) strong.textContent = formatCountdown(remaining);
+      if (remaining <= 0 && strong) {
+        strong.textContent = autoAccept ? "now…" : "expired";
+      }
+    });
+  }
+
+  function ensureCountdownTimer() {
+    if (countdownTimer) return;
+    countdownTimer = setInterval(syncCountdownTimer, 1000);
+  }
+
   async function refresh() {
     if (statusEl) statusEl.textContent = "Loading…";
     try {
@@ -143,18 +186,41 @@
               .map((a) => {
                 const id = esc(a.id);
                 const summary = esc(a.summary || "").replace(/\n/g, "<br/>");
+                const description = a.description ? esc(a.description) : "";
+                const autoAccept = a.auto_accept_on_timeout !== false;
+                const until = a.auto_accept_at || "";
+                const countdownLabel = autoAccept ? "Auto-accept in" : "Expires in";
+                const countdownHint = autoAccept
+                  ? "If you do not respond, this task will run automatically."
+                  : "If you do not respond, this task will fail on the control plane.";
                 return (
                   '<div class="card mb-2">' +
                   '<div class="card-body py-2">' +
-                  '<div class="fw-semibold small">' +
+                  '<div class="fw-semibold">' +
                   esc(a.title || "Pending action") +
                   "</div>" +
+                  (description
+                    ? '<div class="small mb-2 mt-1">' + description + "</div>"
+                    : "") +
+                  (until
+                    ? '<div class="alert alert-warning py-2 small mb-2 ui-auto-accept-countdown" data-until="' +
+                      esc(until) +
+                      '" data-auto-accept="' +
+                      (autoAccept ? "1" : "0") +
+                      '">' +
+                      esc(countdownLabel) +
+                      ' <strong class="text-dark">' +
+                      esc(formatCountdownFromIso(until)) +
+                      "</strong><br/>" +
+                      esc(countdownHint) +
+                      "</div>"
+                    : "") +
                   '<div class="small text-muted mb-1">id=' +
                   id +
                   " · job=" +
                   esc(a.job_id) +
                   "</div>" +
-                  '<div class="small mb-2">' +
+                  '<div class="small mb-2 text-muted">' +
                   summary +
                   "</div>" +
                   '<div class="d-flex flex-wrap gap-1">' +
@@ -210,6 +276,9 @@
       }
 
       root.innerHTML = parts.join("");
+
+      if (actions.length) ensureCountdownTimer();
+      syncCountdownTimer();
 
       if (statusEl) {
         if (snoozedUntil && totalBacklog > 0) {

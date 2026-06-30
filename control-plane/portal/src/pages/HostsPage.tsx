@@ -30,8 +30,6 @@ import {
 
   fetchHosts,
 
-  fetchServices,
-
   saveHostsView,
 
   updateHostsView,
@@ -45,6 +43,7 @@ import {
 import { ActionMenu, type ActionMenuItem } from "../components/ActionMenu";
 import { EnvChip } from "../components/EnvChip";
 import { ExpandedHostPanel } from "../components/ExpandedHostPanel";
+import { PackageJobModal } from "../components/PackageJobModal";
 
 import {
 
@@ -72,7 +71,6 @@ import {
 
 import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent, memPeakPercent } from "../lib/hostUi";
 
-import { enrichHostsFromServices } from "../lib/hostInventory";
 import { hostMatchesPortalEnvFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
 import { usePageTitle } from "../lib/pageTitle";
@@ -467,11 +465,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() =>
-
-    visibilityFromColumnIds(view.columns),
-
-  );
+  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() => visibilityFromColumnIds(view.columns));
 
   const [search, setSearch] = useState("");
 
@@ -482,6 +476,10 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
   const [showSaveAs, setShowSaveAs] = useState(false);
 
   const [showColumns, setShowColumns] = useState(false);
+
+  const [packageJobHosts, setPackageJobHosts] = useState<HostListItem[] | null>(null);
+
+  const [focusJob, setFocusJob] = useState<{ agentId: string; jobId: string } | null>(null);
 
   const [saveTitle, setSaveTitle] = useState("");
 
@@ -507,9 +505,9 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
     try {
 
-      const [hostsResp, servicesResp] = await Promise.all([fetchHosts(), fetchServices()]);
+      const hostsResp = await fetchHosts();
 
-      setHosts(enrichHostsFromServices(hostsResp.hosts, servicesResp.services));
+      setHosts(hostsResp.hosts);
 
       setError(null);
 
@@ -579,6 +577,20 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
       const n = new Set(prev);
       if (n.has(id)) n.delete(id);
       else n.add(id);
+      return n;
+    });
+  }, []);
+
+  const handleHostInvalidated = useCallback((agentId: string) => {
+    setHosts((prev) => prev.filter((h) => h.agent_id !== agentId));
+    setExpandedIds((prev) => {
+      const n = new Set(prev);
+      n.delete(agentId);
+      return n;
+    });
+    setRowSelection((prev) => {
+      const n = new Set(prev);
+      n.delete(agentId);
       return n;
     });
   }, []);
@@ -806,9 +818,18 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
             type="button"
 
-            disabled
+            disabled={rowSelection.size === 0}
 
-            title="Select hosts to deploy"
+            title={
+              rowSelection.size === 0
+                ? "Select hosts to deploy the same package command"
+                : `Deploy package to ${rowSelection.size} selected host(s)`
+            }
+
+            onClick={() => {
+              const selected = filteredHosts.filter((h) => rowSelection.has(h.agent_id));
+              if (selected.length) setPackageJobHosts(selected);
+            }}
 
             className={cn(
 
@@ -816,7 +837,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
               rowSelection.size > 0
 
-                ? "bg-primary/20 border-primary/40 text-primary"
+                ? "bg-primary/20 border-primary/40 text-primary hover:bg-primary/30 cursor-pointer"
 
                 : "bg-muted/20 border-border/50 text-muted-foreground/40 cursor-not-allowed",
 
@@ -1067,6 +1088,12 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                             defaultTab={view.expandedRow?.defaultTab === "jobs" ? "jobs" : "services"}
 
+                            focusJobId={focusJob?.agentId === agentId ? focusJob.jobId : undefined}
+
+                            onOpenPackageJob={() => setPackageJobHosts([row.original])}
+
+                            onInvalidated={() => handleHostInvalidated(agentId)}
+
                           />
 
                         </td>
@@ -1181,6 +1208,21 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
         </Modal>
 
+      )}
+
+      {packageJobHosts && packageJobHosts.length > 0 && (
+        <PackageJobModal
+          hosts={packageJobHosts}
+          onClose={() => setPackageJobHosts(null)}
+          onQueued={(agentIds, jobId) => {
+            setFocusJob({ agentId: agentIds[0], jobId });
+            setExpandedIds((prev) => {
+              const next = new Set(prev);
+              for (const id of agentIds) next.add(id);
+              return next;
+            });
+          }}
+        />
       )}
 
     </div>

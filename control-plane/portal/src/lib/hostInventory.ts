@@ -1,46 +1,29 @@
-import type { HostListItem, ServiceListItem } from "../api/client";
-import { normalizeEnvForFilter, normalizeProductForFilter } from "./inventoryLabels";
-import { serviceProduct } from "./serviceProduct";
+import type { HostListItem } from "../api/client";
+import { UNASSIGNED, normalizeEnvForFilter, normalizeProductForFilter } from "./inventoryLabels";
 
-type HostInventory = {
-  environments: Set<string>;
-  products: Set<string>;
-};
+/** Host tag keys that contribute to the top-level Product filter on the Hosts tab. */
+export const HOST_PRODUCT_TAG_KEYS = ["app", "tgi-portal-service"] as const;
 
-function inventoryFromServices(services: ServiceListItem[]): Map<string, HostInventory> {
-  const byHost = new Map<string, HostInventory>();
-  for (const s of services) {
-    let inv = byHost.get(s.host);
-    if (!inv) {
-      inv = { environments: new Set(), products: new Set() };
-      byHost.set(s.host, inv);
-    }
-    inv.environments.add(normalizeEnvForFilter(s.environment));
-    inv.products.add(normalizeProductForFilter(serviceProduct(s)));
-  }
-  return byHost;
+function hostTagRecord(host: HostListItem): Record<string, unknown> {
+  return host.tags && typeof host.tags === "object" ? host.tags : {};
 }
 
-/** Union host environments/products with live service inventory (for filtering). */
-export function enrichHostsFromServices(hosts: HostListItem[], services: ServiceListItem[]): HostListItem[] {
-  const byHost = inventoryFromServices(services);
-  return hosts.map((host) => {
-    const inv = byHost.get(host.agent_id);
-    if (!inv) return host;
-    const environments = new Set([...(host.environments || []), ...inv.environments]);
-    const products = new Set([...(host.products || []), ...inv.products]);
-    return {
-      ...host,
-      environments: [...environments],
-      products: [...products],
-    };
-  });
-}
-
+/** Environment values for host top-level filtering (`tags.environment`). */
 export function hostEnvironmentsForFilter(host: HostListItem): string[] {
-  return host.environments || [];
+  const tags = hostTagRecord(host);
+  return [normalizeEnvForFilter(tags.environment as string | undefined)];
 }
 
+/** Product values for host top-level filtering (`tags.app`, `tags.tgi-portal-service`). */
 export function hostProductsForFilter(host: HostListItem): string[] {
-  return host.products || [];
+  const tags = hostTagRecord(host);
+  const values: string[] = [];
+  for (const key of HOST_PRODUCT_TAG_KEYS) {
+    const raw = tags[key];
+    if (raw != null && String(raw).trim()) {
+      values.push(normalizeProductForFilter(String(raw)));
+    }
+  }
+  if (!values.length) values.push(UNASSIGNED);
+  return values;
 }

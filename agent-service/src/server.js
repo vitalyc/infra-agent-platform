@@ -6,9 +6,15 @@ const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
+const { Pm2DiscoveryMonitor } = require("./pm2Discovery");
 const { runPackageCommandJob } = require("./packageCommandJobRunner");
+const { runPm2ServiceActionJob } = require("./pm2ServiceActionJobRunner");
+const { runServiceConfigUpdateJob } = require("./serviceConfigJobRunner");
+const { ServiceConfigStore } = require("./serviceConfigStore");
+const { applyServiceOverlay } = require("./inventoryMerge");
 const { LocalUiBridge } = require("./localUiBridge");
 const hostMetrics = require("./hostMetrics");
+const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -238,6 +244,17 @@ async function main() {
     pollMs: config.PROCESS_DISCOVERY_POLL_MS,
     debug: config.PROCESS_DISCOVERY_DEBUG,
   });
+  const serviceConfigStore = new ServiceConfigStore({
+    configDir: config.SERVICE_CONFIG_DIR ? String(config.SERVICE_CONFIG_DIR).trim() : null,
+  });
+  const pm2Discovery = new Pm2DiscoveryMonitor({
+    store,
+    agentId: resolvedAgentId,
+    enabled: config.PM2_DISCOVERY_ENABLED,
+    pollMs: config.PM2_DISCOVERY_POLL_MS,
+    excludeNames: config.PM2_DISCOVERY_EXCLUDE,
+    debug: config.PM2_DISCOVERY_DEBUG,
+  });
 
   const controlPlaneBaseUrl = String(config.CONTROL_PLANE_BASE_URL || "").trim().replace(/\/+$/, "");
   const controlPlaneBootstrapToken = String(config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN || "").trim() || null;
@@ -252,7 +269,8 @@ async function main() {
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
   let lastPackageJobIdleLogMs = 0;
-  async function pollPackageJobsTick() {
+  const SUPPORTED_ASSIGNMENT_TYPES = new Set(["package_command", "pm2_service_action", "service_config_update"]);
+  async function pollAgentJobsTick() {
     if (!controlPlaneBaseUrl || packageJobInFlight) return;
     packageJobInFlight = true;
     try {
@@ -266,32 +284,54 @@ async function main() {
       );
       if (data && data.control_token) controlToken = data.control_token;
       const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
-      const pkgJob = jobs.find((j) => j && j.type === "package_command");
-      if (!pkgJob) {
+      const pendingJob = jobs.find((j) => j && SUPPORTED_ASSIGNMENT_TYPES.has(String(j.type || "")));
+      if (!pendingJob) {
         const now = Date.now();
         if (now - lastPackageJobIdleLogMs > 60_000) {
           lastPackageJobIdleLogMs = now;
           // eslint-disable-next-line no-console
-          console.log("[package-jobs] poll: no queued package_command jobs for agent_id=" + agentId);
+          console.log("[agent-jobs] poll: no queued jobs for agent_id=" + agentId);
         }
         return;
       }
       // eslint-disable-next-line no-console
-      console.log("[package-jobs] picked job " + pkgJob.job_id + " ref=" + (pkgJob.command_ref || ""));
-      await runPackageCommandJob({
-        job: pkgJob,
-        agentId,
-        controlPlaneBaseUrl,
-        controlToken,
-        requestJson,
-        timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
-        localUiBridge,
-      });
+      console.log("[agent-jobs] picked job " + pendingJob.job_id + " type=" + (pendingJob.type || "") + " ref=" + (pendingJob.command_ref || ""));
+      if (pendingJob.type === "pm2_service_action") {
+        await runPm2ServiceActionJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
+        });
+      } else if (pendingJob.type === "service_config_update") {
+        await runServiceConfigUpdateJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
+          configStore: serviceConfigStore,
+        });
+      } else {
+        await runPackageCommandJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+          localUiBridge,
+          workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
+        });
+      }
       // eslint-disable-next-line no-console
-      console.log("[package-jobs] finished job " + pkgJob.job_id);
+      console.log("[agent-jobs] finished job " + pendingJob.job_id);
     } catch (e) {
       // eslint-disable-next-line no-console
-      console.error("[package-jobs]", e && e.message ? e.message : e);
+      console.error("[agent-jobs]", e && e.message ? e.message : e);
     } finally {
       packageJobInFlight = false;
     }
@@ -411,6 +451,7 @@ async function main() {
   }
 
   async function buildHeartbeatPayload() {
+    await serviceConfigStore.reload();
     const snapshot = store.getInventorySnapshot(Date.now());
     const pids = snapshot.map((x) => x.pid).filter((pid) => pid != null);
     const [hostFacts, systemMetrics, processMetricsByPid] = await Promise.all([
@@ -420,26 +461,28 @@ async function main() {
     ]);
 
     const serviceInstances = snapshot.map((x) => {
+      const overlay = serviceConfigStore.get(x.service_type, x.instance_key);
+      const mergedMeta = applyServiceOverlay(x.meta || {}, overlay);
       const processMetrics = hostMetrics.metricsForPid(processMetricsByPid, x.pid);
-      const appStartedAt = x.meta && x.meta.started_at ? x.meta.started_at : null;
+      const appStartedAt = mergedMeta.started_at ? mergedMeta.started_at : null;
+      const cognito = resolveCognitoPools(mergedMeta);
       return {
         service_type: x.service_type,
         instance_key: x.instance_key,
         version: x.version,
         pid: x.pid,
-        tags: x.meta && x.meta.tags && typeof x.meta.tags === "object" ? x.meta.tags : {},
-        group: x.meta && x.meta.group && typeof x.meta.group === "object" ? x.meta.group : undefined,
-        links: x.meta && Array.isArray(x.meta.links) ? x.meta.links : undefined,
-        counters: x.meta && x.meta.counters && typeof x.meta.counters === "object" ? x.meta.counters : {},
-        health: x.meta && x.meta.health && typeof x.meta.health === "object" ? x.meta.health : undefined,
-        install_root: x.meta && x.meta.install_root ? x.meta.install_root : null,
-        config_roots: x.meta && Array.isArray(x.meta.config_roots) ? x.meta.config_roots : [],
-        config_files: x.meta && Array.isArray(x.meta.config_files) ? x.meta.config_files : [],
-        log_targets: x.meta && Array.isArray(x.meta.log_targets) ? x.meta.log_targets : [],
-        safe_config:
-          x.meta && x.meta.safe_config && typeof x.meta.safe_config === "object"
-            ? x.meta.safe_config
-            : (x.meta && x.meta.meta && x.meta.meta.safe_config && typeof x.meta.meta.safe_config === "object" ? x.meta.meta.safe_config : {}),
+        tags: mergedMeta.tags && typeof mergedMeta.tags === "object" ? mergedMeta.tags : {},
+        group: mergedMeta.group && typeof mergedMeta.group === "object" ? mergedMeta.group : undefined,
+        links: Array.isArray(mergedMeta.links) ? mergedMeta.links : undefined,
+        counters: mergedMeta.counters && typeof mergedMeta.counters === "object" ? mergedMeta.counters : {},
+        health: mergedMeta.health && typeof mergedMeta.health === "object" ? mergedMeta.health : undefined,
+        install_root: mergedMeta.install_root ? mergedMeta.install_root : null,
+        config_roots: Array.isArray(mergedMeta.config_roots) ? mergedMeta.config_roots : [],
+        config_files: Array.isArray(mergedMeta.config_files) ? mergedMeta.config_files : [],
+        log_targets: Array.isArray(mergedMeta.log_targets) ? mergedMeta.log_targets : [],
+        safe_config: resolveSafeConfig(mergedMeta),
+        cognito_pools: cognito.cognito_pools,
+        cognito_pools_error: cognito.cognito_pools_error,
         last_started_at: processMetrics && processMetrics.started_at ? processMetrics.started_at : appStartedAt,
         process_metrics: processMetrics || undefined,
       };
@@ -751,11 +794,13 @@ async function main() {
   let packageJobTimer = null;
   if (controlPlaneBaseUrl && packageCommandJobPollMs > 0) {
     packageJobTimer = setInterval(() => {
-      pollPackageJobsTick().catch(() => {});
+      pollAgentJobsTick().catch(() => {});
     }, packageCommandJobPollMs);
-    pollPackageJobsTick().catch(() => {});
+    pollAgentJobsTick().catch(() => {});
   }
   processDiscovery.start();
+  pm2Discovery.start();
+  serviceConfigStore.reload().catch(() => {});
   // initial push attempt
   pushInventoryTick().catch(() => {});
 
@@ -777,6 +822,7 @@ async function main() {
     clearInterval(pushTimer);
     if (packageJobTimer) clearInterval(packageJobTimer);
     processDiscovery.stop();
+    pm2Discovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });
@@ -785,6 +831,7 @@ async function main() {
     clearInterval(pushTimer);
     if (packageJobTimer) clearInterval(packageJobTimer);
     processDiscovery.stop();
+    pm2Discovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
     server.close(() => process.exit(0));
   });

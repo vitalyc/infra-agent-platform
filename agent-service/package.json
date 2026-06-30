@@ -1,6 +1,6 @@
 {
   "name": "agent-service",
-  "version": "0.1.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Host agent runtime: local app register/heartbeat API and job runner (MVP scaffolding).",
   "main": "src/server.js",

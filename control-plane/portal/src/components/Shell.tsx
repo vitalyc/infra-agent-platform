@@ -16,6 +16,7 @@ import type { AuthSession, HostsView, ProductRegistryEntry, ServicesView } from 
 import { AppHeaderBar } from "./AppHeaderBar";
 import { PortalFilterProvider } from "../lib/portalFilters";
 import { PageTitleProvider } from "../lib/pageTitle";
+import { applyPortalTheme, getStoredPortalTheme, PORTAL_THEMES, type PortalThemeId } from "../lib/theme";
 import { cn } from "../lib/statusUi";
 
 type ShellProps = {
@@ -33,6 +34,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
   const [infraOpen, setInfraOpen] = useState(true);
   const [productsOpen, setProductsOpen] = useState(true);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [themeId, setThemeId] = useState<PortalThemeId>(() => getStoredPortalTheme());
   const userMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -59,8 +61,8 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
       >
         <div
           className={cn(
-            "flex items-center border-b border-sidebar-border h-12",
-            collapsed ? "justify-center" : "px-4 gap-2.5",
+            "flex items-center border-b border-sidebar-border py-2.5",
+            collapsed ? "justify-center px-0" : "px-4 gap-2.5",
           )}
         >
           <div className="w-7 h-7 rounded-md bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
@@ -70,6 +72,11 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
             <div className="flex-1 min-w-0">
               <div className="text-sm font-semibold text-sidebar-foreground truncate">Operations</div>
               <div className="text-[10px] font-mono text-muted-foreground">OPS PORTAL</div>
+              {session.plane_version ? (
+                <div className="text-[9px] font-mono text-muted-foreground/50 truncate" title={`Plane ${session.plane_version}`}>
+                  v{session.plane_version}
+                </div>
+              ) : null}
             </div>
           )}
         </div>
@@ -94,7 +101,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
                         collapsed ? "justify-center px-2" : "",
                         isActive
                           ? "bg-primary/15 text-primary font-medium"
-                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-white/5",
+                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-foreground/5",
                       )
                     }
                   >
@@ -129,7 +136,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
                             "w-full text-left px-2 py-1 rounded text-xs transition-all relative block",
                             isActive
                               ? "text-primary font-medium bg-primary/10"
-                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-white/5",
+                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-foreground/5",
                           )
                         }
                       >
@@ -165,7 +172,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
                         collapsed ? "justify-center px-2" : "",
                         isActive
                           ? "bg-primary/15 text-primary font-medium"
-                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-white/5",
+                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-foreground/5",
                       )
                     }
                   >
@@ -200,7 +207,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
                             "w-full text-left px-2 py-1 rounded text-xs transition-all relative block",
                             isActive
                               ? "text-primary font-medium bg-primary/10"
-                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-white/5",
+                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-foreground/5",
                           )
                         }
                       >
@@ -255,8 +262,8 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
               title={collapsed ? session.user.display_name : undefined}
               className={cn(
                 "w-full flex items-center gap-2.5 px-2 py-2 rounded-md transition-all text-left",
-                "text-sidebar-foreground hover:bg-white/5",
-                userMenuOpen && "bg-white/5",
+                "text-sidebar-foreground hover:bg-foreground/5",
+                userMenuOpen && "bg-foreground/5",
                 collapsed ? "justify-center" : "",
               )}
             >
@@ -285,6 +292,34 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
                   collapsed ? "left-full bottom-0 ml-2" : "left-0 right-0 bottom-full mb-1",
                 )}
               >
+                <div className="px-2 py-2 border-b border-border max-h-64 overflow-y-auto">
+                  <div className="px-1 text-[10px] uppercase tracking-widest text-muted-foreground mb-1.5">Theme</div>
+                  {(["dark", "light"] as const).map((group) => (
+                    <div key={group} className="mb-1.5">
+                      <div className="px-1 py-0.5 text-[9px] uppercase tracking-wider text-muted-foreground/70">
+                        {group}
+                      </div>
+                      {PORTAL_THEMES.filter((t) => t.group === group).map((theme) => (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          onClick={() => {
+                            applyPortalTheme(theme.id);
+                            setThemeId(theme.id);
+                          }}
+                          className={cn(
+                            "w-full text-left px-2 py-1.5 rounded text-xs transition-colors",
+                            themeId === theme.id
+                              ? "bg-primary/15 text-primary font-medium"
+                              : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                          )}
+                        >
+                          {theme.label}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -303,7 +338,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             className={cn(
-              "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-muted-foreground hover:bg-white/5 text-sm transition-all",
+              "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-muted-foreground/60 hover:text-muted-foreground hover:bg-foreground/5 text-sm transition-all",
               collapsed ? "justify-center" : "",
             )}
           >
@@ -373,7 +408,7 @@ function NavItem({
           collapsed ? "justify-center px-2" : "",
           isActive
             ? "bg-primary/15 text-primary font-medium"
-            : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-white/5",
+            : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-foreground/5",
         )
       }
     >

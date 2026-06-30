@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   fetchHostJobs,
@@ -8,19 +8,31 @@ import {
   type JobSnapshot,
   type ServiceListItem,
 } from "../api/client";
+import { LogTextActions } from "./LogTextActions";
+import { InvalidateHostButton } from "./InvalidateHostButton";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
-import { formatJobWhen, jobStatusClass, jobTitle } from "../lib/jobFormat";
+import { formatJobWhen, jobStatusClass, jobStatusDotClass, jobStatusTextClass, jobTitle } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
+import { destructiveButtonDisabledClass } from "../lib/statusUi";
 import { buildPortalHostLogsUrl } from "../lib/logsUrl";
 import { cn } from "../lib/statusUi";
 
-function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
-  const [selectedId, setSelectedId] = useState<string | null>(jobs[0]?.job_id ?? null);
+const HOST_JOB_POLL_MS = 8000;
+
+function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJobId?: string | null }) {
+  const [selectedId, setSelectedId] = useState<string | null>(initialJobId ?? jobs[0]?.job_id ?? null);
   const [detail, setDetail] = useState<JobSnapshot | null>(null);
 
   useEffect(() => {
+    if (initialJobId && jobs.some((j) => j.job_id === initialJobId)) {
+      setSelectedId(initialJobId);
+    }
+  }, [initialJobId, jobs]);
+
+  useEffect(() => {
+    if (selectedId && jobs.some((j) => j.job_id === selectedId)) return;
     setSelectedId(jobs[0]?.job_id ?? null);
-  }, [jobs]);
+  }, [jobs, selectedId]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -28,26 +40,36 @@ function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
       return;
     }
     let cancelled = false;
-    fetchJob(selectedId)
-      .then((d) => {
-        if (!cancelled) setDetail(d.job);
-      })
-      .catch(() => {
-        if (!cancelled) setDetail(jobs.find((j) => j.job_id === selectedId) ?? null);
-      });
+    const run = () => {
+      fetchJob(selectedId)
+        .then((d) => {
+          if (!cancelled) setDetail(d.job);
+        })
+        .catch(() => {
+          if (!cancelled) setDetail(jobs.find((j) => j.job_id === selectedId) ?? null);
+        });
+    };
+    run();
+    const timer = window.setInterval(run, HOST_JOB_POLL_MS);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [selectedId, jobs]);
 
-  const active = detail ?? jobs.find((j) => j.job_id === selectedId) ?? null;
+  const listJob = jobs.find((j) => j.job_id === selectedId) ?? null;
+  const active =
+    detail?.job_id === selectedId && listJob
+      ? { ...listJob, ...detail }
+      : detail?.job_id === selectedId
+        ? detail
+        : listJob;
 
   return (
-    <div className="flex gap-3" style={{ minHeight: 260 }}>
-      <div className="w-56 shrink-0 rounded-md border border-border/50 overflow-y-auto bg-[#060910] max-h-72">
+    <div className="flex gap-3 min-w-0" style={{ minHeight: 260 }}>
+      <div className="w-56 shrink-0 rounded-md border border-border/50 overflow-y-auto bg-muted/30 max-h-72">
         {jobs.map((job) => {
           const isActive = selectedId === job.job_id;
-          const failed = ["failed", "timed_out", "rejected"].includes(job.status);
           return (
             <button
               key={job.job_id}
@@ -59,7 +81,7 @@ function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
               )}
             >
               <div className="flex items-center gap-1.5 mb-0.5">
-                <span className={cn("w-2 h-2 rounded-full shrink-0", failed ? "bg-red-500" : "bg-emerald-500")} />
+                <span className={cn("w-2 h-2 rounded-full shrink-0", jobStatusDotClass(job.status))} />
                 <span className={cn("text-[11px] font-semibold font-mono truncate", isActive ? "text-primary" : "text-foreground")}>
                   {jobTitle(job)}
                 </span>
@@ -67,7 +89,7 @@ function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
               <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/50 flex gap-1.5">
                 <span>{job.job_id}</span>
                 <span>·</span>
-                <span className={failed ? "text-red-400/70" : "text-emerald-400/70"}>{job.status}</span>
+                <span className={jobStatusTextClass(job.status)}>{job.status}</span>
               </div>
               <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/40">
                 {formatJobWhen(job.updated_at || job.created_at)}
@@ -77,7 +99,7 @@ function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
         })}
       </div>
 
-      <div className="flex-1 min-w-0 rounded-md border border-border/50 overflow-hidden bg-[#050810] flex flex-col max-h-72">
+      <div className="flex-1 min-w-0 rounded-md border border-border/50 overflow-hidden bg-muted/20 flex flex-col max-h-72">
         {active ? (
           <>
             <div className="px-3 py-2 border-b border-border/40 shrink-0">
@@ -92,9 +114,16 @@ function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
                 <span>{formatJobWhen(active.updated_at || active.created_at)}</span>
               </div>
             </div>
-            <pre className="flex-1 overflow-y-auto p-3 font-mono text-[10px] leading-relaxed text-muted-foreground/80 whitespace-pre-wrap m-0">
-              {active.log_text?.trim() || "No log output for this job."}
-            </pre>
+            <div className="relative flex-1 min-h-0 min-w-0">
+              <LogTextActions
+                className="absolute top-1.5 right-1.5 z-10"
+                text={active.log_text?.trim() || ""}
+                filename={`${active.job_id}-${jobTitle(active)}.log`.replace(/[^\w.-]+/g, "_")}
+              />
+              <pre className="h-full overflow-y-auto overflow-x-hidden p-3 pr-10 font-mono text-[10px] leading-relaxed text-muted-foreground/80 whitespace-pre-wrap break-all m-0 min-w-0">
+                {active.log_text?.trim() || "No log output for this job."}
+              </pre>
+            </div>
           </>
         ) : (
           <div className="p-3 text-xs text-muted-foreground/40 font-mono">Select a job</div>
@@ -107,9 +136,12 @@ function HostJobHistory({ jobs }: { jobs: JobSnapshot[] }) {
 type ExpandedHostPanelProps = {
   host: HostListItem;
   defaultTab: "services" | "jobs";
+  focusJobId?: string | null;
+  onOpenPackageJob?: () => void;
+  onInvalidated?: () => void;
 };
 
-export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) {
+export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJob, onInvalidated }: ExpandedHostPanelProps) {
   const [tab, setTab] = useState<"services" | "jobs">(defaultTab);
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
@@ -118,14 +150,14 @@ export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) 
   const agentId = host.agent_id;
   const hostname = host.display_hostname || host.agent_id;
 
-  const reloadServices = () => {
+  const reloadServices = useCallback(() => {
     fetchHostServices(agentId)
       .then((svc) => {
         setServices(svc.services);
         setError(null);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  };
+  }, [agentId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -150,8 +182,37 @@ export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) 
   const jobCount = jobs?.length ?? 0;
   const hasFailedJobs = jobs?.some((j) => ["failed", "timed_out", "rejected"].includes(j.status)) ?? false;
 
+  const reloadJobs = useCallback(() => {
+    fetchHostJobs(agentId)
+      .then((jobResp) => {
+        setJobs(jobResp.jobs);
+        setError(null);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }, [agentId]);
+
+  useEffect(() => {
+    if (!focusJobId) return;
+    setTab("jobs");
+    reloadJobs();
+  }, [focusJobId, reloadJobs]);
+
+  useEffect(() => {
+    if (tab !== "services") return;
+    reloadServices();
+    const timer = window.setInterval(reloadServices, HOST_JOB_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [tab, reloadServices]);
+
+  useEffect(() => {
+    if (tab !== "jobs") return;
+    reloadJobs();
+    const timer = window.setInterval(reloadJobs, HOST_JOB_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [tab, reloadJobs]);
+
   return (
-    <div className="bg-[#080c16] border-t border-border/30">
+    <div className="bg-card border-t border-border/30">
       <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span className="text-xs font-mono text-primary">{agentId}</span>
@@ -202,9 +263,10 @@ export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) 
         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
           <button
             type="button"
-            disabled
-            title="Phase 1 — coming soon"
-            className="px-2.5 py-1 text-[11px] font-mono bg-primary/20 border border-primary/30 rounded text-primary/50 cursor-not-allowed"
+            onClick={onOpenPackageJob}
+            disabled={!onOpenPackageJob}
+            title="Queue a command package for this host OS"
+            className="px-2.5 py-1 text-[11px] font-mono bg-primary/20 border border-primary/30 rounded text-primary hover:bg-primary/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             ↑ Deploy Package
           </button>
@@ -226,14 +288,23 @@ export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) 
             type="button"
             disabled
             title="Phase 1 — coming soon"
-            className="px-2.5 py-1 text-[11px] font-mono bg-red-950/40 border border-red-800/40 rounded text-red-400/50 cursor-not-allowed"
+            className={cn(
+              "px-2.5 py-1 text-[11px] font-mono rounded",
+              destructiveButtonDisabledClass,
+            )}
           >
             Restart Host
           </button>
+          <InvalidateHostButton
+            agentId={agentId}
+            displayName={hostname}
+            variant="panel"
+            onInvalidated={onInvalidated}
+          />
         </div>
       </div>
 
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 min-w-0 overflow-x-hidden">
         {error && <div className="text-sm text-red-400 mb-2">{error}</div>}
 
         {tab === "services" && (
@@ -260,7 +331,7 @@ export function ExpandedHostPanel({ host, defaultTab }: ExpandedHostPanelProps) 
             {jobs && jobs.length === 0 && (
               <div className="text-xs text-muted-foreground/40 font-mono py-3">No deployment jobs found for this host.</div>
             )}
-            {jobs && jobs.length > 0 && <HostJobHistory jobs={jobs} />}
+            {jobs && jobs.length > 0 && <HostJobHistory jobs={jobs} initialJobId={focusJobId} />}
           </>
         )}
       </div>

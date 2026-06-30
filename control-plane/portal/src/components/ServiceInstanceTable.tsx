@@ -15,9 +15,8 @@ import { EnvChip } from "./EnvChip";
 import { ServiceLinks } from "./ServiceLinks";
 import { ServiceActionMenu } from "./ServiceActionMenu";
 import { ServiceConfigModal } from "./ServiceConfigModal";
-import { ServiceEditModal } from "./ServiceEditModal";
 import { DataTableShell, StatusBadge } from "./ui/portalUi";
-import { buildPortalLogsUrl } from "../lib/logsUrl";
+import { buildPortalLogsHref } from "../lib/logsUrl";
 import { normalizeEnvForFilter } from "../lib/inventoryLabels";
 import { serviceGroupClient } from "../lib/serviceGroup";
 import { compactJson, logTargetsSummary, pathList, tagPairs } from "../lib/tableFormat";
@@ -25,6 +24,7 @@ import { formatRelativeTime } from "../lib/hostUi";
 import { cn } from "../lib/statusUi";
 import { serviceProductLabel } from "../lib/serviceProduct";
 import { resolveServiceVersion } from "../lib/serviceVersion";
+import { HOST_PANEL_SERVICE_COLUMNS, visibilityFromColumnIds } from "../lib/serviceView";
 
 const columnHelper = createColumnHelper<ServiceListItem>();
 
@@ -88,7 +88,6 @@ function buildColumns(
   hideHost: boolean,
   onServiceChanged: (() => void) | undefined,
   onViewConfig: (row: ServiceListItem) => void,
-  onEdit: (row: ServiceListItem) => void,
 ): ColumnDef<ServiceListItem, unknown>[] {
   const cols: ColumnDef<ServiceListItem, unknown>[] = [
     columnHelper.accessor("status", {
@@ -213,7 +212,7 @@ function buildColumns(
       header: "Logs",
       cell: ({ row }) => (
         <a
-          href={buildPortalLogsUrl(row.original.host, row.original.service, row.original.instance_key)}
+          href={buildPortalLogsHref(row.original.host, row.original.service, row.original.instance_key)}
           className="text-xs text-sky-400 hover:text-sky-300 no-underline"
         >
           View
@@ -408,7 +407,6 @@ function buildColumns(
           row={row.original}
           onChanged={onServiceChanged}
           onViewConfig={() => onViewConfig(row.original)}
-          onEdit={() => onEdit(row.original)}
         />
       ),
     }),
@@ -446,20 +444,22 @@ export function ServiceInstanceTable({
   onServiceChanged,
   onModalActiveChange,
 }: ServiceInstanceTableProps) {
-  const [internalColumnVisibility, setInternalColumnVisibility] = useState<VisibilityState>(() =>
-    showInstall ? {} : DEFAULT_COLUMN_VISIBILITY,
-  );
+  const [internalColumnVisibility, setInternalColumnVisibility] = useState<VisibilityState>(() => {
+    if (embedded) {
+      return visibilityFromColumnIds([...HOST_PANEL_SERVICE_COLUMNS]);
+    }
+    return showInstall ? {} : DEFAULT_COLUMN_VISIBILITY;
+  });
   const columnVisibility = controlledColumnVisibility ?? internalColumnVisibility;
   const setColumnVisibility = onColumnVisibilityChange ?? setInternalColumnVisibility;
   const [configRow, setConfigRow] = useState<ServiceListItem | null>(null);
-  const [editRow, setEditRow] = useState<ServiceListItem | null>(null);
 
   useEffect(() => {
-    onModalActiveChange?.(configRow != null || editRow != null);
-  }, [configRow, editRow, onModalActiveChange]);
+    onModalActiveChange?.(configRow != null);
+  }, [configRow, onModalActiveChange]);
 
   const columns = useMemo(
-    () => buildColumns(hideHost, onServiceChanged, setConfigRow, setEditRow),
+    () => buildColumns(hideHost, onServiceChanged, setConfigRow),
     [hideHost, onServiceChanged],
   );
 
@@ -541,13 +541,11 @@ export function ServiceInstanceTable({
 
   const modals = (
     <>
-      {configRow && <ServiceConfigModal row={configRow} onClose={() => setConfigRow(null)} />}
-      {editRow && (
-        <ServiceEditModal
-          row={editRow}
-          onClose={() => setEditRow(null)}
+      {configRow && (
+        <ServiceConfigModal
+          row={configRow}
+          onClose={() => setConfigRow(null)}
           onSaved={() => {
-            setEditRow(null);
             onServiceChanged?.();
           }}
         />
@@ -558,7 +556,7 @@ export function ServiceInstanceTable({
   if (embedded) {
     return (
       <>
-        <div className="rounded-md border border-border/50 overflow-x-auto">{shell}</div>
+        <div className="rounded-md border border-border/50 overflow-x-auto overflow-y-visible">{shell}</div>
         {modals}
       </>
     );

@@ -2,6 +2,26 @@
  * In-memory bridge between package_command jobs (waiting for approval)
  * and loopback HTTP from agent-ui.
  */
+
+function approvalPromptFromJob(job) {
+  const j = job && typeof job === "object" ? job : {};
+  const policy = j.policy && typeof j.policy === "object" ? j.policy : {};
+  const raw = policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+    ? policy.user_approval_prompt
+    : policy.prompt && typeof policy.prompt === "object"
+      ? policy.prompt
+      : null;
+  const title = raw && raw.title != null && String(raw.title).trim()
+    ? String(raw.title).trim()
+    : j.command_ref
+      ? String(j.command_ref)
+      : null;
+  const description = raw && raw.description != null && String(raw.description).trim()
+    ? String(raw.description).trim()
+    : null;
+  return { title, description };
+}
+
 class LocalUiBridge {
   constructor() {
     /** @type {Map<string, { job: object, settle: (v: string) => void, timeoutId: ReturnType<typeof setTimeout>, started: number, actionId: string }>} */
@@ -38,7 +58,14 @@ class LocalUiBridge {
         this._complete(actionId, "timeout");
       }, Math.max(5000, Number(timeoutMs) || 3600000));
 
-      const rec = { job, settle: resolve, timeoutId, started: Date.now(), actionId };
+      const rec = {
+        job,
+        settle: resolve,
+        timeoutId,
+        started: Date.now(),
+        actionId,
+        approvalTimeoutMs: Math.max(5000, Number(timeoutMs) || 600000),
+      };
       this._waiters.set(actionId, rec);
       this._byJobId.set(jobId, actionId);
       const ts = new Date().toISOString();
@@ -142,6 +169,22 @@ class LocalUiBridge {
       const j = rec.job || {};
       const entry = j.entry && typeof j.entry === "object" ? j.entry : {};
       const pkg = j.package && typeof j.package === "object" ? j.package : {};
+      const policy = j.policy && typeof j.policy === "object" ? j.policy : {};
+      const prompt = approvalPromptFromJob(j);
+      const timeoutMs = rec.approvalTimeoutMs || 600000;
+      const autoAcceptAt = new Date(rec.started + timeoutMs).toISOString();
+      const secondsRemaining = Math.max(0, Math.ceil((rec.started + timeoutMs - now) / 1000));
+      const autoAcceptOnTimeout = policy.user_approval_auto_accept_on_timeout !== false;
+      const summaryLines = [
+        prompt.description ? `About: ${prompt.description}` : null,
+        `Command: ${j.command_ref || "?"}`,
+        `Entry: ${entry.relative_path || "?"}`,
+        `Package: ${pkg.package_key || "?"}`,
+        `Disruptive: ${Boolean(j.disruptive)}`,
+        autoAcceptOnTimeout
+          ? `Auto-accept: ${secondsRemaining}s remaining (no response → run automatically)`
+          : `Expires: ${secondsRemaining}s remaining (no response → job fails)`,
+      ].filter(Boolean);
       return {
         id: rec.actionId,
         kind: "package_command",
@@ -149,13 +192,14 @@ class LocalUiBridge {
         command_ref: j.command_ref || null,
         package_key: pkg.package_key || null,
         disruptive: Boolean(j.disruptive),
-        title: "Package command pending approval",
-        summary:
-          `Command: ${j.command_ref || "?"}\n` +
-          `Entry: ${entry.relative_path || "?"}\n` +
-          `Package: ${pkg.package_key || "?"}\n` +
-          `Disruptive: ${Boolean(j.disruptive)}`,
+        title: prompt.title || "Package command pending approval",
+        description: prompt.description || null,
+        summary: summaryLines.join("\n"),
         created_at: new Date(rec.started).toISOString(),
+        approval_timeout_seconds: Math.floor(timeoutMs / 1000),
+        auto_accept_at: autoAcceptAt,
+        seconds_until_auto_accept: secondsRemaining,
+        auto_accept_on_timeout: autoAcceptOnTimeout,
       };
     });
 

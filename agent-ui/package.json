@@ -1,5 +1,6 @@
 {
   "name": "@infra-agent-platform/agent-ui",
+  "version": "1.0.1",
   "private": true,
   "description": "Local UI for package-job approval; launcher opens Edge/Chrome app window on pending actions.",
   "scripts": {
