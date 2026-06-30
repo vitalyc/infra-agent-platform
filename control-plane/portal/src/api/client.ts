@@ -347,6 +347,25 @@ export function deleteServicesView(viewId: string) {
   });
 }
 
+export function updateServiceConfig(
+  agentId: string,
+  payload: {
+    service_type: string;
+    instance_key: string;
+    environment?: string;
+    product?: string;
+    client?: string;
+    log_targets?: { kind: string; value: string }[];
+    links?: ServiceLink[];
+  },
+) {
+  return apiFetch<{ job_id: string }>(`/api/v1/agents/${encodeURIComponent(agentId)}/services/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateServiceMetadata(
   agentId: string,
   payload: {

@@ -15,7 +15,6 @@ import { EnvChip } from "./EnvChip";
 import { ServiceLinks } from "./ServiceLinks";
 import { ServiceActionMenu } from "./ServiceActionMenu";
 import { ServiceConfigModal } from "./ServiceConfigModal";
-import { ServiceEditModal } from "./ServiceEditModal";
 import { DataTableShell, StatusBadge } from "./ui/portalUi";
 import { buildPortalLogsHref } from "../lib/logsUrl";
 import { normalizeEnvForFilter } from "../lib/inventoryLabels";
@@ -89,7 +88,6 @@ function buildColumns(
   hideHost: boolean,
   onServiceChanged: (() => void) | undefined,
   onViewConfig: (row: ServiceListItem) => void,
-  onEdit: (row: ServiceListItem) => void,
 ): ColumnDef<ServiceListItem, unknown>[] {
   const cols: ColumnDef<ServiceListItem, unknown>[] = [
     columnHelper.accessor("status", {
@@ -409,7 +407,6 @@ function buildColumns(
           row={row.original}
           onChanged={onServiceChanged}
           onViewConfig={() => onViewConfig(row.original)}
-          onEdit={() => onEdit(row.original)}
         />
       ),
     }),
@@ -456,14 +453,13 @@ export function ServiceInstanceTable({
   const columnVisibility = controlledColumnVisibility ?? internalColumnVisibility;
   const setColumnVisibility = onColumnVisibilityChange ?? setInternalColumnVisibility;
   const [configRow, setConfigRow] = useState<ServiceListItem | null>(null);
-  const [editRow, setEditRow] = useState<ServiceListItem | null>(null);
 
   useEffect(() => {
-    onModalActiveChange?.(configRow != null || editRow != null);
-  }, [configRow, editRow, onModalActiveChange]);
+    onModalActiveChange?.(configRow != null);
+  }, [configRow, onModalActiveChange]);
 
   const columns = useMemo(
-    () => buildColumns(hideHost, onServiceChanged, setConfigRow, setEditRow),
+    () => buildColumns(hideHost, onServiceChanged, setConfigRow),
     [hideHost, onServiceChanged],
   );
 
@@ -545,13 +541,11 @@ export function ServiceInstanceTable({
 
   const modals = (
     <>
-      {configRow && <ServiceConfigModal row={configRow} onClose={() => setConfigRow(null)} />}
-      {editRow && (
-        <ServiceEditModal
-          row={editRow}
-          onClose={() => setEditRow(null)}
+      {configRow && (
+        <ServiceConfigModal
+          row={configRow}
+          onClose={() => setConfigRow(null)}
           onSaved={() => {
-            setEditRow(null);
             onServiceChanged?.();
           }}
         />

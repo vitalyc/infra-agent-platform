@@ -37,6 +37,16 @@ Write-Host "==> Stage agent-ui (Windows install)"
 robocopy $AgentUiRoot (Join-Path $Staging "agent-ui") /E /XD node_modules /XF .env *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy agent-ui failed: $LASTEXITCODE" }
 
+$npmrcSrc = Join-Path $PackageDir ".npmrc"
+if (-not (Test-Path -LiteralPath $npmrcSrc)) {
+  $npmrcSrc = Join-Path $SourceDir ".npmrc"
+}
+if (-not (Test-Path -LiteralPath $npmrcSrc)) {
+  throw "Missing package/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth."
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $Staging "shared") | Out-Null
+Copy-Item -LiteralPath $npmrcSrc -Destination (Join-Path $Staging "shared\.npmrc") -Force
+
 Copy-Item (Join-Path $ScriptsDir "install.sh") (Join-Path $Staging "install.sh") -Force
 Copy-Item (Join-Path $ScriptsDir "install.ps1") $Staging -Force
 Copy-Item (Join-Path $ScriptsDir "deploy-linux-core.sh") $Staging -Force

@@ -489,10 +489,85 @@ class Store {
     };
   }
 
+  createServiceConfigUpdateJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "service_config_update") throw new Error("invalid_job_type");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    if (agentIds.length !== 1) throw new Error("service_config_update_single_agent_required");
+    const scope = payload.scope && typeof payload.scope === "object" ? payload.scope : {};
+    const serviceType = String(scope.service_type || payload.service_type || "").trim();
+    const instanceKey = String(scope.instance_key || payload.instance_key || "").trim();
+    if (!serviceType || !instanceKey) throw new Error("service_scope_required");
+    const agentId = agentIds[0];
+    const svc = this.getServiceInstance(agentId, serviceType, instanceKey);
+    if (!svc) throw new Error("unknown_service_instance");
+
+    const rawConfig = payload.config && typeof payload.config === "object" ? payload.config : payload;
+    const logTargets = [];
+    if (Array.isArray(rawConfig.log_targets)) {
+      for (const t of rawConfig.log_targets) {
+        if (!t) continue;
+        if (typeof t === "string") {
+          const value = String(t).trim();
+          if (value) logTargets.push({ kind: "file_glob", value });
+          continue;
+        }
+        if (typeof t === "object") {
+          const kind = String(t.kind || "file_glob").trim();
+          const value = String(t.value || "").trim();
+          if (value) logTargets.push({ kind, value });
+        }
+      }
+    }
+    const links = [];
+    if (Array.isArray(rawConfig.links)) {
+      for (const lnk of rawConfig.links) {
+        if (!lnk || typeof lnk !== "object") continue;
+        const label = String(lnk.label || "").trim();
+        const url = String(lnk.url || "").trim();
+        if (url) links.push({ label, url });
+      }
+    }
+
+    const config = {
+      environment: rawConfig.environment != null ? String(rawConfig.environment).trim() : "",
+      product: rawConfig.product != null ? String(rawConfig.product).trim() : "",
+      client: rawConfig.client != null ? String(rawConfig.client).trim() : "",
+      log_targets: logTargets,
+      links,
+      updated_by: payload.updated_by != null ? String(payload.updated_by).trim() : "portal",
+    };
+
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "service_config_update",
+      status: "queued",
+      command_ref: "service/config_update",
+      scope: { service_type: serviceType, instance_key: instanceKey },
+      config,
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 120,
+      disruptive: false,
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} service_config_update agent=${agentId} service=${serviceType}`);
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
+    };
+  }
+
   createJob(payload) {
     const type = String(payload.type || "").trim();
     if (type === "package_command") return this.createPackageCommandJob(payload);
     if (type === "pm2_service_action") return this.createPm2ServiceActionJob(payload);
+    if (type === "service_config_update") return this.createServiceConfigUpdateJob(payload);
     throw new Error("invalid_job_type");
   }
 
@@ -555,6 +630,13 @@ class Store {
         action: job.action,
         pm2_name: job.pm2_name,
         scope: job.scope,
+      };
+    }
+    if (job.type === "service_config_update") {
+      return {
+        ...base,
+        scope: job.scope,
+        config: job.config,
       };
     }
     return base;
@@ -768,8 +850,8 @@ class Store {
         instance_key: s.instance_key,
         version: s.version || null,
         pid: s.pid || null,
-        tags: s.tags && typeof s.tags === "object" ? s.tags : (prev.tags || {}),
-        group: s.group && typeof s.group === "object" ? s.group : (prev.group || {}),
+        tags: { ...(prev.tags && typeof prev.tags === "object" ? prev.tags : {}), ...(s.tags && typeof s.tags === "object" ? s.tags : {}) },
+        group: { ...(prev.group && typeof prev.group === "object" ? prev.group : {}), ...(s.group && typeof s.group === "object" ? s.group : {}) },
         links: this._mergeLinks(s.links, prev.links),
         install_root: s.install_root || null,
         config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
@@ -2229,6 +2311,42 @@ async function main() {
           },
         );
         return sendJson(res, 200, result);
+      }
+
+      const serviceConfigSetMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services\/config$/);
+      if (method === "POST" && serviceConfigSetMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = serviceConfigSetMatch[1];
+        const serviceType = String(payload.service_type || "").trim();
+        const instanceKey = String(payload.instance_key || "").trim();
+        if (!serviceType || !instanceKey) {
+          return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
+        }
+        try {
+          const result = store.createServiceConfigUpdateJob({
+            type: "service_config_update",
+            targets: { agent_ids: [agentId] },
+            scope: { service_type: serviceType, instance_key: instanceKey },
+            config: {
+              environment: payload.environment,
+              product: payload.product,
+              client: payload.client,
+              log_targets: payload.log_targets,
+              links: payload.links,
+            },
+            updated_by: req.portalUserId || "portal",
+          });
+          return sendJson(res, 200, result);
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "unknown_service_instance") return sendJson(res, 404, { error: "unknown_service_instance" });
+          if (msg === "service_config_update_single_agent_required") {
+            return sendJson(res, 400, { error: "service_config_update_single_agent_required" });
+          }
+          throw e;
+        }
       }
 
       const serviceDeleteMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/services$/);

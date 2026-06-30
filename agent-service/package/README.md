@@ -28,7 +28,9 @@ Before running `agent-service/install-linux` or `agent-service/install-windows` 
 | Path (Linux) | Path (Windows) | Purpose |
 |--------------|----------------|---------|
 | `/opt/infra-agent/shared/.env` | `C:\infra-agent\shared\.env` | Control plane URL, tokens, log upload, etc. |
-| `/opt/infra-agent/shared/.npmrc` | `C:\infra-agent\shared\.npmrc` | GitHub Packages auth for `@tgitech/*` |
+| `/opt/infra-agent/shared/.npmrc` | `C:\infra-agent\shared\.npmrc` | GitHub Packages auth for `@tgitech/*` (install seeds from `shared/.npmrc` in the zip if missing) |
+
+Place deploy-only auth in `package/.npmrc` before building the zip (gitignored; falls back to `agent-service/.npmrc`).
 | PM2 on PATH (`C:\pm2\npm`) | PM2 on PATH (`C:\pm2\npm`) | Windows: run `pm2-windows/install` first (registers `PM2` Windows Service) |
 
 Copy from `agent-service/.env.example` for first-time setup.

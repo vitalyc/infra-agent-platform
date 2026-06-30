@@ -8,10 +8,9 @@ type ServiceActionMenuProps = {
   className?: string;
   onChanged?: () => void;
   onViewConfig?: () => void;
-  onEdit?: () => void;
 };
 
-export function ServiceActionMenu({ row, className, onChanged, onViewConfig, onEdit }: ServiceActionMenuProps) {
+export function ServiceActionMenu({ row, className, onChanged, onViewConfig }: ServiceActionMenuProps) {
   const pm2Name = resolvePm2ProcessName(row);
   const isDead = row.status === "dead";
   const isLive = row.status === "live";
@@ -54,8 +53,7 @@ export function ServiceActionMenu({ row, className, onChanged, onViewConfig, onE
         window.location.href = buildPortalLogsHref(row.host, row.service, row.instance_key);
       },
     },
-    { label: "View Config", onClick: () => onViewConfig?.() },
-    { label: "Edit", onClick: () => onEdit?.() },
+    { label: "Configure", onClick: () => onViewConfig?.() },
     {
       label: "Restart",
       danger: true,

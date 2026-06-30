@@ -17,7 +17,7 @@ KEEP_RELEASES="${KEEP_RELEASES:-10}"
 HEALTH_URL="${HEALTH_URL:-}"
 PREV="${PREV:-}"
 
-mkdir -p "$SHARED_DIR/logs"
+mkdir -p "$SHARED_DIR/logs" "$SHARED_DIR/service-config"
 
 ln -sfn "$SHARED_DIR/.env" "$NEW_DIR/$SERVICE_DIR/.env" || true
 
