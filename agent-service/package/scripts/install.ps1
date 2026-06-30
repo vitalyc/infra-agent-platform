@@ -103,9 +103,22 @@ if (Test-Path -LiteralPath (Join-Path $ServiceRoot ".npmrc")) {
 }
 New-Item -ItemType HardLink -Path (Join-Path $ServiceRoot ".npmrc") -Target $npmrc | Out-Null
 
+function Get-NpmCmd {
+  $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if ($npm) { return $npm.Source }
+  $node = Get-Command node -ErrorAction SilentlyContinue
+  if ($node) {
+    $npmCmd = Join-Path (Split-Path $node.Source -Parent) "npm.cmd"
+    if (Test-Path -LiteralPath $npmCmd) { return $npmCmd }
+  }
+  throw "npm.cmd not found. Install Node.js and ensure npm is on PATH."
+}
+
 Push-Location $ServiceRoot
 try {
-  & npm ci --omit=dev --no-audit --no-fund
+  # npm.ps1 breaks argument parsing in PowerShell ("Unknown command: pm"); use npm.cmd.
+  $npmCmd = Get-NpmCmd
+  & $npmCmd ci --omit=dev --no-audit --no-fund
   if ($LASTEXITCODE -ne 0) {
     throw "npm ci failed with exit code $LASTEXITCODE"
   }

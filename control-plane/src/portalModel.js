@@ -65,10 +65,25 @@ function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now()) {
   return fresh ? "live" : "dead";
 }
 
+function ec2InstanceTags(hostFacts) {
+  const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
+  if (ec2.tags_available === false) return {};
+  const tags = ec2.tags && typeof ec2.tags === "object" ? ec2.tags : {};
+  return { ...tags };
+}
+
+function effectiveHostTags(rec) {
+  const operatorTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const ec2Tags = ec2InstanceTags(rec.host_facts);
+  return { ...ec2Tags, ...operatorTags };
+}
+
 function hostProducts(rec) {
   const products = new Set();
   let hasUnassigned = false;
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const hostTags = effectiveHostTags(rec);
   if (hostTags.product) products.add(String(hostTags.product));
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   for (const s of services) {
@@ -93,7 +108,7 @@ function hostProducts(rec) {
 function hostEnvironments(rec) {
   const envs = new Set();
   let hasUnassigned = false;
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const hostTags = effectiveHostTags(rec);
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   if (!services.length) {
     if (hostTags.environment) envs.add(String(hostTags.environment));
@@ -122,7 +137,7 @@ function buildHostListItem(rec, opts) {
     agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
-    tags: rec.tags && typeof rec.tags === "object" ? rec.tags : {},
+    tags: effectiveHostTags(rec),
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
     gpu: null,
     service_counts: serviceCounts(services),
@@ -157,7 +172,7 @@ function resolveEnvironment(hostTags, serviceTags) {
 
 function buildServiceListItem(rec, service) {
   const s = service || {};
-  const hostTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const hostTags = effectiveHostTags(rec);
   const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
   const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
   return {
@@ -197,6 +212,7 @@ module.exports = {
   displayHostname,
   hostMetrics,
   touchMetricsPeaks,
+  effectiveHostTags,
   buildHostListItem,
   buildHostDetail,
   buildHostServiceRow,

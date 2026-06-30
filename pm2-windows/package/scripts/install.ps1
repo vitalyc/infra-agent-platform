@@ -127,7 +127,9 @@ function Install-Pm2Package {
     Write-Host "Installing $Pm2Package under $NpmPrefix ..."
   }
 
-  & npm install -g $Pm2Package --prefix $NpmPrefix --cache $NpmCache --no-audit --no-fund
+  # Use npm.cmd explicitly: `& npm` resolves to npm.ps1 and breaks argument parsing ("Unknown command: pm").
+  $npmCmd = Ensure-NpmOnPath
+  & $npmCmd install --global $Pm2Package --prefix $NpmPrefix --cache $NpmCache --no-audit --no-fund
   if ($LASTEXITCODE -ne 0) {
     throw "npm install -g $Pm2Package --prefix $NpmPrefix failed with exit code $LASTEXITCODE"
   }
@@ -230,8 +232,8 @@ Ensure-NpmOnPath | Out-Null
 Ensure-Pm2Layout
 Copy-ServiceScript
 Ensure-Nssm | Out-Null
-Set-Pm2MachineEnvironment
 Install-Pm2Package
+Set-Pm2MachineEnvironment
 Verify-Pm2Cli
 Remove-LegacyPm2Startup
 Install-Pm2WindowsService

@@ -948,7 +948,7 @@ class Store {
       hosts.push({
         agent_id: rec.agent_id,
         host_facts: rec.host_facts,
-        tags: rec.tags || {},
+        tags: portalModel.effectiveHostTags(rec),
         last_seen_at: rec.last_seen_at,
         services,
       });
@@ -997,7 +997,7 @@ class Store {
         host_facts: rec.host_facts || {},
         commands_platform: commandsPlatform.platformFromHostFacts(rec.host_facts),
         os_family: rec.host_facts && rec.host_facts.os_family ? rec.host_facts.os_family : null,
-        tags: rec.tags || {},
+        tags: portalModel.effectiveHostTags(rec),
         service_count: services.length,
         services,
         log_upload_status:
