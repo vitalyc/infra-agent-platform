@@ -57,10 +57,17 @@ if [[ ! -f "$NEW_DIR/$SERVICE_DIR/package.json" ]]; then
   exit 1
 fi
 
+BUNDLED_NPMRC="$ROOT/shared/.npmrc"
+mkdir -p "$SHARED_DIR"
 if [[ ! -f "$SHARED_DIR/.npmrc" ]]; then
-  echo "[ERROR] Missing $SHARED_DIR/.npmrc (GitHub Packages auth for @tgitech/*)."
-  echo "        Create it with @tgitech:registry and //npm.pkg.github.com/:_authToken=..."
-  exit 1
+  if [[ ! -f "$BUNDLED_NPMRC" ]]; then
+    echo "[ERROR] Missing $SHARED_DIR/.npmrc and no bundled shared/.npmrc in package."
+    echo "        Create $SHARED_DIR/.npmrc with @tgitech:registry and //npm.pkg.github.com/:_authToken=..."
+    exit 1
+  fi
+  cp "$BUNDLED_NPMRC" "$SHARED_DIR/.npmrc"
+  chmod 600 "$SHARED_DIR/.npmrc"
+  echo "Seeded $SHARED_DIR/.npmrc from package."
 fi
 ln -sfn "$SHARED_DIR/.npmrc" "$NEW_DIR/$SERVICE_DIR/.npmrc"
 

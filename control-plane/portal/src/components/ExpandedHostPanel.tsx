@@ -150,14 +150,14 @@ export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJ
   const agentId = host.agent_id;
   const hostname = host.display_hostname || host.agent_id;
 
-  const reloadServices = () => {
+  const reloadServices = useCallback(() => {
     fetchHostServices(agentId)
       .then((svc) => {
         setServices(svc.services);
         setError(null);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  };
+  }, [agentId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -196,6 +196,13 @@ export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJ
     setTab("jobs");
     reloadJobs();
   }, [focusJobId, reloadJobs]);
+
+  useEffect(() => {
+    if (tab !== "services") return;
+    reloadServices();
+    const timer = window.setInterval(reloadServices, HOST_JOB_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [tab, reloadServices]);
 
   useEffect(() => {
     if (tab !== "jobs") return;

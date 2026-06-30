@@ -94,9 +94,14 @@ function Link-SharedFileToService {
 
 Copy-Item -LiteralPath (Join-Path $Root "ecosystem.windows.config.cjs") -Destination (Join-Path $SharedDir "ecosystem.config.cjs") -Force
 
+$bundledNpmrc = Join-Path $Root "shared\.npmrc"
 $npmrc = Join-Path $SharedDir ".npmrc"
 if (-not (Test-Path -LiteralPath $npmrc)) {
-  throw "Missing $npmrc (GitHub Packages auth for @tgitech/*)."
+  if (-not (Test-Path -LiteralPath $bundledNpmrc)) {
+    throw "Missing $npmrc and no bundled shared\.npmrc in package."
+  }
+  Copy-Item -LiteralPath $bundledNpmrc -Destination $npmrc -Force
+  Write-Host "Seeded $npmrc from package."
 }
 if (Test-Path -LiteralPath (Join-Path $ServiceRoot ".npmrc")) {
   Remove-Item -LiteralPath (Join-Path $ServiceRoot ".npmrc") -Force -Confirm:$false

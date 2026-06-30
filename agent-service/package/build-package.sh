@@ -49,6 +49,17 @@ rsync -a \
   --exclude '*.log' \
   "$AGENT_UI_ROOT/" "$STAGING/agent-ui/"
 
+NPMRC_SRC="$PACKAGE_DIR/.npmrc"
+if [[ ! -f "$NPMRC_SRC" ]]; then
+  NPMRC_SRC="$SOURCE_DIR/.npmrc"
+fi
+if [[ ! -f "$NPMRC_SRC" ]]; then
+  echo "Missing package/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth." >&2
+  exit 1
+fi
+mkdir -p "$STAGING/shared"
+cp "$NPMRC_SRC" "$STAGING/shared/.npmrc"
+
 cp "$SCRIPTS_DIR/install.sh" "$STAGING/install.sh"
 cp "$SCRIPTS_DIR/install.ps1" "$STAGING/install.ps1"
 cp "$SCRIPTS_DIR/ecosystem.config.cjs" "$STAGING/"
