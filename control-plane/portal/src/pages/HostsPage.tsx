@@ -30,8 +30,6 @@ import {
 
   fetchHosts,
 
-  fetchServices,
-
   saveHostsView,
 
   updateHostsView,
@@ -73,7 +71,6 @@ import {
 
 import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent, memPeakPercent } from "../lib/hostUi";
 
-import { enrichHostsFromServices } from "../lib/hostInventory";
 import { hostMatchesPortalEnvFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
 import { usePageTitle } from "../lib/pageTitle";
@@ -508,9 +505,9 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
     try {
 
-      const [hostsResp, servicesResp] = await Promise.all([fetchHosts(), fetchServices()]);
+      const hostsResp = await fetchHosts();
 
-      setHosts(enrichHostsFromServices(hostsResp.hosts, servicesResp.services));
+      setHosts(hostsResp.hosts);
 
       setError(null);
 

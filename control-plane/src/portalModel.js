@@ -80,49 +80,30 @@ function effectiveHostTags(rec) {
   return { ...ec2Tags, ...operatorTags };
 }
 
-function hostProducts(rec) {
+const HOST_PRODUCT_TAG_KEYS = ["app", "tgi-portal-service"];
+
+function hostProductsFromTags(hostTags) {
+  const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
   const products = new Set();
-  let hasUnassigned = false;
-  const hostTags = effectiveHostTags(rec);
-  if (hostTags.product) products.add(String(hostTags.product));
-  const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-  for (const s of services) {
-    const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
-    const group = s.group && typeof s.group === "object" ? s.group : {};
-    let found = false;
-    if (tags.product) {
-      products.add(String(tags.product));
-      found = true;
-    }
-    if (group.product) {
-      products.add(String(group.product));
-      found = true;
-    }
-    if (!found) hasUnassigned = true;
+  for (const key of HOST_PRODUCT_TAG_KEYS) {
+    if (ht[key] != null && String(ht[key]).trim()) products.add(String(ht[key]));
   }
-  if (!services.length && !hostTags.product) hasUnassigned = true;
-  if (hasUnassigned) products.add("unassigned");
+  if (!products.size) products.add("unassigned");
   return Array.from(products);
 }
 
+function hostEnvironmentsFromTags(hostTags) {
+  const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
+  if (ht.environment != null && String(ht.environment).trim()) return [String(ht.environment)];
+  return ["unassigned"];
+}
+
+function hostProducts(rec) {
+  return hostProductsFromTags(effectiveHostTags(rec));
+}
+
 function hostEnvironments(rec) {
-  const envs = new Set();
-  let hasUnassigned = false;
-  const hostTags = effectiveHostTags(rec);
-  const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-  if (!services.length) {
-    if (hostTags.environment) envs.add(String(hostTags.environment));
-    else hasUnassigned = true;
-  } else {
-    for (const s of services) {
-      const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
-      const env = resolveEnvironment(hostTags, tags);
-      if (env) envs.add(env);
-      else hasUnassigned = true;
-    }
-  }
-  if (hasUnassigned) envs.add("unassigned");
-  return Array.from(envs);
+  return hostEnvironmentsFromTags(effectiveHostTags(rec));
 }
 
 function buildHostListItem(rec, opts) {
