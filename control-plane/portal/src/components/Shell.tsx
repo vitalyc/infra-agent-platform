@@ -53,7 +53,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
   const savedServiceViews = serviceViews.filter((v) => v.ownerUserId && !v.readOnly);
 
   return (
-    <PortalFilterProvider scope={session.scope}>
+    <PortalFilterProvider>
       <div className="flex h-screen bg-background text-foreground overflow-hidden">
       <aside
         className="flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-200 shrink-0"

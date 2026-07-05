@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-import { fetchHosts, fetchServices, type HostListItem, type PortalScope, type ServiceListItem } from "../api/client";
+import { fetchHosts, fetchServices, type HostListItem, type ServiceListItem } from "../api/client";
 import { hostEnvironmentsForFilter, hostProductsForFilter } from "./hostInventory";
 import { UNASSIGNED, normalizeEnvForFilter, normalizeProductForFilter } from "./inventoryLabels";
 import { serviceProduct } from "./serviceProduct";
@@ -8,7 +8,6 @@ import { serviceProduct } from "./serviceProduct";
 const FILTER_POLL_MS = 60000;
 
 type PortalFilterContextValue = {
-  scope: PortalScope;
   selectedEnvs: Set<string>;
   selectedProducts: Set<string>;
   envOptions: string[];
@@ -32,57 +31,15 @@ function toggleInSet(setter: (fn: (prev: Set<string>) => Set<string>) => void, v
   });
 }
 
-function scopedAllowSet(list: string[] | undefined): Set<string> | null {
-  const allowed = Array.isArray(list) ? list.filter((v) => v && v !== "*") : [];
-  if (!allowed.length) return null;
-  return new Set(allowed);
-}
-
-export function hostMatchesPortalScope(host: HostListItem, scope: PortalScope | undefined): boolean {
-  const envAllow = scopedAllowSet(scope?.environments);
-  if (envAllow) {
-    const envs = hostEnvironmentsForFilter(host);
-    if (!envs.some((e) => envAllow.has(e))) return false;
-  }
-  const prodAllow = scopedAllowSet(scope?.products);
-  if (prodAllow) {
-    const products = hostProductsForFilter(host);
-    if (!products.some((p) => prodAllow.has(p))) return false;
-  }
-  return true;
-}
-
-export function serviceMatchesPortalScope(service: ServiceListItem, scope: PortalScope | undefined): boolean {
-  const envAllow = scopedAllowSet(scope?.environments);
-  if (envAllow && !envAllow.has(normalizeEnvForFilter(service.environment))) return false;
-  const prodAllow = scopedAllowSet(scope?.products);
-  if (prodAllow && !prodAllow.has(normalizeProductForFilter(serviceProduct(service)))) return false;
-  return true;
-}
-
-function resolveOptions(
-  scope: PortalScope | undefined,
-  fromInventory: string[],
-  scopeKey: "environments" | "products",
-): string[] {
-  const scoped = scope?.[scopeKey];
-  const allowed = Array.isArray(scoped) ? scoped.filter((v) => v && v !== "*") : [];
-  const inventory = [...new Set(fromInventory.filter(Boolean))].sort((a, b) => {
+function inventoryOptions(fromInventory: string[]): string[] {
+  return [...new Set(fromInventory.filter(Boolean))].sort((a, b) => {
     if (a === UNASSIGNED) return 1;
     if (b === UNASSIGNED) return -1;
     return a.localeCompare(b);
   });
-
-  if (!allowed.length) return inventory;
-
-  const allowSet = new Set(allowed);
-  const intersected = inventory.filter((v) => allowSet.has(v));
-  if (inventory.length) return intersected.length ? intersected : inventory;
-
-  return [...allowed].sort();
 }
 
-export function PortalFilterProvider({ scope, children }: { scope: PortalScope; children: ReactNode }) {
+export function PortalFilterProvider({ children }: { children: ReactNode }) {
   const [hosts, setHosts] = useState<HostListItem[]>([]);
   const [services, setServices] = useState<ServiceListItem[]>([]);
   const [selectedEnvs, setSelectedEnvsState] = useState<Set<string>>(() => new Set());
@@ -108,36 +65,20 @@ export function PortalFilterProvider({ scope, children }: { scope: PortalScope; 
     };
   }, []);
 
-  const visibleHosts = useMemo(
-    () => hosts.filter((h) => hostMatchesPortalScope(h, scope)),
-    [hosts, scope],
-  );
-  const visibleServices = useMemo(
-    () => services.filter((s) => serviceMatchesPortalScope(s, scope)),
-    [services, scope],
-  );
-
   const inventoryEnvs = useMemo(() => {
-    const fromHosts = visibleHosts.flatMap((h) => hostEnvironmentsForFilter(h));
-    const fromServices = visibleServices.map((s) => normalizeEnvForFilter(s.environment));
+    const fromHosts = hosts.flatMap((h) => hostEnvironmentsForFilter(h));
+    const fromServices = services.map((s) => normalizeEnvForFilter(s.environment));
     return [...fromHosts, ...fromServices];
-  }, [visibleHosts, visibleServices]);
+  }, [hosts, services]);
 
   const inventoryProducts = useMemo(() => {
-    const fromHosts = visibleHosts.flatMap((h) => hostProductsForFilter(h));
-    const fromServices = visibleServices.map((s) => normalizeProductForFilter(serviceProduct(s)));
+    const fromHosts = hosts.flatMap((h) => hostProductsForFilter(h));
+    const fromServices = services.map((s) => normalizeProductForFilter(serviceProduct(s)));
     return [...fromHosts, ...fromServices];
-  }, [visibleHosts, visibleServices]);
+  }, [hosts, services]);
 
-  const envOptions = useMemo(
-    () => resolveOptions(scope, inventoryEnvs, "environments"),
-    [scope, inventoryEnvs],
-  );
-
-  const productOptions = useMemo(
-    () => resolveOptions(scope, inventoryProducts, "products"),
-    [scope, inventoryProducts],
-  );
+  const envOptions = useMemo(() => inventoryOptions(inventoryEnvs), [inventoryEnvs]);
+  const productOptions = useMemo(() => inventoryOptions(inventoryProducts), [inventoryProducts]);
 
   const setSelectedEnvs = useCallback((values: Iterable<string>) => setSelectedEnvsState(new Set(values)), []);
   const setSelectedProducts = useCallback((values: Iterable<string>) => setSelectedProductsState(new Set(values)), []);
@@ -148,7 +89,6 @@ export function PortalFilterProvider({ scope, children }: { scope: PortalScope; 
 
   const value = useMemo(
     () => ({
-      scope,
       selectedEnvs,
       selectedProducts,
       envOptions,
@@ -161,7 +101,6 @@ export function PortalFilterProvider({ scope, children }: { scope: PortalScope; 
       setSelectedProducts,
     }),
     [
-      scope,
       selectedEnvs,
       selectedProducts,
       envOptions,

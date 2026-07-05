@@ -19,7 +19,7 @@ import {
   SummaryChip,
 } from "../components/ui/portalUi";
 import { usePageTitle } from "../lib/pageTitle";
-import { matchesPortalEnvFilter, matchesPortalProductFilter, serviceMatchesPortalScope, usePortalFilters } from "../lib/portalFilters";
+import { matchesPortalEnvFilter, matchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import {
   SERVICES_COLUMN_IDS,
   SERVICES_COLUMN_LABELS,
@@ -44,7 +44,7 @@ type ServicesPageProps = {
 export function ServicesPage({ view, onViewSaved }: ServicesPageProps) {
   usePageTitle(view.title, `Flat inventory of every service instance · refresh ${POLL_MS / 1000}s`);
   const navigate = useNavigate();
-  const { scope, selectedEnvs, selectedProducts, setSelectedEnvs, setSelectedProducts } = usePortalFilters();
+  const { selectedEnvs, selectedProducts, setSelectedEnvs, setSelectedProducts } = usePortalFilters();
   const [rows, setRows] = useState<Awaited<ReturnType<typeof fetchServices>>["services"]>([]);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -89,7 +89,6 @@ export function ServicesPage({ view, onViewSaved }: ServicesPageProps) {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
-      if (!serviceMatchesPortalScope(r, scope)) return false;
       if (filterStatus !== "all" && r.status !== filterStatus) return false;
       if (!matchesPortalEnvFilter(r.environment, selectedEnvs)) return false;
       if (!matchesPortalProductFilter(serviceProduct(r), selectedProducts)) return false;
@@ -112,7 +111,7 @@ export function ServicesPage({ view, onViewSaved }: ServicesPageProps) {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [rows, scope, search, filterStatus, selectedEnvs, selectedProducts]);
+  }, [rows, search, filterStatus, selectedEnvs, selectedProducts]);
 
   const summary = useMemo(
     () => ({

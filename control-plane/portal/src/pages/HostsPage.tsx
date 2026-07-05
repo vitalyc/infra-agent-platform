@@ -71,7 +71,7 @@ import {
 
 import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent, memPeakPercent } from "../lib/hostUi";
 
-import { hostMatchesPortalScope, hostMatchesPortalEnvFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
+import { hostMatchesPortalEnvFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
 import { usePageTitle } from "../lib/pageTitle";
 import { tagPairs } from "../lib/tableFormat";
@@ -451,7 +451,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   usePageTitle(view.title, "Managed hosts, agents, and service drill-down");
   const navigate = useNavigate();
-  const { scope, selectedEnvs, selectedProducts, setSelectedEnvs, setSelectedProducts } = usePortalFilters();
+  const { selectedEnvs, selectedProducts, setSelectedEnvs, setSelectedProducts } = usePortalFilters();
 
   const [hosts, setHosts] = useState<HostListItem[]>([]);
 
@@ -533,16 +533,11 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
 
 
-  const scopedHosts = useMemo(
-    () => hosts.filter((h) => hostMatchesPortalScope(h, scope)),
-    [hosts, scope],
-  );
-
   const filteredHosts = useMemo(
 
-    () => applyHostFilters(scopedHosts, search, statusFilter, selectedEnvs, selectedProducts),
+    () => applyHostFilters(hosts, search, statusFilter, selectedEnvs, selectedProducts),
 
-    [scopedHosts, search, statusFilter, selectedEnvs, selectedProducts],
+    [hosts, search, statusFilter, selectedEnvs, selectedProducts],
 
   );
 
