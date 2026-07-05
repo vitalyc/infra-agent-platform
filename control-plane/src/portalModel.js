@@ -65,6 +65,28 @@ function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now()) {
   return fresh ? "live" : "dead";
 }
 
+function effectiveServiceStatus(rec, service, deadTimeoutMs, nowMs = Date.now()) {
+  const s = service || {};
+  const stored = String(s.status || "unknown").toLowerCase();
+
+  if (stored === "missing" || stored === "dead") {
+    return { status: stored, missing_since_at: s.missing_since_at || null };
+  }
+
+  if (agentConnectivityStatus(rec, deadTimeoutMs, nowMs) === "live") {
+    return { status: stored, missing_since_at: s.missing_since_at || null };
+  }
+
+  const missingSinceAt = s.missing_since_at || s.last_seen_at || rec.last_seen_at || null;
+  if (!missingSinceAt) {
+    return { status: "dead", missing_since_at: null };
+  }
+  const missingSinceMs = Date.parse(missingSinceAt);
+  const missingForMs = Number.isFinite(missingSinceMs) ? nowMs - missingSinceMs : deadTimeoutMs;
+  const status = missingForMs >= deadTimeoutMs ? "dead" : "missing";
+  return { status, missing_since_at: missingSinceAt };
+}
+
 function ec2InstanceTags(hostFacts) {
   const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
   const network = hf.network && typeof hf.network === "object" ? hf.network : {};
@@ -111,6 +133,7 @@ function buildHostListItem(rec, opts) {
   const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
   const hf = rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+  const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
 
   return {
     agent_id: rec.agent_id,
@@ -121,7 +144,7 @@ function buildHostListItem(rec, opts) {
     tags: effectiveHostTags(rec),
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
     gpu: null,
-    service_counts: serviceCounts(services),
+    service_counts: serviceCounts(effectiveServices),
     products: hostProducts(rec),
     environments: hostEnvironments(rec),
     last_seen_at: rec.last_seen_at || null,
@@ -151,11 +174,14 @@ function resolveEnvironment(hostTags, serviceTags) {
   return null;
 }
 
-function buildServiceListItem(rec, service) {
+function buildServiceListItem(rec, service, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
   const s = service || {};
   const hostTags = effectiveHostTags(rec);
   const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
   const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
+  const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
   return {
     host: rec.agent_id,
     display_hostname: displayHostname(rec.host_facts),
@@ -175,9 +201,9 @@ function buildServiceListItem(rec, service) {
     safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
     cognito_pools: Array.isArray(s.cognito_pools) ? s.cognito_pools : null,
     cognito_pools_error: s.cognito_pools_error || null,
-    status: s.status || "unknown",
+    status: effective.status,
     heartbeat: s.last_seen_at || null,
-    missing_since_at: s.missing_since_at || null,
+    missing_since_at: effective.missing_since_at,
     last_started_at: s.last_started_at || null,
     process_metrics: pm,
     health: s.health && typeof s.health === "object" ? s.health : null,
@@ -185,8 +211,8 @@ function buildServiceListItem(rec, service) {
   };
 }
 
-function buildHostServiceRow(rec, service) {
-  return buildServiceListItem(rec, service);
+function buildHostServiceRow(rec, service, opts) {
+  return buildServiceListItem(rec, service, opts);
 }
 
 module.exports = {
@@ -194,6 +220,7 @@ module.exports = {
   hostMetrics,
   touchMetricsPeaks,
   effectiveHostTags,
+  effectiveServiceStatus,
   buildHostListItem,
   buildHostDetail,
   buildHostServiceRow,
