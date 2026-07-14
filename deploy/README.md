@@ -6,7 +6,9 @@ Uses the **same GitHub Actions variables and flow as [auth-service](https://gith
 push deploy-<env>  (or workflow_dispatch)
   → resolve environment (dev, …)
   → build release.tgz → S3
-  → SSM AWS-RunShellScript on EC2 → pm2 reload
+  → resolve EC2 targets, split by PlatformDetails (Linux vs Windows)
+  → Linux:  SSM AWS-RunShellScript  → /opt/infra-agent + pm2
+  → Windows: SSM AWS-RunPowerShellScript → C:\infra-agent + pm2
 ```
 
 Release tarball contains **`agent-service/` only** (with `node_modules` and embedded `src/logs-s3.js`). Not included: `lib/`, `agent-ui/`, `control-plane/`.
@@ -232,4 +234,19 @@ See [control-plane/docs/ops-checklist.md](../control-plane/docs/ops-checklist.md
 
 ## Windows hosts
 
-For Windows EC2, use `deploy/windows/install-agent.ps1` manually or a separate workflow. The default workflow matches auth-service (**Linux + PM2**).
+The **Deploy infra-agent-platform** workflow auto-detects OS via EC2 `PlatformDetails` and deploys:
+
+| OS | SSM document | Install root | Process manager |
+|----|--------------|--------------|-----------------|
+| Linux / UNIX | `AWS-RunShellScript` | `/opt/infra-agent` | PM2 |
+| Windows | `AWS-RunPowerShellScript` | `C:\infra-agent` | PM2 (`C:\pm2`) |
+
+Same `release.tgz` artifact is used on both. Host scripts: `.github/scripts/deploy_ec2.sh` (Linux), `.github/scripts/deploy_ec2.ps1` (Windows).
+
+**Windows first-time prerequisites** (before CI deploy):
+
+1. SSM Agent + instance profile with `AmazonSSMManagedInstanceCore` and S3 read on the deploy bucket  
+2. Node.js + PM2 Windows install (`pm2-windows/install` → `C:\pm2`)  
+3. `C:\infra-agent\shared\.env` (create from `agent-service/.env.example`)
+
+Optional manual NSSM-based installer (not used by CI): `deploy/windows/install-agent.ps1`.

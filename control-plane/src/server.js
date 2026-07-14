@@ -1042,18 +1042,21 @@ class Store {
     const hosts = [];
     const nowMs = Date.now();
     for (const rec of this.agents.values()) {
-      const services = (rec.service_instances || []).map((s) => ({
-        service_type: s.service_type || "unknown",
-        instance_key: s.instance_key || "?",
-        version: s.version || null,
-        pid: s.pid || null,
-        tags: s.tags && typeof s.tags === "object" ? s.tags : {},
-        group: s.group && typeof s.group === "object" ? s.group : {},
-        links: Array.isArray(s.links) ? s.links : [],
-        status: s.status || "unknown",
-        last_seen_at: s.last_seen_at || null,
-        missing_since_at: s.missing_since_at || null,
-      }));
+      const services = (rec.service_instances || []).map((s) => {
+        const effective = portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs);
+        return {
+          service_type: s.service_type || "unknown",
+          instance_key: s.instance_key || "?",
+          version: s.version || null,
+          pid: s.pid || null,
+          tags: s.tags && typeof s.tags === "object" ? s.tags : {},
+          group: s.group && typeof s.group === "object" ? s.group : {},
+          links: Array.isArray(s.links) ? s.links : [],
+          status: effective.status,
+          last_seen_at: s.last_seen_at || null,
+          missing_since_at: effective.missing_since_at,
+        };
+      });
       const serviceNames = services.map((s) => {
         return `${s.service_type}(${s.instance_key})`;
       });
@@ -1098,10 +1101,11 @@ class Store {
 
   getServicesList() {
     const rows = [];
+    const opts = { deadTimeoutMs: this.deadTimeoutMs };
     for (const rec of this.agents.values()) {
       const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
       for (const s of services) {
-        rows.push(portalModel.buildServiceListItem(rec, s));
+        rows.push(portalModel.buildServiceListItem(rec, s, opts));
       }
     }
     return rows;
@@ -1220,8 +1224,9 @@ class Store {
   getPortalHostServices(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
+    const opts = { deadTimeoutMs: this.deadTimeoutMs };
     const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-    return services.map((s) => portalModel.buildHostServiceRow(rec, s));
+    return services.map((s) => portalModel.buildHostServiceRow(rec, s, opts));
   }
 
   listUiViews(userId, pageType) {

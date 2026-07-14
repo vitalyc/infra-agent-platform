@@ -5,7 +5,11 @@
   "description": "Host agent runtime: local app register/heartbeat API and job runner (MVP scaffolding).",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "pm2:start": "pm2 start ecosystem.config.cjs --only infra-agent-service",
+    "pm2:stop": "pm2 delete infra-agent-service",
+    "pm2:restart": "pm2 restart infra-agent-service",
+    "pm2:logs": "pm2 logs infra-agent-service"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.678.0",
