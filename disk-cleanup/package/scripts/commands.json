@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "package_key": "disk-cleanup",
+  "package_version": "1.0.0",
+  "commands": [
+    {
+      "command_ref": "disk-cleanup/clean",
+      "display_name": "Clean disk under /opt (keep 2 releases, prune *.gz logs)",
+      "entry_relative": "cleanup-disk.sh",
+      "disruptive": true
+    }
+  ]
+}
