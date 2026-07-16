@@ -11,6 +11,7 @@ import {
   type ServicesView,
 } from "./api/client";
 import { Shell } from "./components/Shell";
+import { AlertsPage } from "./pages/AlertsPage";
 import { HostsPage } from "./pages/HostsPage";
 import { JobsPage } from "./pages/JobsPage";
 import { LogsPage } from "./pages/LogsPage";
@@ -83,6 +84,7 @@ export default function App() {
         <Route path="services/:viewId" element={<ServicesRoute serviceViews={serviceViews} onViewSaved={reloadViews} />} />
         <Route path="logs" element={<LogsPage />} />
         <Route path="jobs" element={<JobsPage />} />
+        <Route path="alerts" element={<AlertsPage />} />
         <Route path="products/:productId" element={<ProductRoute products={products} scope={session.scope} />} />
       </Route>
     </Routes>

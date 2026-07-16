@@ -29,15 +29,44 @@ export type HostListItem = {
   metrics: {
     cpu_percent: number | null;
     cpu_peak_percent?: number | null;
+    cpu_peak_at?: string | null;
+    cpu_peak_top?: MetricTopService[];
     memory?: { used_bytes?: number; total_bytes?: number } | null;
     memory_peak_percent?: number | null;
+    memory_peak_at?: string | null;
+    memory_peak_top?: MetricTopService[];
     disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
     collected_at?: string | null;
   } | null;
   gpu: null;
   service_counts: { live: number; missing: number; dead: number };
+  alert_counts?: { open: number; last_24h: number };
   last_seen_at: string | null;
   agent_version: string | null;
+};
+
+export type MetricTopService = {
+  service_type: string;
+  instance_key: string;
+  pid?: number | null;
+  cpu_percent?: number | null;
+  memory_mb?: number | null;
+  counters?: Record<string, unknown> | null;
+};
+
+export type MetricAlertEvent = {
+  id: string;
+  kind: "cpu" | "memory" | string;
+  max_value: number;
+  started_at: string;
+  ended_at: string | null;
+  top_services: MetricTopService[];
+  service_counts?: { live: number; fail: number; missing: number };
+  agent_id: string;
+  display_hostname: string | null;
+  environments?: string[];
+  products?: string[];
+  tags?: Record<string, unknown>;
 };
 
 export type ServiceLink = {
@@ -230,6 +259,25 @@ export function fetchAuthMe() {
 
 export function fetchHosts() {
   return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
+}
+
+export function fetchAlerts(params?: {
+  kind?: string;
+  environment?: string;
+  product?: string;
+  agent_id?: string;
+  host?: string;
+  since?: string;
+}) {
+  const q = new URLSearchParams();
+  if (params?.kind) q.set("kind", params.kind);
+  if (params?.environment) q.set("environment", params.environment);
+  if (params?.product) q.set("product", params.product);
+  if (params?.agent_id) q.set("agent_id", params.agent_id);
+  if (params?.host) q.set("host", params.host);
+  if (params?.since) q.set("since", params.since);
+  const qs = q.toString();
+  return apiFetch<{ alerts: MetricAlertEvent[]; server_time?: string }>(`/api/v1/alerts${qs ? `?${qs}` : ""}`);
 }
 
 export function fetchHostServices(agentId: string) {

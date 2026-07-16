@@ -145,7 +145,10 @@ Sent inside heartbeat as `host_status`:
 |-------|------|-------------|
 | `health.status` | string | Agent self-health (typically `"ok"`) |
 | `uptime_seconds` | number | Agent process uptime |
+| `system` | object | CPU / memory / disk (`cpu_percent`, `memory`, `disk`) |
 | `log_upload` | object | See [Log upload status](#log-upload-status) |
+
+Control plane derives **lifetime peaks** (`metrics_peaks`) and a **metric episode ring** (`metric_events`, last 50 or 72h) from `host_status.system` plus inventory `process_metrics` / `counters`. Episodes open after 2 consecutive samples above threshold (CPU ≥90%, memory ≥95%) and power `GET /api/v1/alerts` and the portal Alerts page.
 
 ### 3.5 Heartbeat inventory push
 

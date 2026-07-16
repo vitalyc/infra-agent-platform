@@ -1,5 +1,6 @@
 const path = require("path");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
+const metricEpisodes = require("./metricEpisodes");
 
 function displayHostname(hostFacts) {
   const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
@@ -23,31 +24,24 @@ function hostMetrics(hostStatus, metricsPeaks) {
   return {
     cpu_percent: cpuCurrent,
     cpu_peak_percent: cpuPeak,
+    cpu_peak_at: peaks.cpu_at || null,
+    cpu_peak_top: Array.isArray(peaks.cpu_top) ? peaks.cpu_top : [],
     memory,
     memory_peak_percent: memPeak,
+    memory_peak_at: peaks.memory_at || null,
+    memory_peak_top: Array.isArray(peaks.memory_top) ? peaks.memory_top : [],
     disk: Array.isArray(sys.disk) ? sys.disk : [],
     collected_at: sys.collected_at || null,
   };
 }
 
+/** @deprecated Prefer processHostMetrics after service upsert; kept for simple peak-only updates. */
 function touchMetricsPeaks(rec, hostStatus) {
-  const sys = hostStatus && hostStatus.system && typeof hostStatus.system === "object" ? hostStatus.system : null;
-  if (!sys) return;
-  const peaks =
-    rec.metrics_peaks && typeof rec.metrics_peaks === "object"
-      ? rec.metrics_peaks
-      : { cpu_percent: null, memory_percent: null };
-
-  if (sys.cpu_percent != null && Number.isFinite(sys.cpu_percent)) {
-    const cpu = Math.round(sys.cpu_percent);
-    peaks.cpu_percent = peaks.cpu_percent == null ? cpu : Math.max(peaks.cpu_percent, cpu);
-  }
-  const memory = sys.memory && typeof sys.memory === "object" ? sys.memory : null;
-  if (memory?.total_bytes && memory.used_bytes != null) {
-    const pct = Math.round((memory.used_bytes / memory.total_bytes) * 100);
-    peaks.memory_percent = peaks.memory_percent == null ? pct : Math.max(peaks.memory_percent, pct);
-  }
-  rec.metrics_peaks = peaks;
+  metricEpisodes.enrichMetricsPeaks(rec, hostStatus, {
+    nowIso: new Date().toISOString(),
+    cpuTop: [],
+    memTop: [],
+  });
 }
 
 function serviceCounts(services) {
@@ -189,6 +183,7 @@ function buildHostListItem(rec, opts) {
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
     gpu: null,
     service_counts: serviceCounts(effectiveServices),
+    alert_counts: metricEpisodes.alertCounts(rec.metric_events, nowMs),
     products: hostProducts(rec),
     environments: hostEnvironments(rec),
     last_seen_at: rec.last_seen_at || null,
@@ -300,4 +295,6 @@ module.exports = {
   buildHostServiceRow,
   buildServiceListItem,
   sharedPidSetForHost,
+  hostProducts,
+  hostEnvironments,
 };
