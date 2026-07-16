@@ -6,6 +6,7 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 
 const commandsPlatform = require("./commandsPlatform");
+const agentTags = require("./agentTags");
 
 const execFileAsync = promisify(execFile);
 const AGENT_VERSION = require("../package.json").version;
@@ -153,6 +154,7 @@ async function buildHostFacts() {
   const base = commandsPlatform.detectLocalHostCommandsPlatform();
   const network = await collectNetworkInfo();
   const ec2 = network.ec2;
+  const config_tags = agentTags.readConfigTags(process.env);
   const displayHostname =
     (ec2 && ec2.tags && ec2.tags.Name) ||
     (ec2 && ec2.local_hostname) ||
@@ -162,6 +164,7 @@ async function buildHostFacts() {
     agent_version: AGENT_VERSION,
     display_hostname: displayHostname,
     network,
+    config_tags,
   };
 }
 

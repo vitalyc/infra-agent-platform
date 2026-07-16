@@ -25,6 +25,12 @@ import { cn } from "../lib/statusUi";
 import { serviceProductLabel } from "../lib/serviceProduct";
 import { resolveServiceVersion } from "../lib/serviceVersion";
 import { HOST_PANEL_SERVICE_COLUMNS, visibilityFromColumnIds } from "../lib/serviceView";
+import {
+  discoverySourceBadgeClass,
+  discoverySourceLabel,
+  discoverySourceTitle,
+  resolveDiscoverySource,
+} from "../lib/serviceDiscovery";
 
 const columnHelper = createColumnHelper<ServiceListItem>();
 
@@ -130,9 +136,42 @@ function buildColumns(
   }
 
   cols.push(
+    columnHelper.display({
+      id: "source",
+      header: "Source",
+      cell: ({ row }) => {
+        const source = resolveDiscoverySource(row.original);
+        const label = discoverySourceLabel(source);
+        if (label === "—") {
+          return <span className="text-muted-foreground/30 text-xs">—</span>;
+        }
+        return (
+          <span
+            className={`inline-block px-1.5 py-0.5 text-[10px] font-mono rounded border ${discoverySourceBadgeClass(source)}`}
+            title={discoverySourceTitle(row.original)}
+          >
+            {label}
+          </span>
+        );
+      },
+    }),
     columnHelper.accessor("pid", {
       header: "PID",
-      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() ?? "—"}</span>,
+      cell: (c) => {
+        const pid = c.getValue();
+        const shared = Boolean(c.row.original.shared_pid);
+        if (pid == null) return <span className="font-mono text-xs text-muted-foreground">—</span>;
+        return (
+          <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground" title={shared ? "Same PID on another service row" : undefined}>
+            {pid}
+            {shared ? (
+              <span className="text-[9px] uppercase tracking-wide text-amber-400/90 border border-amber-500/30 rounded px-1 py-px">
+                shared
+              </span>
+            ) : null}
+          </span>
+        );
+      },
     }),
     columnHelper.accessor((r) => resolveServiceVersion(r), {
       id: "app_version",

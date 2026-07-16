@@ -101,7 +101,8 @@ Apps embed `@tgitech/app-agent-client` and call the local agent API at `http://1
 | `safe_config` | object | no | Redacted config key-values safe to display |
 | `started_at` | ISO string | no | Process start time |
 | `displayName` | string | no | Human label (kept in agent meta; not in CP UI today) |
-| `discovery` | object | no | How instance was found (process scan) |
+| `discovery` | object | no | How instance was found: `{ source, method, by, pm2_name?, executable?, cwd?, … }` |
+| `shared_pid` | boolean | no | Same OS PID reported by another live row on this host |
 
 ### 3.2 Process discovery (optional)
 
@@ -116,8 +117,10 @@ Synthetic fields added by discovery:
 | `tags.discovery_mode` | `"process_scan"` |
 | `group.rule_id` | rule id from config |
 | `group.strategy` | `"process_scan_rule"` |
+| `discovery.source` | `"process_scan"` |
 | `discovery.by` | `"agent-service"` |
 | `discovery.method` | `"win32_process_scan"` |
+| `discovery.executable` | full path to matched exe |
 | `install_root` | dirname of executable |
 
 ### 3.3 Host facts (agent → control plane)
@@ -155,7 +158,8 @@ Sent inside heartbeat as `host_status`:
 | `tags`, `group`, `links` | ✓ | ✓ |
 | `install_root`, `config_roots`, `config_files` | ✓ | ✓ |
 | `log_targets`, `safe_config` | ✓ | ✓ |
-| `counters`, `health`, `last_started_at` | ✓ | **Not stored** (dropped on ingest) |
+| `discovery`, `shared_pid` | ✓ | ✓ |
+| `counters`, `health`, `last_started_at`, `process_metrics` | ✓ | ✓ |
 
 ### 3.6 Shared type definitions
 
@@ -259,18 +263,23 @@ Tags are **flat key/value objects**, not a normalized tag table.
 | `role` | app or rule | Display |
 | `name` | app or rule | Display name |
 | `client` | app or rule | Often mirrored in `group.client` |
-| `discovery_mode` | process discovery | `"process_scan"` |
+| `discovery_mode` | process discovery / pm2 / heartbeat | `"process_scan"` \| `"pm2"` \| `"app_register"` |
+| `integration` | pm2 correlation | `"pm2_only"` \| `"agent_integrated"` \| `"process_scan"` |
+| `pm2_name` | pm2 discovery | PM2 process name |
 
 ### Resolution rules (UI + server)
 
 **Environment** (service row):
 
 ```
-environment = service.tags.environment
-           OR host.tags.environment
+environment = host_facts.config_tags.AGENT_TAG_ENVIRONMENT
+           OR service.tags.environment
+           OR EC2 tag environment (host_facts.network.ec2.tags.environment)
+           OR host_facts.config_tags.ENVIRONMENT
            OR "unassigned"
 ```
 
+`AGENT_TAG_ENVIRONMENT` is the inventory/service label. `ENVIRONMENT` is the general Node/runtime knob and is only a fallback.
 **Product** (filter only):
 
 ```

@@ -64,6 +64,19 @@ export type ServiceListItem = {
   safe_config: Record<string, unknown>;
   cognito_pools?: unknown[] | null;
   cognito_pools_error?: string | null;
+  discovery?: {
+    source?: string | null;
+    method?: string | null;
+    by?: string | null;
+    pm2_name?: string | null;
+    pm_id?: number | null;
+    executable?: string | null;
+    cwd?: string | null;
+    discovered_process_name?: string | null;
+    observed_at?: string | null;
+    agent_id?: string | null;
+  } | null;
+  shared_pid?: boolean;
   status: string;
   heartbeat: string | null;
   missing_since_at: string | null;

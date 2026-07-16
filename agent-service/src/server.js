@@ -15,6 +15,7 @@ const { applyServiceOverlay } = require("./inventoryMerge");
 const { LocalUiBridge } = require("./localUiBridge");
 const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
+const { resolveDiscoveryForInstance, alignDiscoveryTags } = require("./discoveryMeta");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -460,18 +461,34 @@ async function main() {
       hostMetrics.collectProcessMetrics(pids),
     ]);
 
+    const pidCounts = new Map();
+    for (const x of snapshot) {
+      if (x.pid == null) continue;
+      const n = Number(x.pid);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      pidCounts.set(n, (pidCounts.get(n) || 0) + 1);
+    }
+
     const serviceInstances = snapshot.map((x) => {
       const overlay = serviceConfigStore.get(x.service_type, x.instance_key);
       const mergedMeta = applyServiceOverlay(x.meta || {}, overlay);
       const processMetrics = hostMetrics.metricsForPid(processMetricsByPid, x.pid);
       const appStartedAt = mergedMeta.started_at ? mergedMeta.started_at : null;
       const cognito = resolveCognitoPools(mergedMeta);
+      const discovery = resolveDiscoveryForInstance(mergedMeta, x.instance_key, agentId);
+      const tags = alignDiscoveryTags(
+        mergedMeta.tags && typeof mergedMeta.tags === "object" ? mergedMeta.tags : {},
+        discovery,
+      );
+      const pidNum = x.pid != null ? Number(x.pid) : null;
+      const sharedPid =
+        pidNum != null && Number.isFinite(pidNum) && pidNum > 0 ? (pidCounts.get(pidNum) || 0) > 1 : false;
       return {
         service_type: x.service_type,
         instance_key: x.instance_key,
         version: x.version,
         pid: x.pid,
-        tags: mergedMeta.tags && typeof mergedMeta.tags === "object" ? mergedMeta.tags : {},
+        tags,
         group: mergedMeta.group && typeof mergedMeta.group === "object" ? mergedMeta.group : undefined,
         links: Array.isArray(mergedMeta.links) ? mergedMeta.links : undefined,
         counters: mergedMeta.counters && typeof mergedMeta.counters === "object" ? mergedMeta.counters : {},
@@ -483,6 +500,8 @@ async function main() {
         safe_config: resolveSafeConfig(mergedMeta),
         cognito_pools: cognito.cognito_pools,
         cognito_pools_error: cognito.cognito_pools_error,
+        discovery,
+        shared_pid: sharedPid,
         last_started_at: processMetrics && processMetrics.started_at ? processMetrics.started_at : appStartedAt,
         process_metrics: processMetrics || undefined,
       };

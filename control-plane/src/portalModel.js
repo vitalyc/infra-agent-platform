@@ -96,13 +96,57 @@ function ec2InstanceTags(hostFacts) {
   return { ...tags };
 }
 
+function configTagsFromHostFacts(hostFacts) {
+  const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
+  return hf.config_tags && typeof hf.config_tags === "object" ? hf.config_tags : {};
+}
+
+function trimTag(value) {
+  if (value == null) return null;
+  const s = String(value).trim();
+  return s ? s : null;
+}
+
+/**
+ * Environment priority (highest first):
+ * AGENT_TAG_ENVIRONMENT > service.tags.environment > EC2 environment > ENVIRONMENT
+ */
+function resolveEnvironmentLabel({ agentTagEnvironment, serviceEnvironment, ec2Environment, nodeEnvironment } = {}) {
+  return (
+    trimTag(agentTagEnvironment) ||
+    trimTag(serviceEnvironment) ||
+    trimTag(ec2Environment) ||
+    trimTag(nodeEnvironment) ||
+    null
+  );
+}
+
 function effectiveHostTags(rec) {
   const operatorTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
   const ec2Tags = ec2InstanceTags(rec.host_facts);
-  return { ...ec2Tags, ...operatorTags };
+  const cfg = configTagsFromHostFacts(rec.host_facts);
+
+  const fromNodeEnv = {};
+  const nodeEnv = trimTag(cfg.ENVIRONMENT);
+  if (nodeEnv) fromNodeEnv.environment = nodeEnv;
+
+  const fromAgentTag = {};
+  const agentEnv = trimTag(cfg.AGENT_TAG_ENVIRONMENT);
+  if (agentEnv) fromAgentTag.environment = agentEnv;
+  const product = trimTag(cfg.AGENT_TAG_PRODUCT);
+  if (product) fromAgentTag.product = product;
+  const role = trimTag(cfg.AGENT_TAG_ROLE);
+  if (role) fromAgentTag.role = role;
+  const name = trimTag(cfg.AGENT_TAG_NAME);
+  if (name) fromAgentTag.name = name;
+  const client = trimTag(cfg.AGENT_TAG_CLIENT);
+  if (client) fromAgentTag.client = client;
+
+  // ENVIRONMENT < EC2 < AGENT_TAG_* < operator PUT tags
+  return { ...fromNodeEnv, ...ec2Tags, ...fromAgentTag, ...operatorTags };
 }
 
-const HOST_PRODUCT_TAG_KEYS = ["app", "tgi-portal-service"];
+const HOST_PRODUCT_TAG_KEYS = ["product", "app", "tgi-portal-service"];
 
 function hostProductsFromTags(hostTags) {
   const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
@@ -166,12 +210,16 @@ function buildHostDetail(rec, opts) {
   };
 }
 
-function resolveEnvironment(hostTags, serviceTags) {
+function resolveEnvironment(hostTags, serviceTags, hostFacts) {
   const tags = serviceTags && typeof serviceTags === "object" ? serviceTags : {};
-  const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
-  if (tags.environment) return String(tags.environment);
-  if (ht.environment) return String(ht.environment);
-  return null;
+  const cfg = configTagsFromHostFacts(hostFacts);
+  const ec2 = ec2InstanceTags(hostFacts);
+  return resolveEnvironmentLabel({
+    agentTagEnvironment: cfg.AGENT_TAG_ENVIRONMENT,
+    serviceEnvironment: tags.environment,
+    ec2Environment: ec2.environment,
+    nodeEnvironment: cfg.ENVIRONMENT,
+  });
 }
 
 function buildServiceListItem(rec, service, opts) {
@@ -182,6 +230,10 @@ function buildServiceListItem(rec, service, opts) {
   const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
   const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
   const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+  const sharedFromHost =
+    opts && opts.sharedPidSet instanceof Set && s.pid != null
+      ? opts.sharedPidSet.has(Number(s.pid))
+      : false;
   return {
     host: rec.agent_id,
     display_hostname: displayHostname(rec.host_facts),
@@ -193,7 +245,7 @@ function buildServiceListItem(rec, service, opts) {
     tags,
     group: s.group && typeof s.group === "object" ? s.group : {},
     links: Array.isArray(s.links) ? s.links : [],
-    environment: resolveEnvironment(hostTags, tags),
+    environment: resolveEnvironment(hostTags, tags, rec.host_facts) || "unassigned",
     install_root: s.install_root || null,
     config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
     config_files: Array.isArray(s.config_files) ? s.config_files : [],
@@ -201,6 +253,8 @@ function buildServiceListItem(rec, service, opts) {
     safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
     cognito_pools: Array.isArray(s.cognito_pools) ? s.cognito_pools : null,
     cognito_pools_error: s.cognito_pools_error || null,
+    discovery: s.discovery && typeof s.discovery === "object" ? s.discovery : null,
+    shared_pid: Boolean(s.shared_pid) || sharedFromHost,
     status: effective.status,
     heartbeat: s.last_seen_at || null,
     missing_since_at: effective.missing_since_at,
@@ -209,6 +263,25 @@ function buildServiceListItem(rec, service, opts) {
     health: s.health && typeof s.health === "object" ? s.health : null,
     counters: s.counters && typeof s.counters === "object" ? s.counters : null,
   };
+}
+
+/** PIDs that appear on more than one non-dead service instance for a host. */
+function sharedPidSetForHost(rec, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const counts = new Map();
+  for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    if (effective.status === "dead") continue;
+    const pid = s.pid != null ? Number(s.pid) : NaN;
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    counts.set(pid, (counts.get(pid) || 0) + 1);
+  }
+  const shared = new Set();
+  for (const [pid, n] of counts.entries()) {
+    if (n > 1) shared.add(pid);
+  }
+  return shared;
 }
 
 function buildHostServiceRow(rec, service, opts) {
@@ -221,8 +294,10 @@ module.exports = {
   touchMetricsPeaks,
   effectiveHostTags,
   effectiveServiceStatus,
+  resolveEnvironmentLabel,
   buildHostListItem,
   buildHostDetail,
   buildHostServiceRow,
   buildServiceListItem,
+  sharedPidSetForHost,
 };

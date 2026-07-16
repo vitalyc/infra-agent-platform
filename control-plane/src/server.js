@@ -863,6 +863,8 @@ class Store {
           s.cognito_pools_error != null && String(s.cognito_pools_error).trim()
             ? String(s.cognito_pools_error)
             : prev.cognito_pools_error || null,
+        discovery: s.discovery && typeof s.discovery === "object" ? s.discovery : (prev.discovery || null),
+        shared_pid: typeof s.shared_pid === "boolean" ? s.shared_pid : Boolean(prev.shared_pid),
         last_started_at: s.last_started_at || prev.last_started_at || null,
         process_metrics:
           s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : (prev.process_metrics || null),
@@ -1101,9 +1103,10 @@ class Store {
 
   getServicesList() {
     const rows = [];
-    const opts = { deadTimeoutMs: this.deadTimeoutMs };
+    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
     for (const rec of this.agents.values()) {
       const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+      const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
       for (const s of services) {
         rows.push(portalModel.buildServiceListItem(rec, s, opts));
       }
@@ -1112,14 +1115,10 @@ class Store {
   }
 
   getEnvironmentServicesList() {
-    const rows = this.getServicesList().map((r) => {
-      const serviceEnv = r.tags && r.tags.environment ? r.tags.environment : null;
-      const hostEnv = r.host_tags && r.host_tags.environment ? r.host_tags.environment : null;
-      return {
-        ...r,
-        environment: serviceEnv || hostEnv || "unassigned",
-      };
-    });
+    const rows = this.getServicesList().map((r) => ({
+      ...r,
+      environment: r.environment || "unassigned",
+    }));
     rows.sort((a, b) => String(a.environment).localeCompare(String(b.environment)));
     return rows;
   }
@@ -1224,7 +1223,8 @@ class Store {
   getPortalHostServices(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
-    const opts = { deadTimeoutMs: this.deadTimeoutMs };
+    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
+    const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
     const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
     return services.map((s) => portalModel.buildHostServiceRow(rec, s, opts));
   }

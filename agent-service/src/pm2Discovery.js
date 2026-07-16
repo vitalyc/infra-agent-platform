@@ -1,5 +1,6 @@
 const { execPm2Jlist } = require("./pm2Client");
 const { pm2LogTargets } = require("./inventoryMerge");
+const { buildDiscovery, alignDiscoveryTags } = require("./discoveryMeta");
 
 function normalizePath(p) {
   return String(p || "")
@@ -141,17 +142,37 @@ class Pm2DiscoveryMonitor {
       const integration = correlated ? "agent_integrated" : "pm2_only";
       const logTargetsFromPm2 = pm2LogTargets(proc);
 
-      const payload = {
-        service_type: serviceType,
-        instance_key: instanceKey,
-        pid: proc.pid,
-        version: prevMeta.version || proc.version || null,
-        tags: {
+      const discovery = buildDiscovery({
+        tags: { discovery_mode: "pm2", pm2_name: pm2Name },
+        installRoot: proc.cwd,
+        instanceKey,
+        agentId: this.agentId,
+        cwd: proc.cwd,
+        pm2Name,
+        pmId: proc.pm_id,
+        observedAt: nowIso,
+        raw: {
+          source: "pm2",
+          method: "pm2_jlist",
+          by: "agent-service",
+        },
+      });
+      const tags = alignDiscoveryTags(
+        {
           ...prevTags,
           pm2_name: pm2Name,
           discovery_mode: "pm2",
           integration,
         },
+        discovery,
+      );
+
+      const payload = {
+        service_type: serviceType,
+        instance_key: instanceKey,
+        pid: proc.pid,
+        version: prevMeta.version || proc.version || null,
+        tags,
         group: prevMeta.group,
         links: prevMeta.links,
         install_root: proc.cwd,
@@ -171,14 +192,7 @@ class Pm2DiscoveryMonitor {
           ...(prevMeta.counters && typeof prevMeta.counters === "object" ? prevMeta.counters : {}),
           ...buildPm2Counters(proc),
         },
-        discovery: {
-          by: "agent-service",
-          method: "pm2_jlist",
-          observed_at: nowIso,
-          agent_id: this.agentId,
-          pm2_name: pm2Name,
-          pm_id: proc.pm_id,
-        },
+        discovery,
         _pm2_log_targets: logTargetsFromPm2,
       };
 
