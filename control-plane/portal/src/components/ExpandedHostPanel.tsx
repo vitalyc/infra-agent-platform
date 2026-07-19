@@ -13,9 +13,9 @@ import { InvalidateHostButton } from "./InvalidateHostButton";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
 import { formatJobWhen, jobStatusClass, jobStatusDotClass, jobStatusTextClass, jobTitle } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
-import { destructiveButtonDisabledClass } from "../lib/statusUi";
+import { queueRestartHostJob } from "../lib/packageJob";
+import { destructiveButtonClass, cn } from "../lib/statusUi";
 import { buildPortalHostLogsUrl } from "../lib/logsUrl";
-import { cn } from "../lib/statusUi";
 
 const HOST_JOB_POLL_MS = 8000;
 
@@ -138,17 +138,27 @@ type ExpandedHostPanelProps = {
   defaultTab: "services" | "jobs";
   focusJobId?: string | null;
   onOpenPackageJob?: () => void;
+  onRestartHostQueued?: (jobId: string) => void;
   onInvalidated?: () => void;
 };
 
-export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJob, onInvalidated }: ExpandedHostPanelProps) {
+export function ExpandedHostPanel({
+  host,
+  defaultTab,
+  focusJobId,
+  onOpenPackageJob,
+  onRestartHostQueued,
+  onInvalidated,
+}: ExpandedHostPanelProps) {
   const [tab, setTab] = useState<"services" | "jobs">(defaultTab);
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
 
   const agentId = host.agent_id;
   const hostname = host.display_hostname || host.agent_id;
+  const hostPlatform = String(host.commands_platform || host.os_family || "").trim();
 
   const reloadServices = useCallback(() => {
     fetchHostServices(agentId)
@@ -210,6 +220,28 @@ export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJ
     const timer = window.setInterval(reloadJobs, HOST_JOB_POLL_MS);
     return () => window.clearInterval(timer);
   }, [tab, reloadJobs]);
+
+  async function handleRestartHost() {
+    const platformHint = hostPlatform || host.os_family || "unknown OS";
+    const ok = window.confirm(
+      `Restart host ${hostname} (${agentId}, ${platformHint})?\n\n` +
+        "On Windows the local user must approve in agent-ui (Reject cancels). " +
+        "The machine reboots about 60 seconds after the command runs.",
+    );
+    if (!ok) return;
+    setRestarting(true);
+    setError(null);
+    try {
+      const jobId = await queueRestartHostJob({ agentId, hostPlatform });
+      setTab("jobs");
+      reloadJobs();
+      if (jobId) onRestartHostQueued?.(jobId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRestarting(false);
+    }
+  }
 
   return (
     <div className="bg-card border-t border-border/30">
@@ -286,14 +318,15 @@ export function ExpandedHostPanel({ host, defaultTab, focusJobId, onOpenPackageJ
           </button>
           <button
             type="button"
-            disabled
-            title="Phase 1 — coming soon"
+            disabled={restarting}
+            title="Queue restart-host package (Windows requires agent-ui approval)"
+            onClick={() => void handleRestartHost()}
             className={cn(
-              "px-2.5 py-1 text-[11px] font-mono rounded",
-              destructiveButtonDisabledClass,
+              "px-2.5 py-1 text-[11px] font-mono rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
+              destructiveButtonClass,
             )}
           >
-            Restart Host
+            {restarting ? "Restarting…" : "Restart Host"}
           </button>
           <InvalidateHostButton
             agentId={agentId}

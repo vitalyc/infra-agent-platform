@@ -67,8 +67,8 @@ if ($LASTEXITCODE -ge 8) {
 if (-not (Test-Path -LiteralPath (Join-Path $ServiceRoot "package.json"))) {
   throw "Missing package.json in release ($ServiceRoot)"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $UiLauncherDir "start.cmd"))) {
-  throw "Missing $UiDir\launcher\start.cmd in package root"
+if (-not (Test-Path -LiteralPath (Join-Path $UiLauncherDir "start-hidden.ps1"))) {
+  throw "Missing $UiDir\launcher\start-hidden.ps1 in package root"
 }
 
 function Link-SharedFileToService {
@@ -178,9 +178,10 @@ function Test-Pm2AppExists {
 }
 
 function Install-AgentUiLauncher {
-  $startCmd = Join-Path $BaseDir "current\$UiDir\launcher\start.cmd"
-  if (-not (Test-Path -LiteralPath $startCmd)) {
-    throw "Missing UI launcher: $startCmd"
+  $launcherDir = Join-Path $BaseDir "current\$UiDir\launcher"
+  $startPs1 = Join-Path $launcherDir "start-hidden.ps1"
+  if (-not (Test-Path -LiteralPath $startPs1)) {
+    throw "Missing UI launcher: $startPs1"
   }
 
   # Package jobs run as SYSTEM: per-user Startup is wrong/skipped. Common Startup runs at each user logon.
@@ -191,13 +192,16 @@ function Install-AgentUiLauncher {
     $startup = [Environment]::GetFolderPath("Startup")
   }
 
+  # Hidden PowerShell starts node with -WindowStyle Hidden (no console for users to close).
   $shortcutPath = Join-Path $startup "InfraAgentUI.lnk"
+  $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $wsh = New-Object -ComObject WScript.Shell
   $lnk = $wsh.CreateShortcut($shortcutPath)
-  $lnk.TargetPath = $startCmd
-  $lnk.WorkingDirectory = Split-Path $startCmd -Parent
+  $lnk.TargetPath = $psExe
+  $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$startPs1`""
+  $lnk.WorkingDirectory = $launcherDir
   $lnk.WindowStyle = 7
-  $lnk.Description = "infra-agent UI launcher"
+  $lnk.Description = "infra-agent UI launcher (no console)"
   $lnk.Save()
   Write-Host "[OK] UI launcher shortcut -> $shortcutPath"
 }

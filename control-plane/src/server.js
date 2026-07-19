@@ -21,6 +21,7 @@ const { resolvePm2ProcessName } = require(path.join(__dirname, "..", "..", "lib"
 const { createCommandsCatalog } = require("./commandsCatalogStore");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
+const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
@@ -832,7 +833,6 @@ class Store {
       rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
     }
     rec.host_status = payload.host_status || {};
-    portalModel.touchMetricsPeaks(rec, rec.host_status);
     this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
 
@@ -863,6 +863,8 @@ class Store {
           s.cognito_pools_error != null && String(s.cognito_pools_error).trim()
             ? String(s.cognito_pools_error)
             : prev.cognito_pools_error || null,
+        discovery: s.discovery && typeof s.discovery === "object" ? s.discovery : (prev.discovery || null),
+        shared_pid: typeof s.shared_pid === "boolean" ? s.shared_pid : Boolean(prev.shared_pid),
         last_started_at: s.last_started_at || prev.last_started_at || null,
         process_metrics:
           s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : (prev.process_metrics || null),
@@ -892,6 +894,12 @@ class Store {
     }
 
     rec.service_instances = Array.from(existingMap.values());
+    metricEpisodes.processHostMetrics(rec, {
+      nowMs,
+      nowIso,
+      deadTimeoutMs: this.deadTimeoutMs,
+      effectiveStatusFn: (s) => portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs),
+    });
     rec.updated_at = rec.last_seen_at;
     this.markDirty();
 
@@ -1042,18 +1050,21 @@ class Store {
     const hosts = [];
     const nowMs = Date.now();
     for (const rec of this.agents.values()) {
-      const services = (rec.service_instances || []).map((s) => ({
-        service_type: s.service_type || "unknown",
-        instance_key: s.instance_key || "?",
-        version: s.version || null,
-        pid: s.pid || null,
-        tags: s.tags && typeof s.tags === "object" ? s.tags : {},
-        group: s.group && typeof s.group === "object" ? s.group : {},
-        links: Array.isArray(s.links) ? s.links : [],
-        status: s.status || "unknown",
-        last_seen_at: s.last_seen_at || null,
-        missing_since_at: s.missing_since_at || null,
-      }));
+      const services = (rec.service_instances || []).map((s) => {
+        const effective = portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs);
+        return {
+          service_type: s.service_type || "unknown",
+          instance_key: s.instance_key || "?",
+          version: s.version || null,
+          pid: s.pid || null,
+          tags: s.tags && typeof s.tags === "object" ? s.tags : {},
+          group: s.group && typeof s.group === "object" ? s.group : {},
+          links: Array.isArray(s.links) ? s.links : [],
+          status: effective.status,
+          last_seen_at: s.last_seen_at || null,
+          missing_since_at: effective.missing_since_at,
+        };
+      });
       const serviceNames = services.map((s) => {
         return `${s.service_type}(${s.instance_key})`;
       });
@@ -1098,24 +1109,22 @@ class Store {
 
   getServicesList() {
     const rows = [];
+    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
     for (const rec of this.agents.values()) {
       const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+      const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
       for (const s of services) {
-        rows.push(portalModel.buildServiceListItem(rec, s));
+        rows.push(portalModel.buildServiceListItem(rec, s, opts));
       }
     }
     return rows;
   }
 
   getEnvironmentServicesList() {
-    const rows = this.getServicesList().map((r) => {
-      const serviceEnv = r.tags && r.tags.environment ? r.tags.environment : null;
-      const hostEnv = r.host_tags && r.host_tags.environment ? r.host_tags.environment : null;
-      return {
-        ...r,
-        environment: serviceEnv || hostEnv || "unassigned",
-      };
-    });
+    const rows = this.getServicesList().map((r) => ({
+      ...r,
+      environment: r.environment || "unassigned",
+    }));
     rows.sort((a, b) => String(a.environment).localeCompare(String(b.environment)));
     return rows;
   }
@@ -1211,6 +1220,15 @@ class Store {
     return hosts;
   }
 
+  getPortalAlerts(query = {}) {
+    return metricEpisodes.listAlertsFromAgents(this.agents.values(), query, {
+      hostTagsFn: (rec) => portalModel.effectiveHostTags(rec),
+      environmentsFn: (rec) => portalModel.hostEnvironments(rec),
+      productsFn: (rec) => portalModel.hostProducts(rec),
+      displayHostnameFn: (rec) => portalModel.displayHostname(rec.host_facts),
+    });
+  }
+
   getPortalHostDetail(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
@@ -1220,8 +1238,10 @@ class Store {
   getPortalHostServices(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
+    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
+    const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
     const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-    return services.map((s) => portalModel.buildHostServiceRow(rec, s));
+    return services.map((s) => portalModel.buildHostServiceRow(rec, s, opts));
   }
 
   listUiViews(userId, pageType) {
@@ -2170,6 +2190,19 @@ async function main() {
       if (method === "GET" && pathname === "/api/v1/hosts") {
         if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getPortalHostsList(), server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/alerts") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const q = reqUrl.searchParams;
+        const alerts = store.getPortalAlerts({
+          kind: q.get("kind") || undefined,
+          environment: q.get("environment") || undefined,
+          product: q.get("product") || undefined,
+          agent_id: q.get("agent_id") || q.get("host") || undefined,
+          since: q.get("since") || undefined,
+        });
+        return sendJson(res, 200, { alerts, server_time: new Date().toISOString() });
       }
 
       const portalHostMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/);

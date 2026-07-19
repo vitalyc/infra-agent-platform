@@ -20,7 +20,7 @@ import {
 
 } from "@tanstack/react-table";
 
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { ChevronRight, Columns3, Package } from "lucide-react";
 
@@ -172,6 +172,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
         <PeakMetricBar
           current={row.original.metrics?.cpu_percent ?? null}
           peak={cpuPeakPercent(row.original.metrics)}
+          peakAt={row.original.metrics?.cpu_peak_at ?? null}
         />
       ),
 
@@ -187,6 +188,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
         <PeakMetricBar
           current={memPercent(row.original.metrics)}
           peak={memPeakPercent(row.original.metrics)}
+          peakAt={row.original.metrics?.memory_peak_at ?? null}
         />
       ),
 
@@ -266,7 +268,26 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       header: HOSTS_COLUMN_LABELS.alerts,
 
-      cell: () => <span className="text-xs font-mono text-muted-foreground/30">—</span>,
+      cell: ({ row }) => {
+        const ac = row.original.alert_counts;
+        const n = ac ? (ac.open > 0 ? ac.open : ac.last_24h) : 0;
+        if (!n) {
+          return <span className="text-xs font-mono text-muted-foreground/30">—</span>;
+        }
+        return (
+          <Link
+            to={`/alerts?host=${encodeURIComponent(row.original.agent_id)}`}
+            className={cn(
+              "text-xs font-mono tabular-nums hover:underline",
+              ac && ac.open > 0 ? "text-amber-400" : "text-muted-foreground",
+            )}
+            onClick={(e) => e.stopPropagation()}
+            title={ac && ac.open > 0 ? `${ac.open} open` : `${ac?.last_24h ?? n} in 24h`}
+          >
+            {ac && ac.open > 0 ? `${ac.open} open` : String(n)}
+          </Link>
+        );
+      },
 
     }),
 
@@ -1091,6 +1112,8 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                             focusJobId={focusJob?.agentId === agentId ? focusJob.jobId : undefined}
 
                             onOpenPackageJob={() => setPackageJobHosts([row.original])}
+
+                            onRestartHostQueued={(jobId) => setFocusJob({ agentId, jobId })}
 
                             onInvalidated={() => handleHostInvalidated(agentId)}
 

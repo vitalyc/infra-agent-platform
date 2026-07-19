@@ -42,7 +42,6 @@ function resolveAuthServiceOrigin(baseUrl) {
 
 function buildPortalAuthSession(me) {
   const id = String(me.user_id || me.email || "anonymous");
-  const allowed = Array.isArray(me.allowed_products) ? me.allowed_products : [];
   return {
     ok: true,
     plane_version: getPlaneVersion(),
@@ -54,7 +53,7 @@ function buildPortalAuthSession(me) {
     },
     scope: {
       environments: ["*"],
-      products: allowed.length ? allowed : ["*"],
+      products: ["*"],
     },
   };
 }

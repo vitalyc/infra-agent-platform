@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
+const { buildDiscovery, alignDiscoveryTags } = require("./discoveryMeta");
 
 const execFileAsync = promisify(execFile);
 
@@ -210,22 +211,45 @@ class ProcessDiscoveryMonitor {
             ? "instance count is within configured thresholds"
             : `instance count ${count} is outside [${rule.min_instances}, ${rule.max_instances}]`;
 
+        const installRoot = proc.executablePath ? path.dirname(proc.executablePath) : null;
+        const discovery = buildDiscovery({
+          tags: {
+            discovery_mode: "process_scan",
+            discovered_process_name: proc.name || null,
+          },
+          installRoot,
+          instanceKey,
+          agentId: this.agentId,
+          executable: proc.executablePath || null,
+          discoveredProcessName: proc.name || null,
+          observedAt: nowIso,
+          raw: {
+            source: "process_scan",
+            method: "win32_process_scan",
+            by: "agent-service",
+          },
+        });
+        const tags = alignDiscoveryTags(
+          {
+            ...rule.tags,
+            discovery_mode: "process_scan",
+            discovered_process_name: proc.name || null,
+          },
+          discovery,
+        );
+
         this.store.register({
           service_type: rule.service_type,
           instance_key: instanceKey,
           pid: proc.pid,
           version: null,
-          tags: {
-            ...rule.tags,
-            discovery_mode: "process_scan",
-            discovered_process_name: proc.name || null,
-          },
+          tags,
           group: {
             rule_id: rule.rule_id,
             strategy: "process_scan_rule",
           },
           links: rule.links,
-          install_root: proc.executablePath ? path.dirname(proc.executablePath) : null,
+          install_root: installRoot,
           config_roots: rule.config_roots,
           config_files: rule.config_files,
           log_targets: rule.log_targets,
@@ -239,12 +263,7 @@ class ProcessDiscoveryMonitor {
             instance_count_for_rule: count,
             instance_ordinal_for_rule: idx + 1,
           },
-          discovery: {
-            by: "agent-service",
-            method: "win32_process_scan",
-            observed_at: nowIso,
-            agent_id: this.agentId,
-          },
+          discovery,
         });
       }
     }

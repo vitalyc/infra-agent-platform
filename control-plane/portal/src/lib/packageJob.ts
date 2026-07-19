@@ -196,4 +196,36 @@ export async function queuePackageCommandJob(opts: {
   return String(result.job_id || "");
 }
 
+export function isRestartHostCommandRef(commandRef: string | null | undefined): boolean {
+  return String(commandRef || "").startsWith("restart-host/");
+}
+
+export function isWindowsHostPlatform(platform: string | null | undefined): boolean {
+  const p = String(platform || "").trim().toLowerCase();
+  return p === "win" || p === "windows";
+}
+
+/** Queue restart-host for one host; Windows always requires agent-ui approval. */
+export async function queueRestartHostJob(opts: {
+  agentId: string;
+  hostPlatform: string;
+}): Promise<string> {
+  const agentId = String(opts.agentId || "").trim();
+  if (!agentId) throw new Error("No target host.");
+  const hostPlatform = String(opts.hostPlatform || "").trim();
+  const { options } = await loadPackageCommandOptions(agentId, hostPlatform);
+  const choice =
+    options.find((o) => o.command_ref === "restart-host/windows" || o.command_ref === "restart-host/linux") ||
+    options.find((o) => isRestartHostCommandRef(o.command_ref));
+  if (!choice?.sha256) {
+    throw new Error("restart-host package is not available for this host OS. Build and upload commands/restart-host.zip.");
+  }
+  return queuePackageCommandJob({
+    hosts: [agentId],
+    hostPlatform,
+    choice,
+    requireUserApproval: isWindowsHostPlatform(hostPlatform),
+  });
+}
+
 export type { PackageArtifactMeta };

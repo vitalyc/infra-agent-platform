@@ -113,13 +113,47 @@ jobs:
         run: |
           set -euo pipefail
 
+          split_by_platform() {
+            local -a IDS=("$@")
+            local -a LINUX=() WINDOWS=()
+            if [ "${#IDS[@]}" -eq 0 ]; then
+              echo "linux_ids=" >> "$GITHUB_OUTPUT"
+              echo "windows_ids=" >> "$GITHUB_OUTPUT"
+              echo "instance_ids=" >> "$GITHUB_OUTPUT"
+              return
+            fi
+
+            while IFS=$'\t' read -r iid platform; do
+              [ -z "$iid" ] && continue
+              platform_lc=$(echo "$platform" | tr '[:upper:]' '[:lower:]')
+              if [[ "$platform_lc" == *windows* ]]; then
+                WINDOWS+=("$iid")
+              else
+                LINUX+=("$iid")
+              fi
+            done < <(aws ec2 describe-instances \
+              --instance-ids "${IDS[@]}" \
+              --query 'Reservations[].Instances[].[InstanceId,PlatformDetails]' \
+              --output text)
+
+            LINUX_CSV=$(IFS=,; echo "${LINUX[*]}")
+            WINDOWS_CSV=$(IFS=,; echo "${WINDOWS[*]}")
+            ALL_CSV=$(IFS=,; echo "${IDS[*]}")
+            echo "linux_ids=${LINUX_CSV}" >> "$GITHUB_OUTPUT"
+            echo "windows_ids=${WINDOWS_CSV}" >> "$GITHUB_OUTPUT"
+            echo "instance_ids=${ALL_CSV}" >> "$GITHUB_OUTPUT"
+            echo "Linux (${#LINUX[@]}): ${LINUX_CSV:-<none>}"
+            echo "Windows (${#WINDOWS[@]}): ${WINDOWS_CSV:-<none>}"
+          }
+
           echo "Target resolution priority: EC2_INSTANCE_ID -> EC2_NAME_TAG -> tag:app=$EC2_APP_TAG + tag:environment=$ENV_NAME"
 
           if [ -n "$EC2_INSTANCE_ID" ]; then
-            IDS="${EC2_INSTANCE_ID//[[:space:]]/}"
-            echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
-            echo "Using EC2_INSTANCE_ID from repository variables (${IDS//,/, })"
+            IDS_CSV="${EC2_INSTANCE_ID//[[:space:]]/}"
+            IFS=',' read -ra FOUND <<< "$IDS_CSV"
+            echo "Using EC2_INSTANCE_ID from repository variables (${IDS_CSV})"
             echo "Note: EC2_INSTANCE_ID overrides tag-based discovery. Clear this variable to deploy by tags."
+            split_by_platform "${FOUND[@]}"
             exit 0
           fi
 
@@ -132,9 +166,8 @@ jobs:
               echo "::error::No EC2 with tag Name=${EC2_NAME_TAG}."
               exit 1
             fi
-            IDS=$(IFS=,; echo "${FOUND[*]}")
-            echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
-            echo "Resolved by Name=${EC2_NAME_TAG}: $IDS"
+            echo "Resolved by Name=${EC2_NAME_TAG}"
+            split_by_platform "${FOUND[@]}"
             exit 0
           fi
 
@@ -146,9 +179,113 @@ jobs:
             echo "::error::No EC2 with tag:app=${EC2_APP_TAG} and tag:environment=${ENV_NAME}. Set repository variable EC2_INSTANCE_ID (comma-separated) or EC2_NAME_TAG."
             exit 1
           fi
-          IDS=$(IFS=,; echo "${FOUND[*]}")
-          echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
-          echo "Resolved by app=${EC2_APP_TAG}, environment=${ENV_NAME}: $IDS"
+          echo "Resolved by app=${EC2_APP_TAG}, environment=${ENV_NAME}"
+          split_by_platform "${FOUND[@]}"
+
+      - name: Validate EC2 instances for SSM
+        id: ssm
+        env:
+          LINUX_IDS: ${{ steps.ec2.outputs.linux_ids }}
+          WINDOWS_IDS: ${{ steps.ec2.outputs.windows_ids }}
+        run: |
+          set -euo pipefail
+
+          check_ssm() {
+            local -a IDS=("$@")
+            local -a READY=()
+            local FAIL=0
+            for IID in "${IDS[@]}"; do
+              [ -z "$IID" ] && continue
+              echo "===== Checking $IID =====" >&2
+              INFO=$(aws ec2 describe-instances \
+                --instance-ids "$IID" \
+                --query 'Reservations[0].Instances[0].{State:State.Name,AZ:Placement.AvailabilityZone,Name:Tags[?Key==`Name`].Value|[0],Profile:IamInstanceProfile.Arn}' \
+                --output json 2>&1) || {
+                echo "::error::EC2 describe-instances failed for $IID (wrong account/region $AWS_REGION?)." >&2
+                echo "$INFO" >&2
+                FAIL=1
+                continue
+              }
+              STATE=$(echo "$INFO" | jq -r '.State')
+              AZ=$(echo "$INFO" | jq -r '.AZ // "—"')
+              NAME=$(echo "$INFO" | jq -r '.Name // "—"')
+              PROFILE=$(echo "$INFO" | jq -r '.Profile // empty')
+              echo "Name=$NAME AZ=$AZ State=$STATE Profile=${PROFILE:-<none>}" >&2
+              if [ "$STATE" != "running" ]; then
+                echo "::error::Instance $IID is '$STATE', not running. Start it before deploy." >&2
+                FAIL=1
+                continue
+              fi
+              if [ -z "$PROFILE" ]; then
+                echo "::error::Instance $IID has no IAM instance profile. Attach a role with AmazonSSMManagedInstanceCore (and S3 read on the deploy bucket)." >&2
+                FAIL=1
+                continue
+              fi
+              SSM_OUT=$(aws ssm describe-instance-information \
+                --filters "Key=InstanceIds,Values=$IID" \
+                --output json 2>&1) || {
+                echo "::error::ssm describe-instance-information failed for $IID. Ensure AWS_ROLE_TO_ASSUME allows ssm:DescribeInstanceInformation." >&2
+                echo "$SSM_OUT" >&2
+                FAIL=1
+                continue
+              }
+              SSM=$(echo "$SSM_OUT" | jq -r '.InstanceInformationList[0].PingStatus // empty')
+              if [ -z "$SSM" ]; then
+                echo "::error::No SSM managed node for $IID. Attach AmazonSSMManagedInstanceCore, ensure amazon-ssm-agent is running, and wait until Fleet Manager shows Online. Empty describe-instance-information = not registered." >&2
+                echo "API response: $SSM_OUT" >&2
+                FAIL=1
+                continue
+              fi
+              if [ "$SSM" != "Online" ]; then
+                echo "::error::Instance $IID SSM PingStatus=$SSM (need Online). Check amazon-ssm-agent and network/VPC endpoints for SSM." >&2
+                FAIL=1
+                continue
+              fi
+              echo "SSM PingStatus: $SSM" >&2
+              READY+=("$IID")
+            done
+            # stdout: ready IDs only (captured by caller); diagnostics go to stderr
+            (IFS=' '; echo "${READY[*]}")
+            return "$FAIL"
+          }
+
+          FAIL=0
+          LINUX_READY=""
+          WINDOWS_READY=""
+
+          if [ -n "${LINUX_IDS:-}" ]; then
+            IFS=',' read -ra L_ARR <<< "${LINUX_IDS//[[:space:]]/}"
+            set +e
+            LINUX_READY=$(check_ssm "${L_ARR[@]}")
+            RC=$?
+            set -e
+            [ "$RC" -eq 0 ] || FAIL=1
+          fi
+
+          if [ -n "${WINDOWS_IDS:-}" ]; then
+            IFS=',' read -ra W_ARR <<< "${WINDOWS_IDS//[[:space:]]/}"
+            set +e
+            WINDOWS_READY=$(check_ssm "${W_ARR[@]}")
+            RC=$?
+            set -e
+            [ "$RC" -eq 0 ] || FAIL=1
+          fi
+
+          LINUX_CSV=$(echo "$LINUX_READY" | tr ' ' ',' | sed 's/,$//;s/^,//')
+          WINDOWS_CSV=$(echo "$WINDOWS_READY" | tr ' ' ',' | sed 's/,$//;s/^,//')
+          echo "linux_ids=${LINUX_CSV}" >> "$GITHUB_OUTPUT"
+          echo "windows_ids=${WINDOWS_CSV}" >> "$GITHUB_OUTPUT"
+          echo "SSM-ready Linux: ${LINUX_CSV:-<none>}"
+          echo "SSM-ready Windows: ${WINDOWS_CSV:-<none>}"
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::One or more tagged instances are not SSM-ready. Fix those hosts (or remove app/environment tags / set EC2_INSTANCE_ID to Online IDs only) then re-run."
+            exit 1
+          fi
+          if [ -z "$LINUX_CSV" ] && [ -z "$WINDOWS_CSV" ]; then
+            echo "::error::No SSM-ready instances to deploy."
+            exit 1
+          fi
 
       - name: Compute S3 prefix
         id: s3
@@ -163,13 +300,16 @@ jobs:
           aws s3 cp release.tgz "$P/release.tgz"
           aws s3 cp release.tgz.sha256 "$P/release.tgz.sha256"
           aws s3 cp .github/scripts/ecosystem.config.cjs "$P/ecosystem.config.cjs"
+          aws s3 cp .github/scripts/ecosystem.windows.config.cjs "$P/ecosystem.windows.config.cjs"
           aws s3 cp .github/scripts/deploy-linux-core.sh "$P/deploy-linux-core.sh"
           aws s3 cp .github/scripts/deploy_ec2.sh "$P/deploy_ec2.sh"
+          aws s3 cp .github/scripts/deploy_ec2.ps1 "$P/deploy_ec2.ps1"
 
-      - name: Deploy via SSM
-        id: deploy
+      - name: Deploy Linux via SSM
+        id: deploy_linux
+        if: ${{ steps.ssm.outputs.linux_ids != '' }}
         env:
-          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+          INSTANCE_IDS: ${{ steps.ssm.outputs.linux_ids }}
           RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
           PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
           S3_PREFIX: ${{ steps.s3.outputs.prefix }}
@@ -213,7 +353,7 @@ jobs:
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "${ID_ARR[@]}" \
             --document-name "AWS-RunShellScript" \
-            --comment "Deploy infra-agent-platform $RELEASE_VERSION" \
+            --comment "Deploy infra-agent-platform $RELEASE_VERSION (Linux)" \
             --timeout-seconds 900 \
             --max-concurrency "5" \
             --max-errors "0" \
@@ -222,40 +362,119 @@ jobs:
             --output text)
 
           echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
-          echo "SSM CommandId: $COMMAND_ID (${#ID_ARR[@]} instance(s))"
+          echo "SSM Linux CommandId: $COMMAND_ID (${#ID_ARR[@]} instance(s))"
+
+      - name: Deploy Windows via SSM
+        id: deploy_windows
+        if: ${{ steps.ssm.outputs.windows_ids != '' }}
+        env:
+          INSTANCE_IDS: ${{ steps.ssm.outputs.windows_ids }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
+          PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S3_PREFIX: ${{ steps.s3.outputs.prefix }}
+          AGENT_LOCAL_PORT: ${{ vars.INFRA_AGENT_LOCAL_PORT }}
+        run: |
+          set -euo pipefail
+          AGENT_LOCAL_PORT="${AGENT_LOCAL_PORT:-42873}"
+          HEALTH_URL="http://127.0.0.1:${AGENT_LOCAL_PORT}/health"
+          STAGE='C:\infra-agent\staging'
+
+          # Each string is one PowerShell statement executed by AWS-RunPowerShellScript.
+          SSM_COMMANDS=(
+            "\$ErrorActionPreference = 'Stop'"
+            "New-Item -ItemType Directory -Force -Path 'C:\\infra-agent\\releases','C:\\infra-agent\\shared\\logs','C:\\infra-agent\\shared\\data','${STAGE}' | Out-Null"
+            "aws s3 cp \"s3://$S3_BUCKET/$S3_PREFIX/release.tgz\" \"${STAGE}\\release.tgz\""
+            "if (\$LASTEXITCODE -ne 0) { throw 's3 cp release.tgz failed' }"
+            "aws s3 cp \"s3://$S3_BUCKET/$S3_PREFIX/release.tgz.sha256\" \"${STAGE}\\release.tgz.sha256\""
+            "if (\$LASTEXITCODE -ne 0) { throw 's3 cp release.tgz.sha256 failed' }"
+            "aws s3 cp \"s3://$S3_BUCKET/$S3_PREFIX/ecosystem.windows.config.cjs\" \"${STAGE}\\ecosystem.windows.config.cjs\""
+            "if (\$LASTEXITCODE -ne 0) { throw 's3 cp ecosystem.windows.config.cjs failed' }"
+            "aws s3 cp \"s3://$S3_BUCKET/$S3_PREFIX/deploy_ec2.ps1\" \"${STAGE}\\deploy_ec2.ps1\""
+            "if (\$LASTEXITCODE -ne 0) { throw 's3 cp deploy_ec2.ps1 failed' }"
+            "\$env:APP_NAME = 'infra-agent-service'"
+            "\$env:INSTALL_ROOT = 'C:\\infra-agent'"
+            "\$env:SERVICE_DIR = 'agent-service'"
+            "\$env:RELEASE_VERSION = '$RELEASE_VERSION'"
+            "\$env:TARBALL_PATH = '${STAGE}\\release.tgz'"
+            "\$env:TARBALL_SHA = '${STAGE}\\release.tgz.sha256'"
+            "\$env:ECOSYSTEM = '${STAGE}\\ecosystem.windows.config.cjs'"
+            "\$env:KEEP_RELEASES = '10'"
+            "\$env:HEALTH_URL = '$HEALTH_URL'"
+            "\$env:PIPELINE = '$PIPELINE'"
+            "& '${STAGE}\\deploy_ec2.ps1'"
+            "Remove-Item -Force -ErrorAction SilentlyContinue '${STAGE}\\release.tgz','${STAGE}\\release.tgz.sha256','${STAGE}\\ecosystem.windows.config.cjs','${STAGE}\\deploy_ec2.ps1'"
+            "Write-Host \"Current: \$(if (Test-Path 'C:\\infra-agent\\current') { (Get-Item 'C:\\infra-agent\\current').Target } else { 'N/A' })\""
+            "if (Test-Path 'C:\\pm2\\npm\\pm2.cmd') { & 'C:\\pm2\\npm\\pm2.cmd' ls } else { Write-Host 'pm2 not found' }"
+          )
+
+          COMMANDS_JSON=$(printf '%s\n' "${SSM_COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${ID_ARR[@]}" \
+            --document-name "AWS-RunPowerShellScript" \
+            --comment "Deploy infra-agent-platform $RELEASE_VERSION (Windows)" \
+            --timeout-seconds 900 \
+            --max-concurrency "5" \
+            --max-errors "0" \
+            --parameters "$COMMANDS_JSON" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM Windows CommandId: $COMMAND_ID (${#ID_ARR[@]} instance(s))"
 
       - name: Wait for SSM deploy and show output
         env:
-          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
-          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+          LINUX_COMMAND_ID: ${{ steps.deploy_linux.outputs.command_id }}
+          WINDOWS_COMMAND_ID: ${{ steps.deploy_windows.outputs.command_id }}
+          LINUX_IDS: ${{ steps.ssm.outputs.linux_ids }}
+          WINDOWS_IDS: ${{ steps.ssm.outputs.windows_ids }}
         run: |
           set -euo pipefail
-          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
           FAIL=0
 
-          for IID in "${ID_ARR[@]}"; do
-            echo "===== $IID ====="
-            set +e
-            aws ssm wait command-executed \
-              --command-id "$COMMAND_ID" \
-              --instance-id "$IID"
-            set -e
-
-            RESULT=$(aws ssm get-command-invocation \
-              --command-id "$COMMAND_ID" \
-              --instance-id "$IID" \
-              --output json)
-
-            STATUS=$(echo "$RESULT" | jq -r '.Status')
-            echo "Status: $STATUS"
-            echo "----- STDOUT -----"
-            echo "$RESULT" | jq -r '.StandardOutputContent'
-            echo "----- STDERR -----"
-            echo "$RESULT" | jq -r '.StandardErrorContent'
-            if [ "$STATUS" != "Success" ]; then
-              FAIL=1
+          wait_platform() {
+            local LABEL="$1"
+            local COMMAND_ID="$2"
+            local INSTANCE_IDS="$3"
+            if [ -z "$COMMAND_ID" ] || [ -z "$INSTANCE_IDS" ]; then
+              echo "===== $LABEL: skipped (no targets) ====="
+              return
             fi
-          done
+            IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+            for IID in "${ID_ARR[@]}"; do
+              echo "===== $LABEL $IID ====="
+              set +e
+              aws ssm wait command-executed \
+                --command-id "$COMMAND_ID" \
+                --instance-id "$IID"
+              set -e
+
+              RESULT=$(aws ssm get-command-invocation \
+                --command-id "$COMMAND_ID" \
+                --instance-id "$IID" \
+                --output json)
+
+              STATUS=$(echo "$RESULT" | jq -r '.Status')
+              echo "Status: $STATUS"
+              echo "----- STDOUT -----"
+              echo "$RESULT" | jq -r '.StandardOutputContent'
+              echo "----- STDERR -----"
+              echo "$RESULT" | jq -r '.StandardErrorContent'
+              if [ "$STATUS" != "Success" ]; then
+                FAIL=1
+              fi
+            done
+          }
+
+          wait_platform "Linux" "${LINUX_COMMAND_ID:-}" "${LINUX_IDS:-}"
+          wait_platform "Windows" "${WINDOWS_COMMAND_ID:-}" "${WINDOWS_IDS:-}"
+
+          if [ -z "${LINUX_COMMAND_ID:-}" ] && [ -z "${WINDOWS_COMMAND_ID:-}" ]; then
+            echo "::error::No Linux or Windows instances to deploy."
+            exit 1
+          fi
 
           if [ "$FAIL" -ne 0 ]; then
             exit 1

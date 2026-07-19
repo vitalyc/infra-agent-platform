@@ -29,10 +29,15 @@ Replace legacy control-plane UI (`public/index.html`, `ui.js`) with a new **Oper
 **Out of scope (phase 1)**
 
 - Dashboard landing page
-- Deployments, Alerts, Audit, Global search
+- Deployments, Audit, Global search
 - GPU / BB real data (show `no data` when absent)
 - CDN/S3 for portal static assets
 - Legacy UI support
+
+**Added after phase 1 (metric alerts)**
+
+- Host CPU/memory **episode ring** + portal **Alerts** page (`GET /api/v1/alerts`)
+- Hosts column `alerts` = open / 24h count with deep link to `/alerts?host=…`
 
 ---
 
@@ -405,7 +410,6 @@ Node server serves:
 
 - Exact auth-service HTTP endpoints (login, refresh, verify)
 - BB Machines seed filter fields once role tagging is consistent in inventory
-- Column `alerts` data source (phase 1: empty / `no data`)
 - Grouping in HostsView schema (reserved)
 
 ---

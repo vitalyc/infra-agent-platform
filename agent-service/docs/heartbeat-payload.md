@@ -35,6 +35,7 @@ Static-ish host identity and network (refreshed each heartbeat).
 | `hostname` | string | `os.hostname()` (on EC2 often `ip-172-31-….ec2.internal`) |
 | `display_hostname` | string | Human-friendly name: EC2 tag `Name`, else `local-hostname`, else `hostname` |
 | `agent_version` | string | From `agent-service/package.json` |
+| `config_tags` | object | From agent `.env`: `AGENT_TAG_*`, `ENVIRONMENT` (raw; CP applies priority) |
 | `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address }` |
 | `network.primary_ip` | string \| null | First interface address |
 | `network.ec2` | object \| null | EC2 instance metadata when running on AWS (see below) |
@@ -77,10 +78,27 @@ One row per registered/discovered application instance.
 | `service_type`, `instance_key` | string | Instance identity |
 | `version`, `pid` | string \| number | App version and OS PID |
 | `tags`, `group`, `links` | object/array | App metadata |
+| `discovery` | object | How the instance was found / registered (see below) |
+| `shared_pid` | boolean | `true` when another live inventory row on this host reports the same `pid` |
 | `last_started_at` | ISO string \| null | Process start time (OS or app `started_at`) |
 | `process_metrics` | object \| undefined | CPU, memory, uptime for `pid` |
 
-> Control-plane currently persists `host_facts` and `host_status` but **drops** `process_metrics`, `counters`, `health`, and `last_started_at` on service rows until ingest is extended for the new UI.
+#### `discovery`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `source` | string | `app_register` \| `pm2` \| `process_scan` |
+| `method` | string | e.g. `app_heartbeat`, `pm2_jlist`, `win32_process_scan` |
+| `by` | string | `app` or `agent-service` |
+| `pm2_name` | string \| null | PM2 process name when source is `pm2` |
+| `pm_id` | number \| null | PM2 id |
+| `executable` | string \| null | Process executable path (process scan) |
+| `cwd` | string \| null | Working / install directory |
+| `discovered_process_name` | string \| null | OS process name from scan |
+| `observed_at` | ISO string \| null | When discovery last observed the instance |
+| `agent_id` | string \| null | Reporting agent id |
+
+> Control-plane persists `discovery` and `shared_pid` on service rows (with tags/group/links). Older notes about dropped `process_metrics` / `health` may not reflect current ingest — see CP heartbeat handler.
 
 ---
 
