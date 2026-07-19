@@ -1,13 +1,16 @@
-# Build dist/pm2-windows.zip for infra-agent package_command (PM2 bootstrap on Windows).
+# Build commands/pm2-windows.zip for infra-agent package_command (PM2 bootstrap on Windows).
 $ErrorActionPreference = "Stop"
 
-$PackageRoot = $PSScriptRoot
+$PackageRoot = $PSScriptRoot                      # packages/pm2-windows
+$PackagesRoot = Split-Path $PackageRoot -Parent   # packages
+$RepoRoot = Split-Path $PackagesRoot -Parent      # repo root
 $ScriptsDir = Join-Path $PackageRoot "scripts"
 $ToolsDir = Join-Path $PackageRoot "tools"
 $NssmVendor = Join-Path $ToolsDir "nssm.exe"
 $DistDir = Join-Path $PackageRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
-$OutZip = Join-Path $DistDir "pm2-windows.zip"
+$CommandsDir = Join-Path $RepoRoot "commands"
+$OutZip = Join-Path $CommandsDir "pm2-windows.zip"
 
 function Clear-PackageBuildTemp {
   if (Test-Path $Staging) { Remove-Item -Recurse -Force $Staging }
@@ -22,7 +25,7 @@ if (-not (Test-Path -LiteralPath $NssmVendor)) {
 }
 
 Clear-PackageBuildTemp
-New-Item -ItemType Directory -Force -Path $Staging, $DistDir | Out-Null
+New-Item -ItemType Directory -Force -Path $Staging, $DistDir, $CommandsDir | Out-Null
 
 try {
   Write-Host "==> Stage pm2-windows package scripts"
@@ -52,8 +55,6 @@ try {
   Write-Host "Built: $OutZip"
   Write-Host "SHA256: $($hash.Hash.ToLower())"
   Write-Host "Size:   $size bytes"
-  Write-Host ""
-  Write-Host "Publish to control plane: publish-package.ps1"
   Write-Host "Package command: pm2-windows/install"
 } finally {
   Clear-PackageBuildTemp

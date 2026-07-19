@@ -1,11 +1,14 @@
-# Build dist/disk-cleanup.zip for infra-agent package_command (Linux disk cleanup).
+# Build commands/disk-cleanup.zip for infra-agent package_command (Linux disk cleanup).
 $ErrorActionPreference = "Stop"
 
-$PackageRoot = $PSScriptRoot
+$PackageRoot = $PSScriptRoot                      # packages/disk-cleanup
+$PackagesRoot = Split-Path $PackageRoot -Parent   # packages
+$RepoRoot = Split-Path $PackagesRoot -Parent      # repo root
 $ScriptsDir = Join-Path $PackageRoot "scripts"
 $DistDir = Join-Path $PackageRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
-$OutZip = Join-Path $DistDir "disk-cleanup.zip"
+$CommandsDir = Join-Path $RepoRoot "commands"
+$OutZip = Join-Path $CommandsDir "disk-cleanup.zip"
 
 function Clear-PackageBuildTemp {
   if (Test-Path $Staging) { Remove-Item -Recurse -Force $Staging }
@@ -24,7 +27,7 @@ if (-not (Test-Path $ScriptsDir)) {
 }
 
 Clear-PackageBuildTemp
-New-Item -ItemType Directory -Force -Path $Staging, $DistDir | Out-Null
+New-Item -ItemType Directory -Force -Path $Staging, $DistDir, $CommandsDir | Out-Null
 
 try {
   Write-Host "==> Stage disk-cleanup package scripts"
@@ -43,8 +46,6 @@ try {
   Write-Host "Built: $OutZip"
   Write-Host "SHA256: $($hash.Hash.ToLower())"
   Write-Host "Size:   $size bytes"
-  Write-Host ""
-  Write-Host "Publish to control plane: publish-package.ps1"
   Write-Host "Package command: disk-cleanup/clean"
 } finally {
   Clear-PackageBuildTemp

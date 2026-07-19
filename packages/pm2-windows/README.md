@@ -19,8 +19,7 @@ Windows Service name: **`PM2`** (Automatic, Local System).
 
 | Path | Purpose |
 |------|---------|
-| `build-package.ps1` | Build `dist/pm2-windows.zip` |
-| `publish-package.ps1` | Copy zip to repo-root `commands/win/pm2-windows.zip` |
+| `build-package.ps1` | Build repo-root `commands/pm2-windows.zip` |
 | `tools/nssm.exe` | Bundled NSSM win64 (no download on host) |
 | `fetch-nssm-vendor.ps1` | Re-download vendor NSSM at build time if missing |
 | `scripts/` | `install.ps1`, `pm2-service.ps1`, `commands.json` |
@@ -30,10 +29,9 @@ Windows Service name: **`PM2`** (Automatic, Local System).
 ```powershell
 cd C:\work\infra-agent-platform\packages\pm2-windows
 .\build-package.ps1
-.\publish-package.ps1
 ```
 
-Restart or refresh control-plane so it picks up `commands/win/pm2-windows.zip`.
+Restart or refresh control-plane so it picks up `commands/pm2-windows.zip`.
 
 ## Host prerequisites
 
