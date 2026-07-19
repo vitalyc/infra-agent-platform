@@ -12,13 +12,18 @@ if ($env:RESTART_HOST_DELAY_SECONDS) {
 Write-Host "[restart-host] Scheduling Windows reboot in ${DelaySec}s (infra-agent package command)"
 Write-Host "[restart-host] Job will exit 0 after schedule so control-plane can record succeeded before shutdown."
 
-$argList = @("/r", "/t", "$DelaySec", "/f", "/c", "infra-agent: restart-host")
-$p = Start-Process -FilePath "shutdown.exe" -ArgumentList $argList -Wait -PassThru -NoNewWindow
-if ($null -eq $p) {
-  throw "Failed to start shutdown.exe"
+# Call shutdown.exe directly — Start-Process -ArgumentList mangles /c "comment" and prints usage (exit 1).
+$shutdown = Join-Path $env:SystemRoot "System32\shutdown.exe"
+if (-not (Test-Path -LiteralPath $shutdown)) {
+  throw "shutdown.exe not found at $shutdown"
 }
-if ($p.ExitCode -ne 0) {
-  throw "shutdown.exe exited with code $($p.ExitCode)"
+
+$comment = "infra-agent restart-host"
+& $shutdown /r /t $DelaySec /f /c $comment
+$exitCode = $LASTEXITCODE
+if ($null -eq $exitCode) { $exitCode = 0 }
+if ($exitCode -ne 0) {
+  throw "shutdown.exe exited with code $exitCode"
 }
 
 Write-Host "[restart-host] Reboot scheduled. Exiting successfully."

@@ -47,7 +47,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   const [packages, setPackages] = useState<PackageListItem[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState("");
-  const [requireApproval, setRequireApproval] = useState(false);
+  const [requireApproval, setRequireApproval] = useState(true);
   const [queueing, setQueueing] = useState(false);
   const [queuedJobId, setQueuedJobId] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
