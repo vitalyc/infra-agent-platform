@@ -6,17 +6,17 @@ Install scripts and `commands.json` for the **agent-service** zip consumed by co
 
 | Path | Purpose |
 |------|---------|
-| `package/build-package.ps1` / `.sh` | Build `dist/agent-service.zip` (agent-service + agent-ui sources) |
-| `package/publish-package.ps1` / `.sh` | Copy zip to repo-root `commands/agent-service.zip` |
-| `package/scripts/` | Files copied into the zip root (`install.sh`, `deploy-linux-core.sh`, `install.ps1`, `commands.json`, ecosystem configs) |
+| `build-package.ps1` / `.sh` | Build `dist/agent-service.zip` (agent-service + agent-ui sources) |
+| `publish-package.ps1` / `.sh` | Copy zip to repo-root `commands/agent-service.zip` |
+| `scripts/` | Files copied into the zip root (`install.sh`, `deploy-linux-core.sh`, `install.ps1`, `commands.json`, ecosystem configs) |
 | `dist/` | Build output (`agent-service.zip`) |
 
 ## Typical flow (Windows)
 
 ```powershell
-cd C:\work\infra-agent-platform\cmd-src\agent-service
-.\package\build-package.ps1
-.\package\publish-package.ps1
+cd C:\work\infra-agent-platform\packages\agent-service
+.\build-package.ps1
+.\publish-package.ps1
 ```
 
 Then restart or refresh control-plane so it picks up `commands/agent-service.zip`.
@@ -30,7 +30,7 @@ Before running `agent-service/install-linux` or `agent-service/install-windows` 
 | `/opt/infra-agent/shared/.env` | `C:\infra-agent\shared\.env` | Control plane URL, tokens, log upload, etc. |
 | `/opt/infra-agent/shared/.npmrc` | `C:\infra-agent\shared\.npmrc` | GitHub Packages auth for `@tgitech/*` (install seeds from `shared/.npmrc` in the zip if missing) |
 
-Place deploy-only auth in `package/.npmrc` before building the zip (gitignored; falls back to `agent-service/.npmrc`).
+Place deploy-only auth in `packages/agent-service/.npmrc` before building the zip (gitignored; falls back to `agent-service/.npmrc`).
 | PM2 on PATH (`C:\pm2\npm`) | PM2 on PATH (`C:\pm2\npm`) | Windows: run `pm2-windows/install` first (registers `PM2` Windows Service) |
 
 Copy from `agent-service/.env.example` for first-time setup.

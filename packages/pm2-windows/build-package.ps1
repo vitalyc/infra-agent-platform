@@ -1,12 +1,11 @@
 # Build dist/pm2-windows.zip for infra-agent package_command (PM2 bootstrap on Windows).
 $ErrorActionPreference = "Stop"
 
-$PackageDir = $PSScriptRoot
-$Pm2WindowsRoot = Split-Path $PackageDir -Parent
-$ScriptsDir = Join-Path $PackageDir "scripts"
-$ToolsDir = Join-Path $PackageDir "tools"
+$PackageRoot = $PSScriptRoot
+$ScriptsDir = Join-Path $PackageRoot "scripts"
+$ToolsDir = Join-Path $PackageRoot "tools"
 $NssmVendor = Join-Path $ToolsDir "nssm.exe"
-$DistDir = Join-Path $Pm2WindowsRoot "dist"
+$DistDir = Join-Path $PackageRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
 $OutZip = Join-Path $DistDir "pm2-windows.zip"
 
@@ -18,7 +17,7 @@ if (-not (Test-Path $ScriptsDir)) {
   throw "Package scripts not found at $ScriptsDir"
 }
 if (-not (Test-Path -LiteralPath $NssmVendor)) {
-  Write-Host "Missing $NssmVendor - run package/fetch-nssm-vendor.ps1"
+  Write-Host "Missing $NssmVendor - run fetch-nssm-vendor.ps1"
   throw "Vendor nssm.exe is required to build pm2-windows.zip"
 }
 
@@ -54,7 +53,7 @@ try {
   Write-Host "SHA256: $($hash.Hash.ToLower())"
   Write-Host "Size:   $size bytes"
   Write-Host ""
-  Write-Host "Publish to control plane: package/publish-package.ps1"
+  Write-Host "Publish to control plane: publish-package.ps1"
   Write-Host "Package command: pm2-windows/install"
 } finally {
   Clear-PackageBuildTemp

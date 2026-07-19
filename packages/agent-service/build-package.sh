@@ -2,13 +2,12 @@
 # Build dist/agent-service.zip for infra-agent package_command (install scripts + agent-service source).
 set -euo pipefail
 
-PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PACKAGE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"   # cmd-src/agent-service
-CMD_SRC_ROOT="$(cd "$PACKAGE_ROOT/.." && pwd)"  # cmd-src
-REPO_ROOT="$(cd "$CMD_SRC_ROOT/.." && pwd)"     # repo root
+PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # packages/agent-service
+PACKAGES_ROOT="$(cd "$PACKAGE_ROOT/.." && pwd)"               # packages
+REPO_ROOT="$(cd "$PACKAGES_ROOT/.." && pwd)"                  # repo root
 AGENT_SERVICE_ROOT="$REPO_ROOT/agent-service"
 AGENT_UI_ROOT="$REPO_ROOT/agent-ui"
-SCRIPTS_DIR="$PACKAGE_DIR/scripts"
+SCRIPTS_DIR="$PACKAGE_ROOT/scripts"
 DIST_DIR="$PACKAGE_ROOT/dist"
 STAGING="$DIST_DIR/.package-staging"
 OUT_ZIP="$DIST_DIR/agent-service.zip"
@@ -51,12 +50,12 @@ rsync -a \
   --exclude '*.log' \
   "$AGENT_UI_ROOT/" "$STAGING/agent-ui/"
 
-NPMRC_SRC="$PACKAGE_DIR/.npmrc"
+NPMRC_SRC="$PACKAGE_ROOT/.npmrc"
 if [[ ! -f "$NPMRC_SRC" ]]; then
   NPMRC_SRC="$SOURCE_DIR/.npmrc"
 fi
 if [[ ! -f "$NPMRC_SRC" ]]; then
-  echo "Missing package/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth." >&2
+  echo "Missing packages/agent-service/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth." >&2
   exit 1
 fi
 mkdir -p "$STAGING/shared"
@@ -83,7 +82,7 @@ echo "Built: $OUT_ZIP"
 echo "SHA256: $SHA"
 echo "Size:   $SIZE bytes"
 echo ""
-echo "Publish to control plane: package/publish-package.sh"
+echo "Publish to control plane: publish-package.sh"
 echo "Package commands: agent-service/install-linux | agent-service/install-windows"
 
 trap - EXIT

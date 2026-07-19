@@ -5,14 +5,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$PackageDir = $PSScriptRoot
-$Pm2WindowsRoot = Split-Path $PackageDir -Parent  # cmd-src/pm2-windows
-$CmdSrcRoot = Split-Path $Pm2WindowsRoot -Parent  # cmd-src
-$RepoRoot = Split-Path $CmdSrcRoot -Parent         # repo root
-$SrcZip = if ($Source) { $Source } else { Join-Path $Pm2WindowsRoot "dist\pm2-windows.zip" }
+$PackageRoot = $PSScriptRoot                      # packages/pm2-windows
+$PackagesRoot = Split-Path $PackageRoot -Parent   # packages
+$RepoRoot = Split-Path $PackagesRoot -Parent      # repo root
+$SrcZip = if ($Source) { $Source } else { Join-Path $PackageRoot "dist\pm2-windows.zip" }
 
 if (-not (Test-Path $SrcZip)) {
-  throw "Build artifact not found: $SrcZip - run package/build-package.ps1 first"
+  throw "Build artifact not found: $SrcZip - run build-package.ps1 first"
 }
 
 if (-not $Destination) {

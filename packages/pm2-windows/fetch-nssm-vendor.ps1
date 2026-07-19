@@ -1,4 +1,4 @@
-# Fetch win64 nssm.exe into package/tools/ for pm2-windows.zip (build-time only).
+# Fetch win64 nssm.exe into tools/ for pm2-windows.zip (build-time only).
 $ErrorActionPreference = "Stop"
 
 $ToolsDir = Join-Path $PSScriptRoot "tools"

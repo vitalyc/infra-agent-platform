@@ -13,17 +13,17 @@ For each directory under `/opt` that looks like a service layout:
 
 | Path | Purpose |
 |------|---------|
-| `package/build-package.ps1` / `.sh` | Build `dist/disk-cleanup.zip` |
-| `package/publish-package.ps1` / `.sh` | Copy zip to repo-root `commands/AL2023/disk-cleanup.zip` |
-| `package/scripts/cleanup-disk.sh` | Entry script |
-| `package/scripts/commands.json` | Manifest |
+| `build-package.ps1` / `.sh` | Build `dist/disk-cleanup.zip` |
+| `publish-package.ps1` / `.sh` | Copy zip to repo-root `commands/AL2023/disk-cleanup.zip` |
+| `scripts/cleanup-disk.sh` | Entry script |
+| `scripts/commands.json` | Manifest |
 
 ## Typical flow (Windows)
 
 ```powershell
-cd C:\work\infra-agent-platform\cmd-src\disk-cleanup
-.\package\build-package.ps1
-.\package\publish-package.ps1
+cd C:\work\infra-agent-platform\packages\disk-cleanup
+.\build-package.ps1
+.\publish-package.ps1
 ```
 
 Restart or refresh control-plane so it picks up `commands/AL2023/disk-cleanup.zip`.

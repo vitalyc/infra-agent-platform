@@ -104,7 +104,7 @@ function Copy-BundledNssm {
   }
   $source = Join-Path $PSScriptRoot "nssm.exe"
   if (-not (Test-Path -LiteralPath $source)) {
-    throw "Missing bundled nssm.exe in package root ($source). Rebuild pm2-windows.zip with package/tools/nssm.exe."
+    throw "Missing bundled nssm.exe in package root ($source). Rebuild pm2-windows.zip with tools/nssm.exe."
   }
   Copy-Item -LiteralPath $source -Destination $NssmExe -Force
   Write-Host "[OK] NSSM -> $NssmExe"

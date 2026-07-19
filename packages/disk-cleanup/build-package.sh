@@ -2,9 +2,8 @@
 # Build dist/disk-cleanup.zip for infra-agent package_command (Linux disk cleanup).
 set -euo pipefail
 
-PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PACKAGE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"
-SCRIPTS_DIR="$PACKAGE_DIR/scripts"
+PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPTS_DIR="$PACKAGE_ROOT/scripts"
 DIST_DIR="$PACKAGE_ROOT/dist"
 STAGING="$DIST_DIR/.package-staging"
 OUT_ZIP="$DIST_DIR/disk-cleanup.zip"
@@ -42,7 +41,7 @@ echo "Built: $OUT_ZIP"
 echo "SHA256: $SHA"
 echo "Size:   $SIZE bytes"
 echo ""
-echo "Publish to control plane: package/publish-package.sh"
+echo "Publish to control plane: publish-package.sh"
 echo "Package command: disk-cleanup/clean"
 
 trap - EXIT

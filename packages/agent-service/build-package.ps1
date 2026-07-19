@@ -1,13 +1,12 @@
 # Build dist/agent-service.zip for infra-agent package_command (install scripts + agent-service source).
 $ErrorActionPreference = "Stop"
 
-$PackageDir = $PSScriptRoot
-$PackageRoot = Split-Path $PackageDir -Parent   # cmd-src/agent-service
-$CmdSrcRoot = Split-Path $PackageRoot -Parent   # cmd-src
-$RepoRoot = Split-Path $CmdSrcRoot -Parent      # repo root
+$PackageRoot = $PSScriptRoot                      # packages/agent-service
+$PackagesRoot = Split-Path $PackageRoot -Parent   # packages
+$RepoRoot = Split-Path $PackagesRoot -Parent      # repo root
 $AgentServiceRoot = Join-Path $RepoRoot "agent-service"
 $AgentUiRoot = Join-Path $RepoRoot "agent-ui"
-$ScriptsDir = Join-Path $PackageDir "scripts"
+$ScriptsDir = Join-Path $PackageRoot "scripts"
 $DistDir = Join-Path $PackageRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
 $OutZip = Join-Path $DistDir "agent-service.zip"
@@ -40,12 +39,12 @@ Write-Host "==> Stage agent-ui (Windows install)"
 robocopy $AgentUiRoot (Join-Path $Staging "agent-ui") /E /XD node_modules /XF .env *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy agent-ui failed: $LASTEXITCODE" }
 
-$npmrcSrc = Join-Path $PackageDir ".npmrc"
+$npmrcSrc = Join-Path $PackageRoot ".npmrc"
 if (-not (Test-Path -LiteralPath $npmrcSrc)) {
   $npmrcSrc = Join-Path $SourceDir ".npmrc"
 }
 if (-not (Test-Path -LiteralPath $npmrcSrc)) {
-  throw "Missing package/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth."
+  throw "Missing packages/agent-service/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth."
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Staging "shared") | Out-Null
 Copy-Item -LiteralPath $npmrcSrc -Destination (Join-Path $Staging "shared\.npmrc") -Force
@@ -91,7 +90,7 @@ Write-Host "Built: $OutZip"
 Write-Host "SHA256: $($hash.Hash.ToLower())"
 Write-Host "Size:   $size bytes"
 Write-Host ""
-Write-Host "Publish to control plane: package/publish-package.ps1"
+Write-Host "Publish to control plane: publish-package.ps1"
 Write-Host "Package commands: agent-service/install-linux | agent-service/install-windows"
 } finally {
   Clear-PackageBuildTemp

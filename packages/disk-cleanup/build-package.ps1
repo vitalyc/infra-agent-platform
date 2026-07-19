@@ -1,9 +1,8 @@
 # Build dist/disk-cleanup.zip for infra-agent package_command (Linux disk cleanup).
 $ErrorActionPreference = "Stop"
 
-$PackageDir = $PSScriptRoot
-$PackageRoot = Split-Path $PackageDir -Parent
-$ScriptsDir = Join-Path $PackageDir "scripts"
+$PackageRoot = $PSScriptRoot
+$ScriptsDir = Join-Path $PackageRoot "scripts"
 $DistDir = Join-Path $PackageRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
 $OutZip = Join-Path $DistDir "disk-cleanup.zip"
@@ -45,7 +44,7 @@ try {
   Write-Host "SHA256: $($hash.Hash.ToLower())"
   Write-Host "Size:   $size bytes"
   Write-Host ""
-  Write-Host "Publish to control plane: package/publish-package.ps1"
+  Write-Host "Publish to control plane: publish-package.ps1"
   Write-Host "Package command: disk-cleanup/clean"
 } finally {
   Clear-PackageBuildTemp

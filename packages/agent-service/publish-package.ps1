@@ -5,14 +5,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$PackageDir = $PSScriptRoot
-$PackageRoot = Split-Path $PackageDir -Parent   # cmd-src/agent-service
-$CmdSrcRoot = Split-Path $PackageRoot -Parent   # cmd-src
-$RepoRoot = Split-Path $CmdSrcRoot -Parent      # repo root
+$PackageRoot = $PSScriptRoot                      # packages/agent-service
+$PackagesRoot = Split-Path $PackageRoot -Parent   # packages
+$RepoRoot = Split-Path $PackagesRoot -Parent      # repo root
 $SrcZip = if ($Source) { $Source } else { Join-Path $PackageRoot "dist\agent-service.zip" }
 
 if (-not (Test-Path $SrcZip)) {
-  throw "Build artifact not found: $SrcZip - run package/build-package.ps1 first"
+  throw "Build artifact not found: $SrcZip - run build-package.ps1 first"
 }
 
 if (-not $Destination) {

@@ -5,14 +5,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$PackageDir = $PSScriptRoot
-$PackageRoot = Split-Path $PackageDir -Parent   # cmd-src/disk-cleanup
-$CmdSrcRoot = Split-Path $PackageRoot -Parent   # cmd-src
-$RepoRoot = Split-Path $CmdSrcRoot -Parent      # repo root
+$PackageRoot = $PSScriptRoot                      # packages/disk-cleanup
+$PackagesRoot = Split-Path $PackageRoot -Parent   # packages
+$RepoRoot = Split-Path $PackagesRoot -Parent      # repo root
 $SrcZip = if ($Source) { $Source } else { Join-Path $PackageRoot "dist\disk-cleanup.zip" }
 
 if (-not (Test-Path $SrcZip)) {
-  throw "Build artifact not found: $SrcZip - run package/build-package.ps1 first"
+  throw "Build artifact not found: $SrcZip - run build-package.ps1 first"
 }
 
 if (-not $Destination) {

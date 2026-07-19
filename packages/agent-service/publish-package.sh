@@ -2,15 +2,14 @@
 # Copy dist/agent-service.zip to infra-agent-platform commands/ for control-plane catalog.
 set -euo pipefail
 
-PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PACKAGE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"   # cmd-src/agent-service
-CMD_SRC_ROOT="$(cd "$PACKAGE_ROOT/.." && pwd)"  # cmd-src
-REPO_ROOT="$(cd "$CMD_SRC_ROOT/.." && pwd)"     # repo root
+PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # packages/agent-service
+PACKAGES_ROOT="$(cd "$PACKAGE_ROOT/.." && pwd)"               # packages
+REPO_ROOT="$(cd "$PACKAGES_ROOT/.." && pwd)"                  # repo root
 SRC_ZIP="${1:-$PACKAGE_ROOT/dist/agent-service.zip}"
 DEST="${2:-$REPO_ROOT/commands/agent-service.zip}"
 
 if [[ ! -f "$SRC_ZIP" ]]; then
-  echo "Build artifact not found: $SRC_ZIP — run package/build-package.sh first" >&2
+  echo "Build artifact not found: $SRC_ZIP — run build-package.sh first" >&2
   exit 1
 fi
 

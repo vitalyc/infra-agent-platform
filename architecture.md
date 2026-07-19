@@ -19,7 +19,7 @@ The platform supports:
 - `agent-service/`
 - `agent-ui/`
 - `control-plane/`
-- `cmd-src/` — sources for command packages published into repo-root `commands/`
+- `packages/` — sources for command packages published into repo-root `commands/`
 - `commands/` — runtime zip catalog for control-plane (`CONTROL_PLANE_COMMANDS_DIR`)
 
 Each service project owns its own `docs/architecture.md`.
