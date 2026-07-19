@@ -1113,6 +1113,8 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                             onOpenPackageJob={() => setPackageJobHosts([row.original])}
 
+                            onRestartHostQueued={(jobId) => setFocusJob({ agentId, jobId })}
+
                             onInvalidated={() => handleHostInvalidated(agentId)}
 
                           />
