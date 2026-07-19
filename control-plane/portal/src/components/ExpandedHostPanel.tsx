@@ -319,7 +319,7 @@ export function ExpandedHostPanel({
           <button
             type="button"
             disabled={restarting}
-            title="Queue restart-host package (Windows requires agent-ui approval)"
+            title="Queue restart-host package"
             onClick={() => void handleRestartHost()}
             className={cn(
               "px-2.5 py-1 text-[11px] font-mono rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed",

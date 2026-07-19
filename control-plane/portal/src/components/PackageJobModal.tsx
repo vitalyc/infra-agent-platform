@@ -7,8 +7,6 @@ import {
   formatPackageCommandOptionLabel,
   formatPackageListItemLabel,
   formatPackageVersionLabel,
-  isRestartHostCommandRef,
-  isWindowsHostPlatform,
   type PackageCommandOption,
 } from "../lib/packageJob";
 import type { PackageListItem } from "../api/client";
@@ -56,13 +54,6 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
     selectedIdx !== "" && Number.isFinite(Number(selectedIdx)) && options[Number(selectedIdx)]
       ? options[Number(selectedIdx)]
       : null;
-
-  const forceRestartApproval =
-    Boolean(selectedChoice && isRestartHostCommandRef(selectedChoice.command_ref) && isWindowsHostPlatform(hostPlatform));
-
-  useEffect(() => {
-    if (forceRestartApproval) setRequireApproval(true);
-  }, [forceRestartApproval]);
 
   useEffect(() => {
     if (!primaryHost || mixedPlatforms) {
@@ -135,7 +126,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         hosts: agentIds,
         hostPlatform,
         choice,
-        requireUserApproval: forceRestartApproval || requireApproval,
+        requireUserApproval: requireApproval,
       });
       setQueuedJobId(jobId || null);
       onQueued?.(agentIds, jobId);
@@ -253,27 +244,17 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </div>
         )}
 
-        <label
-          className={
-            forceRestartApproval
-              ? "flex items-start gap-2 text-xs text-muted-foreground cursor-default"
-              : "flex items-start gap-2 text-xs text-muted-foreground cursor-pointer"
-          }
-        >
+        <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer">
           <input
             type="checkbox"
             className="mt-0.5 accent-primary"
-            checked={forceRestartApproval || requireApproval}
-            disabled={forceRestartApproval}
-            onChange={(e) => {
-              if (!forceRestartApproval) setRequireApproval(e.target.checked);
-            }}
+            checked={requireApproval}
+            onChange={(e) => setRequireApproval(e.target.checked)}
           />
           <span>
             Require approval on host (<code className="text-primary/80">agent-ui</code> at{" "}
             <code className="text-primary/80">http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>). Host user has ~10 minutes to
             respond; otherwise the job auto-accepts and runs.
-            {forceRestartApproval ? " Required for restart-host on Windows (Reject cancels)." : ""}
           </span>
         </label>
 

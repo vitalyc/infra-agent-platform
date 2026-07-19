@@ -211,21 +211,106 @@ if ($env:Path -notlike "*$Pm2BinDir*") {
 }
 $env:PM2_HOME = $Pm2Home
 
-$ecosystem = Join-Path $SharedDir "ecosystem.config.cjs"
-if (Test-Pm2AppExists -Name $AppName) {
-  $null = Invoke-Pm2 @("delete", $AppName)
-}
-$exitCode = Invoke-Pm2 @("start", $ecosystem, "--only", $AppName)
-if ($exitCode -ne 0) {
-  throw "pm2 start/reload failed with exit code $exitCode"
-}
-
-$exitCode = Invoke-Pm2 @("save")
-if ($exitCode -ne 0) {
-  throw "pm2 save failed with exit code $exitCode"
-}
-
 Install-AgentUiLauncher
+
+$ecosystem = Join-Path $SharedDir "ecosystem.config.cjs"
+
+function Start-Pm2AppInProcess {
+  if (Test-Pm2AppExists -Name $AppName) {
+    $null = Invoke-Pm2 @("delete", $AppName)
+  }
+  $exitCode = Invoke-Pm2 @("start", $ecosystem, "--only", $AppName)
+  if ($exitCode -ne 0) {
+    throw "pm2 start/reload failed with exit code $exitCode"
+  }
+  $exitCode = Invoke-Pm2 @("save")
+  if ($exitCode -ne 0) {
+    throw "pm2 save failed with exit code $exitCode"
+  }
+}
+
+# Exceptional self-update: package jobs run as a child of this same PM2 app.
+# In-process pm2 delete would kill the job mid-flight and Plane would mark failure.
+# When RUN_ID is set, stage is done - detach PM2 restart so the agent can report success first.
+$SelfUpdateFromAgent = [bool]$env:RUN_ID
+if ($SelfUpdateFromAgent) {
+  $jobsDir = Join-Path $SharedDir "jobs"
+  New-Item -ItemType Directory -Force -Path $jobsDir | Out-Null
+  $restartLog = Join-Path $jobsDir "self-restart-$ReleaseVersion.log"
+  $restartPs1 = Join-Path $jobsDir "self-restart-$ReleaseVersion.ps1"
+  $delaySec = 8
+  $pm2CmdPath = Join-Path $Pm2BinDir "pm2.cmd"
+
+  # Literal here-string + placeholders (avoids expandable @"..."@ quote/encoding pitfalls).
+  $restartBody = @'
+#Requires -Version 5.1
+$ErrorActionPreference = "Continue"
+$log = "__RESTART_LOG__"
+function Log($m) {
+  $line = "{0} {1}" -f (Get-Date).ToUniversalTime().ToString("o"), $m
+  Add-Content -LiteralPath $log -Value $line
+  Write-Host $line
+}
+Log "self-restart begin for __APP_NAME__ (release __RELEASE_VERSION__)"
+Start-Sleep -Seconds __DELAY_SEC__
+$env:Path = "__PM2_BIN_DIR__;" + $env:Path
+$env:PM2_HOME = "__PM2_HOME__"
+$pm2 = "__PM2_CMD__"
+if (-not (Test-Path -LiteralPath $pm2)) {
+  $resolved = Get-Command pm2.cmd -ErrorAction SilentlyContinue
+  if ($resolved) { $pm2 = $resolved.Source } else { Log "ERROR: pm2.cmd not found"; exit 1 }
+}
+& $pm2 describe "__APP_NAME__" 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) {
+  Log "pm2 delete __APP_NAME__"
+  & $pm2 delete "__APP_NAME__" 2>&1 | ForEach-Object { Log $_.ToString() }
+}
+Log "pm2 start __ECOSYSTEM__ --only __APP_NAME__"
+& $pm2 start "__ECOSYSTEM__" --only "__APP_NAME__" 2>&1 | ForEach-Object { Log $_.ToString() }
+if ($LASTEXITCODE -ne 0) { Log "ERROR: pm2 start exit $LASTEXITCODE"; exit $LASTEXITCODE }
+& $pm2 save 2>&1 | ForEach-Object { Log $_.ToString() }
+Log "self-restart done - host should return GREEN if agent heartbeats again"
+exit 0
+'@
+  $restartBody = $restartBody.
+    Replace("__RESTART_LOG__", $restartLog).
+    Replace("__APP_NAME__", $AppName).
+    Replace("__RELEASE_VERSION__", $ReleaseVersion).
+    Replace("__DELAY_SEC__", [string]$delaySec).
+    Replace("__PM2_BIN_DIR__", $Pm2BinDir).
+    Replace("__PM2_HOME__", $Pm2Home).
+    Replace("__PM2_CMD__", $pm2CmdPath).
+    Replace("__ECOSYSTEM__", $ecosystem)
+
+  $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($restartPs1, $restartBody, $utf8NoBom)
+
+  Write-Host ""
+  Write-Host "[SELF-UPDATE] This package job updates $AppName while that same PM2 process is running the job."
+  Write-Host "[SELF-UPDATE] Calling 'pm2 delete $AppName' in-process would kill this install mid-flight;"
+  Write-Host "[SELF-UPDATE] Plane would then show failure even though staging already succeeded."
+  Write-Host "[SELF-UPDATE] Release is staged at $current ($ReleaseVersion)."
+  Write-Host "[SELF-UPDATE] Detaching PM2 restart in ~${delaySec}s so this job can exit 0 and report success first."
+  Write-Host "[SELF-UPDATE] Success signal: host returns GREEN (agent heartbeats again)."
+  Write-Host "[SELF-UPDATE] Restart script: $restartPs1"
+  Write-Host "[SELF-UPDATE] Restart log:    $restartLog"
+  Write-Host ""
+
+  $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+  Start-Process -FilePath $psExe -ArgumentList @(
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-WindowStyle", "Hidden",
+    "-File", $restartPs1
+  ) -WindowStyle Hidden | Out-Null
+
+  Write-Host "[OK] $AppName $ReleaseVersion staged at $current (PM2 restart detached)"
+  Write-Host "[OK] $UiDir launcher step finished"
+  Write-Host "[OK] Self-update: job exiting 0 - watch host go GREEN after restart"
+  exit 0
+}
+
+Start-Pm2AppInProcess
 
 Write-Host "[OK] $AppName $ReleaseVersion deployed at $current"
 Write-Host "[OK] $UiDir launcher step finished"
