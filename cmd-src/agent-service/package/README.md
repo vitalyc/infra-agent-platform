@@ -14,7 +14,7 @@ Install scripts and `commands.json` for the **agent-service** zip consumed by co
 ## Typical flow (Windows)
 
 ```powershell
-cd C:\work\infra-agent-platform\agent-service
+cd C:\work\infra-agent-platform\cmd-src\agent-service
 .\package\build-package.ps1
 .\package\publish-package.ps1
 ```

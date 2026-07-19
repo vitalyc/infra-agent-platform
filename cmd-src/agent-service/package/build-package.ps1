@@ -2,10 +2,13 @@
 $ErrorActionPreference = "Stop"
 
 $PackageDir = $PSScriptRoot
-$AgentServiceRoot = Split-Path $PackageDir -Parent
-$AgentUiRoot = Join-Path (Split-Path $AgentServiceRoot -Parent) "agent-ui"
+$PackageRoot = Split-Path $PackageDir -Parent   # cmd-src/agent-service
+$CmdSrcRoot = Split-Path $PackageRoot -Parent   # cmd-src
+$RepoRoot = Split-Path $CmdSrcRoot -Parent      # repo root
+$AgentServiceRoot = Join-Path $RepoRoot "agent-service"
+$AgentUiRoot = Join-Path $RepoRoot "agent-ui"
 $ScriptsDir = Join-Path $PackageDir "scripts"
-$DistDir = Join-Path $AgentServiceRoot "dist"
+$DistDir = Join-Path $PackageRoot "dist"
 $Staging = Join-Path $DistDir ".package-staging"
 $OutZip = Join-Path $DistDir "agent-service.zip"
 $SourceDir = $AgentServiceRoot
@@ -30,7 +33,7 @@ New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
 try {
 Write-Host "==> Stage agent-service source + package scripts"
-robocopy $SourceDir (Join-Path $Staging "agent-service") /E /XD node_modules dist package /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+robocopy $SourceDir (Join-Path $Staging "agent-service") /E /XD node_modules dist /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy agent-service failed: $LASTEXITCODE" }
 
 Write-Host "==> Stage agent-ui (Windows install)"

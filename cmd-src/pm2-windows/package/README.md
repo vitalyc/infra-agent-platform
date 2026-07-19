@@ -28,7 +28,7 @@ Windows Service name: **`PM2`** (Automatic, Local System).
 ## Typical flow
 
 ```powershell
-cd C:\work\infra-agent-platform\pm2-windows
+cd C:\work\infra-agent-platform\cmd-src\pm2-windows
 .\package\build-package.ps1
 .\package\publish-package.ps1
 ```

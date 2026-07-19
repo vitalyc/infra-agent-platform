@@ -21,7 +21,7 @@ For each directory under `/opt` that looks like a service layout:
 ## Typical flow (Windows)
 
 ```powershell
-cd C:\work\infra-agent-platform\disk-cleanup
+cd C:\work\infra-agent-platform\cmd-src\disk-cleanup
 .\package\build-package.ps1
 .\package\publish-package.ps1
 ```

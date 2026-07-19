@@ -6,8 +6,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $PackageDir = $PSScriptRoot
-$PackageRoot = Split-Path $PackageDir -Parent
-$RepoRoot = Split-Path $PackageRoot -Parent
+$PackageRoot = Split-Path $PackageDir -Parent   # cmd-src/disk-cleanup
+$CmdSrcRoot = Split-Path $PackageRoot -Parent   # cmd-src
+$RepoRoot = Split-Path $CmdSrcRoot -Parent      # repo root
 $SrcZip = if ($Source) { $Source } else { Join-Path $PackageRoot "dist\disk-cleanup.zip" }
 
 if (-not (Test-Path $SrcZip)) {

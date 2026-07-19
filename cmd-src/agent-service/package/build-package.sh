@@ -3,10 +3,13 @@
 set -euo pipefail
 
 PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-AGENT_SERVICE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"
-AGENT_UI_ROOT="$(cd "$AGENT_SERVICE_ROOT/../agent-ui" && pwd)"
+PACKAGE_ROOT="$(cd "$PACKAGE_DIR/.." && pwd)"   # cmd-src/agent-service
+CMD_SRC_ROOT="$(cd "$PACKAGE_ROOT/.." && pwd)"  # cmd-src
+REPO_ROOT="$(cd "$CMD_SRC_ROOT/.." && pwd)"     # repo root
+AGENT_SERVICE_ROOT="$REPO_ROOT/agent-service"
+AGENT_UI_ROOT="$REPO_ROOT/agent-ui"
 SCRIPTS_DIR="$PACKAGE_DIR/scripts"
-DIST_DIR="$AGENT_SERVICE_ROOT/dist"
+DIST_DIR="$PACKAGE_ROOT/dist"
 STAGING="$DIST_DIR/.package-staging"
 OUT_ZIP="$DIST_DIR/agent-service.zip"
 SOURCE_DIR="$AGENT_SERVICE_ROOT"
@@ -36,7 +39,6 @@ echo "==> Stage agent-service source + package scripts"
 rsync -a \
   --exclude node_modules \
   --exclude dist \
-  --exclude package \
   --exclude .env \
   --exclude .npmrc \
   --exclude '*.log' \

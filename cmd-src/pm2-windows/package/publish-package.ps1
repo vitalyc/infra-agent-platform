@@ -6,8 +6,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $PackageDir = $PSScriptRoot
-$Pm2WindowsRoot = Split-Path $PackageDir -Parent
-$RepoRoot = Split-Path $Pm2WindowsRoot -Parent
+$Pm2WindowsRoot = Split-Path $PackageDir -Parent  # cmd-src/pm2-windows
+$CmdSrcRoot = Split-Path $Pm2WindowsRoot -Parent  # cmd-src
+$RepoRoot = Split-Path $CmdSrcRoot -Parent         # repo root
 $SrcZip = if ($Source) { $Source } else { Join-Path $Pm2WindowsRoot "dist\pm2-windows.zip" }
 
 if (-not (Test-Path $SrcZip)) {

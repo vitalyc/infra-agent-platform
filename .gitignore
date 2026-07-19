@@ -3,7 +3,7 @@ node_modules/
 dist/
 .deploy-staging/
 agent-service/.npmrc.ci
-agent-service/package/.npmrc
+cmd-src/agent-service/package/.npmrc
 
 # Control-plane frontend build outputs (built in CI via deploy/build-artifact-control-plane.sh)
 control-plane/public/portal/
