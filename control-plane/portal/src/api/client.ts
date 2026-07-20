@@ -54,6 +54,11 @@ export type MetricTopService = {
   counters?: Record<string, unknown> | null;
 };
 
+export type MetricAlertThresholds = {
+  cpu_percent: number;
+  memory_percent: number;
+};
+
 export type MetricAlertEvent = {
   id: string;
   kind: "cpu" | "memory" | string;
@@ -277,7 +282,11 @@ export function fetchAlerts(params?: {
   if (params?.host) q.set("host", params.host);
   if (params?.since) q.set("since", params.since);
   const qs = q.toString();
-  return apiFetch<{ alerts: MetricAlertEvent[]; server_time?: string }>(`/api/v1/alerts${qs ? `?${qs}` : ""}`);
+  return apiFetch<{
+    alerts: MetricAlertEvent[];
+    thresholds?: MetricAlertThresholds;
+    server_time?: string;
+  }>(`/api/v1/alerts${qs ? `?${qs}` : ""}`);
 }
 
 export function fetchHostServices(agentId: string) {

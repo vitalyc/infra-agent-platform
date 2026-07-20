@@ -123,4 +123,27 @@ function makeRec(overrides = {}) {
   assert.equal(trimmed.length, metricEpisodes.RING_MAX);
 }
 
+{
+  // Custom thresholds via opts (e.g. lowered for testing via env).
+  const rec = makeRec({
+    host_status: { system: { cpu_percent: 55, memory: { total_bytes: 1000, used_bytes: 400 } } },
+  });
+  const t0 = Date.parse("2026-07-14T05:00:00.000Z");
+  metricEpisodes.processHostMetrics(rec, {
+    nowMs: t0,
+    nowIso: new Date(t0).toISOString(),
+    cpuThreshold: 50,
+    memThreshold: 80,
+  });
+  metricEpisodes.processHostMetrics(rec, {
+    nowMs: t0 + 5000,
+    nowIso: new Date(t0 + 5000).toISOString(),
+    cpuThreshold: 50,
+    memThreshold: 80,
+  });
+  assert.equal(rec.metric_events.length, 1);
+  assert.equal(rec.metric_events[0].kind, "cpu");
+  assert.equal(rec.metric_events[0].max_value, 55);
+}
+
 console.log("metricEpisodes tests ok");

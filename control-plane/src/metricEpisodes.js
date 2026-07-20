@@ -9,6 +9,12 @@ const RING_MAX = 50;
 const RING_TTL_MS = 72 * 60 * 60 * 1000;
 const ALERT_24H_MS = 24 * 60 * 60 * 1000;
 
+function clampPercentThreshold(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(1, Math.min(100, Math.round(n)));
+}
+
 function memoryPercentFromSystem(sys) {
   const memory = sys && sys.memory && typeof sys.memory === "object" ? sys.memory : null;
   if (!memory?.total_bytes || memory.used_bytes == null) return null;
@@ -244,11 +250,13 @@ function processHostMetrics(rec, opts = {}) {
 
   const cpuVal = sys.cpu_percent != null && Number.isFinite(sys.cpu_percent) ? Math.round(sys.cpu_percent) : null;
   const memVal = memoryPercentFromSystem(sys);
+  const cpuThreshold = clampPercentThreshold(opts.cpuThreshold, CPU_OPEN_THRESHOLD);
+  const memThreshold = clampPercentThreshold(opts.memThreshold, MEM_OPEN_THRESHOLD);
 
   processKindEpisode({
     kind: "cpu",
     value: cpuVal,
-    threshold: CPU_OPEN_THRESHOLD,
+    threshold: cpuThreshold,
     state: rec.metric_episode_state.cpu,
     events,
     nowIso,
@@ -259,7 +267,7 @@ function processHostMetrics(rec, opts = {}) {
   processKindEpisode({
     kind: "memory",
     value: memVal,
-    threshold: MEM_OPEN_THRESHOLD,
+    threshold: memThreshold,
     state: rec.metric_episode_state.memory,
     events,
     nowIso,

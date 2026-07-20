@@ -270,6 +270,8 @@ class Store {
     const o = opts || {};
     this.deadTimeoutMs = Number(o.deadTimeoutMs || 90 * 1000);
     this.cleanupTimeoutMs = Number(o.cleanupTimeoutMs || 10 * 60 * 1000);
+    this.metricCpuThreshold = Number(o.metricCpuThreshold ?? metricEpisodes.CPU_OPEN_THRESHOLD);
+    this.metricMemThreshold = Number(o.metricMemThreshold ?? metricEpisodes.MEM_OPEN_THRESHOLD);
     this.stateFile = o.stateFile || null;
     this.flushIntervalMs = Number(o.flushIntervalMs || 5000);
     this.agents = new Map(); // agent_id -> agent record
@@ -898,6 +900,8 @@ class Store {
       nowMs,
       nowIso,
       deadTimeoutMs: this.deadTimeoutMs,
+      cpuThreshold: this.metricCpuThreshold,
+      memThreshold: this.metricMemThreshold,
       effectiveStatusFn: (s) => portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs),
     });
     rec.updated_at = rec.last_seen_at;
@@ -1330,6 +1334,8 @@ async function main() {
   const controlTokenRotateBeforeSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS;
   const deadTimeoutMs = config.CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS;
   const cleanupTimeoutMs = config.CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS;
+  const metricCpuThreshold = config.CONTROL_PLANE_METRIC_CPU_THRESHOLD;
+  const metricMemThreshold = config.CONTROL_PLANE_METRIC_MEM_THRESHOLD;
   const stateFile = config.CONTROL_PLANE_STATE_FILE;
   const stateFlushMs = config.CONTROL_PLANE_STATE_FLUSH_MS;
   const cognitoPoolId = String(config.COGNITO_POOL_ID || "").trim();
@@ -1495,6 +1501,8 @@ async function main() {
   const store = new Store({
     deadTimeoutMs,
     cleanupTimeoutMs,
+    metricCpuThreshold,
+    metricMemThreshold,
     stateFile,
     flushIntervalMs: stateFlushMs,
     controlTokenTtlSeconds,
@@ -2202,7 +2210,14 @@ async function main() {
           agent_id: q.get("agent_id") || q.get("host") || undefined,
           since: q.get("since") || undefined,
         });
-        return sendJson(res, 200, { alerts, server_time: new Date().toISOString() });
+        return sendJson(res, 200, {
+          alerts,
+          thresholds: {
+            cpu_percent: store.metricCpuThreshold,
+            memory_percent: store.metricMemThreshold,
+          },
+          server_time: new Date().toISOString(),
+        });
       }
 
       const portalHostMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/);

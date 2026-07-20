@@ -16,6 +16,10 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS: t.int().default(120),
   CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS: t.int().default(90 * 1000),
   CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS: t.int().default(10 * 60 * 1000),
+  /** Host CPU % to open a metric episode (2 consecutive samples). */
+  CONTROL_PLANE_METRIC_CPU_THRESHOLD: t.int().default(90),
+  /** Host memory % to open a metric episode (2 consecutive samples). */
+  CONTROL_PLANE_METRIC_MEM_THRESHOLD: t.int().default(95),
   CONTROL_PLANE_STATE_FILE: t.string().default(path.join(process.cwd(), "data", "control-plane-state.json")),
   CONTROL_PLANE_STATE_FLUSH_MS: t.int().default(5000),
 

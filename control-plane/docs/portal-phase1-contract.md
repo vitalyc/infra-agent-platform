@@ -37,6 +37,7 @@ Replace legacy control-plane UI (`public/index.html`, `ui.js`) with a new **Oper
 **Added after phase 1 (metric alerts)**
 
 - Host CPU/memory **episode ring** + portal **Alerts** page (`GET /api/v1/alerts`)
+- Response includes `thresholds: { cpu_percent, memory_percent }` (from `CONTROL_PLANE_METRIC_*_THRESHOLD`)
 - Hosts column `alerts` = open / 24h count with deep link to `/alerts?host=…`
 
 ---
