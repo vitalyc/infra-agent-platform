@@ -2316,7 +2316,7 @@ async function main() {
 
       if (method === "GET" && pathname === "/api/v1/alerts") {
         if (!(await authorizeUiRequest(req, res))) return;
-        const q = reqUrl.searchParams;
+        const q = url.searchParams;
         const alerts = store.getPortalAlerts({
           kind: q.get("kind") || undefined,
           environment: q.get("environment") || undefined,
