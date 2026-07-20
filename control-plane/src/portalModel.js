@@ -172,6 +172,8 @@ function buildHostListItem(rec, opts) {
   const hf = rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
+  const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
+  const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
 
   return {
     agent_id: rec.agent_id,
@@ -181,7 +183,21 @@ function buildHostListItem(rec, opts) {
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
     tags: effectiveHostTags(rec),
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
-    gpu: null,
+    gpu: nvidia.length
+      ? { count: nvidia.length, labels: nvidia.slice(0, 4) }
+      : null,
+    injecto: injecto
+      ? {
+          present: Boolean(injecto.present),
+          injecto_version: injecto.injecto_version || null,
+          medialook_version: injecto.medialook_version || null,
+          medialook_plugin: injecto.medialook_plugin || null,
+          bluefish_mode: injecto.bluefish_mode || null,
+          bluefish_version: injecto.bluefish_version || null,
+          nvidia_gpu_count: nvidia.length,
+          collected_at: injecto.collected_at || null,
+        }
+      : null,
     service_counts: serviceCounts(effectiveServices),
     alert_counts: metricEpisodes.alertCounts(rec.metric_events, nowMs),
     products: hostProducts(rec),

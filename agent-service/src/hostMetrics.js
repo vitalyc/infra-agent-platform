@@ -7,6 +7,7 @@ const { promisify } = require("util");
 
 const commandsPlatform = require("./commandsPlatform");
 const agentTags = require("./agentTags");
+const { collectInjectoHostFacts } = require("./injectoCollector");
 
 const execFileAsync = promisify(execFile);
 const AGENT_VERSION = require("../package.json").version;
@@ -159,13 +160,20 @@ async function buildHostFacts() {
     (ec2 && ec2.tags && ec2.tags.Name) ||
     (ec2 && ec2.local_hostname) ||
     base.hostname;
-  return {
+  const facts = {
     ...base,
     agent_version: AGENT_VERSION,
     display_hostname: displayHostname,
     network,
     config_tags,
   };
+  try {
+    const injecto = await collectInjectoHostFacts();
+    if (injecto) facts.injecto = injecto;
+  } catch (_) {
+    // best-effort; omit injecto on collector failure
+  }
+  return facts;
 }
 
 function roundPercent(value) {

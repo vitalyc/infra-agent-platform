@@ -38,11 +38,27 @@ export type HostListItem = {
     disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
     collected_at?: string | null;
   } | null;
-  gpu: null;
+  gpu: { count: number; labels: string[] } | null;
+  injecto?: {
+    present: boolean;
+    injecto_version: string | null;
+    medialook_version: string | null;
+    medialook_plugin: string | null;
+    bluefish_mode: string | null;
+    bluefish_version: string | null;
+    nvidia_gpu_count: number;
+    collected_at: string | null;
+  } | null;
   service_counts: { live: number; missing: number; dead: number };
   alert_counts?: { open: number; last_24h: number };
   last_seen_at: string | null;
   agent_version: string | null;
+};
+
+export type HostDetail = HostListItem & {
+  host_facts?: Record<string, unknown>;
+  host_status?: Record<string, unknown>;
+  log_upload_status?: Record<string, unknown> | null;
 };
 
 export type MetricTopService = {
@@ -266,6 +282,10 @@ export function fetchHosts() {
   return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
 }
 
+export function fetchHostDetail(agentId: string) {
+  return apiFetch<HostDetail>(`/api/v1/hosts/${encodeURIComponent(agentId)}`);
+}
+
 export function fetchAlerts(params?: {
   kind?: string;
   environment?: string;
@@ -354,6 +374,10 @@ export function createPackageJob(body: Record<string, unknown>) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+export function createInjectoRecipeJob(body: Record<string, unknown>) {
+  return createPackageJob({ ...body, type: "injecto_recipe" });
 }
 
 export function createPm2ServiceActionJob(opts: {

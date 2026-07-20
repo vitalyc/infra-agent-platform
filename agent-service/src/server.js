@@ -13,6 +13,8 @@ const { runServiceConfigUpdateJob } = require("./serviceConfigJobRunner");
 const { ServiceConfigStore } = require("./serviceConfigStore");
 const { applyServiceOverlay } = require("./inventoryMerge");
 const { LocalUiBridge } = require("./localUiBridge");
+const { SessionTaskBridge } = require("./sessionTaskBridge");
+const { runInjectoRecipeJob } = require("./injectoRecipeJobRunner");
 const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
 const { resolveDiscoveryForInstance, alignDiscoveryTags } = require("./discoveryMeta");
@@ -270,7 +272,12 @@ async function main() {
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
   let lastPackageJobIdleLogMs = 0;
-  const SUPPORTED_ASSIGNMENT_TYPES = new Set(["package_command", "pm2_service_action", "service_config_update"]);
+  const SUPPORTED_ASSIGNMENT_TYPES = new Set([
+    "package_command",
+    "pm2_service_action",
+    "service_config_update",
+    "injecto_recipe",
+  ]);
   async function pollAgentJobsTick() {
     if (!controlPlaneBaseUrl || packageJobInFlight) return;
     packageJobInFlight = true;
@@ -315,6 +322,18 @@ async function main() {
           requestJson,
           timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
           configStore: serviceConfigStore,
+        });
+      } else if (pendingJob.type === "injecto_recipe") {
+        await runInjectoRecipeJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+          localUiBridge,
+          sessionTaskBridge,
+          workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
         });
       } else {
         await runPackageCommandJob({
@@ -556,6 +575,7 @@ async function main() {
   }
 
   const localUiBridge = new LocalUiBridge();
+  const sessionTaskBridge = new SessionTaskBridge();
   const agentUiBearer = String(config.AGENT_UI_BEARER_TOKEN || "").trim();
 
   function allowUiLoopback(req) {
@@ -716,6 +736,37 @@ async function main() {
         if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
         const payload = await buildPendingActionsResponse();
         return sendJson(res, 200, { ...payload, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/v1/ui/session-tasks") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        return sendJson(res, 200, {
+          tasks: sessionTaskBridge.listPending(),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "POST" && pathname.match(/^\/v1\/ui\/session-tasks\/[^/]+\/complete$/)) {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const m = pathname.match(/^\/v1\/ui\/session-tasks\/([^/]+)\/complete$/);
+        const taskId = decodeURIComponent(m[1]);
+        let raw = "";
+        try {
+          raw = await readRequestBody(req);
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "payload_too_large") return sendJson(res, 413, { error: "payload_too_large" });
+          throw e;
+        }
+        let body = {};
+        try {
+          body = raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          body = {};
+        }
+        const result = sessionTaskBridge.complete(taskId, body);
+        if (!result.ok) return sendJson(res, 404, { error: result.error || "unknown_task", task_id: taskId });
+        return sendJson(res, 200, { ok: true, task_id: taskId });
       }
 
       if (method === "GET" && (pathname === "/v1/ui" || pathname === "/v1/ui/" || pathname.startsWith("/v1/ui/"))) {

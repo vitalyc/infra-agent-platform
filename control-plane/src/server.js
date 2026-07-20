@@ -566,11 +566,117 @@ class Store {
     };
   }
 
+  createInjectoRecipeJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "injecto_recipe") throw new Error("invalid_job_type");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids)
+      ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean)
+      : [];
+    if (!agentIds.length) throw new Error("agent_ids_required");
+    const stepsIn = Array.isArray(payload.steps) ? payload.steps : [];
+    if (!stepsIn.length) throw new Error("steps_required");
+    const steps = stepsIn.map((s, idx) => {
+      const op = String((s && s.op) || "").trim();
+      if (op !== "package_command" && op !== "registry_set") {
+        throw new Error(`invalid_step_op:${op || "empty"}`);
+      }
+      const base = {
+        id: String((s && s.id) || `step-${idx}`),
+        op,
+        enabled: s && s.enabled === false ? false : true,
+      };
+      if (op === "package_command") {
+        const pkg = s.package && typeof s.package === "object" ? s.package : {};
+        const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
+        const entry = s.entry && typeof s.entry === "object" ? s.entry : {};
+        if (!artifact.url || !artifact.sha256) throw new Error(`step_artifact_required:${base.id}`);
+        if (!entry.relative_path) throw new Error(`step_entry_required:${base.id}`);
+        return {
+          ...base,
+          command_ref: String(s.command_ref || "").trim() || null,
+          package: {
+            package_key: String(pkg.package_key || "").trim() || null,
+            package_version: String(pkg.package_version || "").trim() || null,
+            artifact: {
+              kind: String(artifact.kind || "zip"),
+              url: String(artifact.url),
+              sha256: String(artifact.sha256).toLowerCase().trim(),
+              size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+            },
+          },
+          entry: {
+            relative_path: String(entry.relative_path).replace(/\\/g, "/"),
+            argv_extra: Array.isArray(entry.argv_extra)
+              ? entry.argv_extra.map(String)
+              : Array.isArray(s.argv_extra)
+                ? s.argv_extra.map(String)
+                : [],
+            kind: String(entry.kind || "exe"),
+          },
+          timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
+        };
+      }
+      return {
+        ...base,
+        hive: String(s.hive || "hkcu_injecto"),
+        values: s.values && typeof s.values === "object" ? { ...s.values } : {},
+        timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
+      };
+    });
+    const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "injecto_recipe",
+      status: "queued",
+      command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
+      steps,
+      recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
+      policy: {
+        require_user_approval: policy.require_user_approval !== false,
+        user_approval_timeout_seconds:
+          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+        user_approval_prompt:
+          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+            ? {
+                title:
+                  policy.user_approval_prompt.title != null
+                    ? String(policy.user_approval_prompt.title).trim() || null
+                    : null,
+                description:
+                  policy.user_approval_prompt.description != null
+                    ? String(policy.user_approval_prompt.description).trim() || null
+                    : null,
+              }
+            : {
+                title: "Injecto install recipe",
+                description: `Run ${steps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
+              },
+      },
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+      disruptive: payload.disruptive !== false,
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}`);
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
+    };
+  }
+
   createJob(payload) {
     const type = String(payload.type || "").trim();
     if (type === "package_command") return this.createPackageCommandJob(payload);
     if (type === "pm2_service_action") return this.createPm2ServiceActionJob(payload);
     if (type === "service_config_update") return this.createServiceConfigUpdateJob(payload);
+    if (type === "injecto_recipe") return this.createInjectoRecipeJob(payload);
     throw new Error("invalid_job_type");
   }
 
@@ -640,6 +746,14 @@ class Store {
         ...base,
         scope: job.scope,
         config: job.config,
+      };
+    }
+    if (job.type === "injecto_recipe") {
+      return {
+        ...base,
+        steps: job.steps,
+        recipe_name: job.recipe_name || null,
+        policy: job.policy,
       };
     }
     return base;

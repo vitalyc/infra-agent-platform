@@ -49,7 +49,11 @@ Suggested local endpoints on `agent-service`:
 - `POST /v1/ui/actions/{id}/approve`
 - `POST /v1/ui/actions/{id}/defer`
 - `POST /v1/ui/actions/{id}/cancel`
+- `GET /v1/ui/session-tasks` — pending HKCU / user-session tasks (Injecto registry_set)
+- `POST /v1/ui/session-tasks/{id}/complete` — ACK from session helper
 - `POST /v1/ui/restart/abort`
+
+The **approve UI** (`public/app.js`) stays decision-only. HKCU writes are handled by `launcher/session-tasks.mjs` (started from `start-hidden.ps1` alongside the approve poller).
 
 Install and update prompts for **package command** jobs should use the same approve / defer / cancel model; see [`docs/install-operations-design.md`](../../docs/install-operations-design.md).
 

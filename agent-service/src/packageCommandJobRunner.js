@@ -156,6 +156,8 @@ function killProcessTree(child, signal) {
  * @param {function} opts.requestJson - (method, url, token, body, timeoutMs) => Promise
  * @param {number} opts.timeoutMs
  * @param {object|null} [opts.localUiBridge]
+ * @param {boolean} [opts.skipUserApproval] - skip approval gate (recipe sub-steps)
+ * @param {boolean} [opts.skipTerminalResult] - do not POST final /result (parent recipe owns terminal state)
  */
 async function runPackageCommandJob(opts) {
   const job = opts.job;
@@ -165,12 +167,24 @@ async function runPackageCommandJob(opts) {
   const timeoutMs = Number(opts.timeoutMs || 30000);
   const requestJson = opts.requestJson;
   const localUiBridge = opts.localUiBridge || null;
+  const skipUserApproval = Boolean(opts.skipUserApproval);
+  const skipTerminalResult = Boolean(opts.skipTerminalResult);
 
   const jobId = job.job_id;
+  async function postResult(body) {
+    if (skipTerminalResult) return;
+    await postJson(
+      requestJson,
+      `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`,
+      token,
+      body,
+      timeoutMs,
+    );
+  }
   // eslint-disable-next-line no-console
   console.log(`[package-jobs] run start job=${jobId} ref=${job.command_ref || ""} agent=${agentId}`);
   const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
-  if (policy.require_user_approval) {
+  if (policy.require_user_approval && !skipUserApproval) {
     await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
       job_id: jobId,
       agent_id: agentId,
@@ -183,7 +197,7 @@ async function runPackageCommandJob(opts) {
     const approvalTimeoutMs = Math.max(10_000, Math.min(approvalTimeoutSec * 1000, 7 * 24 * 3600 * 1000));
     const autoAcceptOnTimeout = policy.user_approval_auto_accept_on_timeout !== false;
     if (!localUiBridge) {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      await postResult({
         job_id: jobId,
         agent_id: agentId,
         state: "failed",
@@ -191,7 +205,7 @@ async function runPackageCommandJob(opts) {
         duration_seconds: 0,
         cancelled: false,
         reason: "agent_ui_bridge_missing",
-      }, timeoutMs);
+      });
       // eslint-disable-next-line no-console
       console.log(`[package-jobs] job=${jobId} failed (require_user_approval but no local UI bridge)`);
       return { failed: true, reason: "agent_ui_bridge_missing" };
@@ -212,7 +226,7 @@ async function runPackageCommandJob(opts) {
         }, timeoutMs);
         // continue to download/run
       } else {
-        await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+        await postResult({
           job_id: jobId,
           agent_id: agentId,
           state: "failed",
@@ -220,12 +234,12 @@ async function runPackageCommandJob(opts) {
           duration_seconds: Math.floor(approvalTimeoutMs / 1000),
           cancelled: false,
           reason: "approval_timeout",
-        }, timeoutMs);
+        });
         return { failed: true, reason: "approval_timeout" };
       }
     }
     if (decision === "cancel") {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      await postResult({
         job_id: jobId,
         agent_id: agentId,
         state: "user_rejected",
@@ -233,11 +247,11 @@ async function runPackageCommandJob(opts) {
         duration_seconds: 0,
         cancelled: true,
         reason: "user_rejected_in_agent_ui",
-      }, timeoutMs);
+      });
       return { user_rejected: true };
     }
     if (decision === "defer") {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      await postResult({
         job_id: jobId,
         agent_id: agentId,
         state: "deferred",
@@ -245,7 +259,7 @@ async function runPackageCommandJob(opts) {
         duration_seconds: 0,
         cancelled: false,
         reason: "deferred_in_agent_ui",
-      }, timeoutMs);
+      });
       return { deferred: true };
     }
     // approve → continue
@@ -269,7 +283,7 @@ async function runPackageCommandJob(opts) {
   console.log(`[package-jobs] job=${jobId} downloaded ${zipBuf.length} bytes from ${urlStr.slice(0, 80)}${urlStr.length > 80 ? "…" : ""}`);
   const gotSha = sha256Hex(zipBuf);
   if (gotSha !== expectedSha) {
-    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+    await postResult({
       job_id: jobId,
       agent_id: agentId,
       state: "failed",
@@ -277,7 +291,7 @@ async function runPackageCommandJob(opts) {
       duration_seconds: Math.floor((Date.now() - t0) / 1000),
       cancelled: false,
       reason: "sha256_mismatch",
-    }, timeoutMs);
+    });
     return { failed: true, reason: "sha256_mismatch" };
   }
 
@@ -287,7 +301,7 @@ async function runPackageCommandJob(opts) {
     workRoot = await ensurePackageJobWorkRoot(workBase, agentId, jobId);
   } catch (e) {
     const reason = e && e.code ? `work_dir_${String(e.code).toLowerCase()}` : "work_dir_error";
-    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+    await postResult({
       job_id: jobId,
       agent_id: agentId,
       state: "failed",
@@ -295,7 +309,7 @@ async function runPackageCommandJob(opts) {
       duration_seconds: Math.floor((Date.now() - t0) / 1000),
       cancelled: false,
       reason,
-    }, timeoutMs);
+    });
     throw e;
   }
   const extractRoot = path.join(workRoot, "pkg");
@@ -310,7 +324,7 @@ async function runPackageCommandJob(opts) {
   const rel = String((job.entry && job.entry.relative_path) || "").replace(/\\/g, "/");
   const entryAbs = safeResolveUnder(extractRoot, rel);
   if (!fs.existsSync(entryAbs)) {
-    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+    await postResult({
       job_id: jobId,
       agent_id: agentId,
       state: "failed",
@@ -318,7 +332,7 @@ async function runPackageCommandJob(opts) {
       duration_seconds: Math.floor((Date.now() - t0) / 1000),
       cancelled: false,
       reason: "entry_missing",
-    }, timeoutMs);
+    });
     return { failed: true, reason: "entry_missing" };
   }
 
@@ -436,15 +450,17 @@ async function runPackageCommandJob(opts) {
   const durationSeconds = Math.floor((Date.now() - t0) / 1000);
   // eslint-disable-next-line no-console
   console.log(`[package-jobs] job=${jobId} process exit_code=${exitCode} duration_s=${durationSeconds}`);
-  await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
-    job_id: jobId,
-    agent_id: agentId,
-    state: exitCode === 0 ? "succeeded" : "failed",
-    exit_code: exitCode,
-    duration_seconds: durationSeconds,
-    cancelled: false,
-    reason: exitCode === 0 ? null : "non_zero_exit",
-  }, timeoutMs);
+  if (!skipTerminalResult) {
+    await postResult({
+      job_id: jobId,
+      agent_id: agentId,
+      state: exitCode === 0 ? "succeeded" : "failed",
+      exit_code: exitCode,
+      duration_seconds: durationSeconds,
+      cancelled: false,
+      reason: exitCode === 0 ? null : "non_zero_exit",
+    });
+  }
 
   return { exitCode };
 }

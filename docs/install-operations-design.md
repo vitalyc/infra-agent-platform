@@ -244,12 +244,30 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/api/v1/jobs" `
 
 If the committed zip changes, recompute **SHA256** of `fixtures/package-command-smoke.zip` and update the curl example. Jobs with **`require_user_approval: true`** only move to `awaiting_user` until `agent-ui` exists (no execution yet).
 
+## Injecto recipe jobs (`injecto_recipe`)
+
+Replaces the legacy Installator multi-step package builder.
+
+- **Builder:** control-plane portal `/injecto/install` (not agent-ui).
+- **Job type:** `injecto_recipe` with ordered `steps[]`.
+- **Step ops:**
+  - `package_command` — materialize catalog zip and run entry (same runner internals as single package jobs).
+  - `registry_set` — enqueue HKCU write for the interactive **session-tasks** helper (`agent-ui/launcher/session-tasks.mjs`).
+- **Approval:** one agent-ui gate for the whole recipe (`require_user_approval`).
+- **Failure:** stop on first failed step; remaining steps skipped.
+- **Host inventory:** `host_facts.injecto` from `agent-service` collector (GPU, versions, Bluefish mode).
+- **Artifact origins (legacy S3):** versions `s3://tgi-injecto-versions/Data/`, models `s3://tgi-prod-models/models/`, other installer assets `s3://installator-data/` — publish into the commands catalog (see `docs/injecto-cutover.md`).
+
+See `docs/injecto-cutover.md` for fleet migration off InstallatorService.
+
 ## Related documents
 
 - Repository overview: `architecture.md` (Jobs and Windows user-aware behavior).  
 - `agent-service/docs/architecture.md` — job runner and session awareness.  
 - `agent-ui/docs/architecture.md` — local endpoints and UX principles.  
 - `control-plane/docs/agent-api.md` — agent + operator contracts; on-disk **`commands/`** catalog and bundle download are implemented for MVP.
+- `docs/injecto-cutover.md` — Installator replacement cutover.
+- `docs/injecto-live-metrics.md` — Injecto app heartbeat for FPS/temps.
 
 ## Open questions
 

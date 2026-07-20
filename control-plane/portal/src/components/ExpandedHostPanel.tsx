@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  fetchHostDetail,
   fetchHostJobs,
   fetchHostServices,
   fetchJob,
+  type HostDetail,
   type HostListItem,
   type JobSnapshot,
   type ServiceListItem,
@@ -150,9 +152,10 @@ export function ExpandedHostPanel({
   onRestartHostQueued,
   onInvalidated,
 }: ExpandedHostPanelProps) {
-  const [tab, setTab] = useState<"services" | "jobs">(defaultTab);
+  const [tab, setTab] = useState<"services" | "jobs" | "injecto">(defaultTab === "jobs" ? "jobs" : "services");
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
+  const [detail, setDetail] = useState<HostDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
 
@@ -173,10 +176,15 @@ export function ExpandedHostPanel({
     let cancelled = false;
     (async () => {
       try {
-        const [svc, jobResp] = await Promise.all([fetchHostServices(agentId), fetchHostJobs(agentId)]);
+        const [svc, jobResp, hostDetail] = await Promise.all([
+          fetchHostServices(agentId),
+          fetchHostJobs(agentId),
+          fetchHostDetail(agentId).catch(() => null),
+        ]);
         if (!cancelled) {
           setServices(svc.services);
           setJobs(jobResp.jobs);
+          setDetail(hostDetail);
           setError(null);
         }
       } catch (e) {
@@ -187,6 +195,13 @@ export function ExpandedHostPanel({
       cancelled = true;
     };
   }, [agentId]);
+
+  const injectoSummary = detail?.injecto || host.injecto || null;
+  const injectoFacts =
+    detail?.host_facts && typeof detail.host_facts.injecto === "object" && detail.host_facts.injecto
+      ? (detail.host_facts.injecto as Record<string, unknown>)
+      : null;
+  const showInjectoTab = Boolean(injectoSummary?.present || injectoSummary?.injecto_version || injectoFacts);
 
   const serviceCount = services?.length ?? 0;
   const jobCount = jobs?.length ?? 0;
@@ -289,6 +304,23 @@ export function ExpandedHostPanel({
               {jobCount > 0 && <span className="ml-1 opacity-60">({jobCount})</span>}
               {hasFailedJobs && <span className="ml-1 text-red-400">●</span>}
             </button>
+            {showInjectoTab && (
+              <button
+                type="button"
+                onClick={() => setTab("injecto")}
+                className={cn(
+                  "px-2.5 py-1 border-l border-border/50 transition-colors",
+                  tab === "injecto" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Injecto
+                {injectoSummary?.injecto_version ? (
+                  <span className="ml-1 opacity-60 truncate max-w-[8rem] inline-block align-bottom">
+                    {injectoSummary.injecto_version}
+                  </span>
+                ) : null}
+              </button>
+            )}
           </div>
         </div>
 
@@ -367,6 +399,47 @@ export function ExpandedHostPanel({
             {jobs && jobs.length > 0 && <HostJobHistory jobs={jobs} initialJobId={focusJobId} />}
           </>
         )}
+
+        {tab === "injecto" && (
+          <InjectoHostPanel summary={injectoSummary} facts={injectoFacts} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function InjectoHostPanel({
+  summary,
+  facts,
+}: {
+  summary: HostListItem["injecto"] | null;
+  facts: Record<string, unknown> | null;
+}) {
+  const gpus = Array.isArray(facts?.nvidia_gpus) ? (facts?.nvidia_gpus as string[]) : [];
+  const rows: { label: string; value: string }[] = [
+    { label: "Injecto version", value: String(summary?.injecto_version || facts?.injecto_version || "—") },
+    { label: "MediaLook", value: String(summary?.medialook_version || facts?.medialook_version || "—") },
+    { label: "ML plugin", value: String(summary?.medialook_plugin || facts?.medialook_plugin || "—") },
+    { label: "Bluefish mode", value: String(summary?.bluefish_mode || facts?.bluefish_mode || "—") },
+    { label: "Bluefish driver", value: String(summary?.bluefish_version || facts?.bluefish_version || "—") },
+    {
+      label: "NVIDIA",
+      value: gpus.length ? gpus.join(" · ") : summary?.nvidia_gpu_count ? `${summary.nvidia_gpu_count} GPU(s)` : "—",
+    },
+    { label: "Collected", value: String(summary?.collected_at || facts?.collected_at || "—") },
+  ];
+  return (
+    <div className="rounded-md border border-border/40 bg-muted/20 p-3 grid gap-2 sm:grid-cols-2">
+      {rows.map((r) => (
+        <div key={r.label} className="min-w-0">
+          <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground/50">{r.label}</div>
+          <div className="text-xs font-mono text-foreground break-words">{r.value}</div>
+        </div>
+      ))}
+      <div className="sm:col-span-2 pt-1">
+        <Link to="/injecto/install" className="text-[11px] font-mono text-primary hover:underline no-underline">
+          Open Injecto install recipe builder →
+        </Link>
       </div>
     </div>
   );
