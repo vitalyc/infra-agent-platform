@@ -19,6 +19,10 @@ const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
 const { resolvePm2ProcessName } = require(path.join(__dirname, "..", "..", "lib", "pm2-service-name.js"));
 const { createCommandsCatalog } = require("./commandsCatalogStore");
+const {
+  createInstallatorVersionsStore,
+  isSafeVersionName: isSafeInstallatorVersionName,
+} = require("./installatorVersionsStore");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
@@ -1634,6 +1638,21 @@ async function main() {
   }
   const packageCatalog = createCommandsCatalog(config, commandsS3Client);
 
+  const installatorBucket = String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET || "").trim() || null;
+  const installatorPrefix = String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX || "versions").trim() || "versions";
+  const installatorRegion =
+    String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_REGION || config.AWS_REGION || "us-east-1").trim() || "us-east-1";
+  let installatorS3Client = null;
+  if (installatorBucket) {
+    installatorS3Client = new S3Client({ region: installatorRegion });
+  }
+  const installatorVersions = createInstallatorVersionsStore({
+    s3Client: installatorS3Client,
+    bucket: installatorBucket,
+    prefix: installatorPrefix,
+    cacheMs: config.CONTROL_PLANE_INSTALLATOR_DATA_CACHE_MS,
+  });
+
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
   const logsPrefix = config.CONTROL_PLANE_LOGS_S3_PREFIX.replace(/^\/+|\/+$/g, "");
@@ -2136,6 +2155,129 @@ async function main() {
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Length", buf.length);
         return res.end(buf);
+      }
+
+      if (method === "GET" && pathname === "/api/v1/installator/versions") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        try {
+          const versions = await installatorVersions.listVersions();
+          return sendJson(res, 200, {
+            versions,
+            source: installatorVersions.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[installator] listVersions failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_versions_list_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorFilesMatch = pathname.match(/^\/api\/v1\/installator\/versions\/([^/]+)\/files$/);
+      if (method === "GET" && installatorFilesMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        const version = decodeURIComponent(installatorFilesMatch[1]);
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const files = await installatorVersions.listVersionFiles(version);
+          return sendJson(res, 200, {
+            version,
+            files,
+            source: installatorVersions.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[installator] listVersionFiles ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_files_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorArtifactMetaMatch = pathname.match(
+        /^\/api\/v1\/installator\/versions\/([^/]+)\/artifact-meta$/,
+      );
+      if (method === "GET" && installatorArtifactMetaMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        const version = decodeURIComponent(installatorArtifactMetaMatch[1]);
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const meta = await installatorVersions.getVersionArtifactMeta(version);
+          return sendJson(res, 200, {
+            ...meta,
+            package_key: version,
+            package_version: meta.sha256 ? meta.sha256.slice(0, 12) : null,
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          if (e && (e.code === "version_empty" || e.message === "version_empty")) {
+            return sendJson(res, 404, { error: "version_empty", version });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[installator] artifact-meta ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_artifact_meta_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorBundleMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/versions\/([^/]+)\/bundle\.zip$/,
+      );
+      if (method === "GET" && installatorBundleMatch) {
+        const agentIdPath = decodeURIComponent(installatorBundleMatch[1]);
+        const version = decodeURIComponent(installatorBundleMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const resolved = await installatorVersions.readVersionZip(version);
+          const buf = resolved.buffer;
+          // eslint-disable-next-line no-console
+          console.log(
+            `[installator] bundle ${version}.zip agent=${agentIdPath} bytes=${buf.length} files=${resolved.file_count || "?"} src=${installatorVersions.s3Uri()}`,
+          );
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/zip");
+          res.setHeader("Content-Length", buf.length);
+          res.setHeader("X-Content-SHA256", resolved.sha256);
+          return res.end(buf);
+        } catch (e) {
+          if (e && (e.code === "version_empty" || e.message === "version_empty")) {
+            return sendJson(res, 404, { error: "version_empty", version });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[installator] bundle ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_bundle_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
       }
 
       const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);

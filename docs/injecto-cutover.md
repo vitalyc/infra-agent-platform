@@ -11,7 +11,7 @@ Full replacement of legacy Installator.exe + InstallatorService with infra-agent
 | Start / remote install | `injecto_recipe` / `package_command` jobs |
 | User awareness | agent-ui approve + session-tasks HKCU helper |
 | sendState FPS/temps | Injecto app-agent-client heartbeat ([injecto-live-metrics.md](injecto-live-metrics.md)) |
-| Version / model / installer blobs | Platform **commands catalog** (disk or `CONTROL_PLANE_COMMANDS_S3_*`) |
+| Version / model / installer blobs | Live `s3://installator-data/versions/` for Download/Install + Patch; other assets via commands catalog |
 
 ## Legacy S3 sources
 
@@ -19,18 +19,18 @@ Do not treat `virtualott.com/installator/…` as the long-term store — blobs l
 
 | Purpose | S3 |
 |---------|-----|
-| Injecto **versions** (setup + patches) | `s3://tgi-injecto-versions/Data/` |
+| Injecto **versions** (setup + patches) | `s3://installator-data/versions/` (portal lists live; agent downloads on-demand zip) |
 | **Models** (ONNX / cook inputs) | `s3://tgi-prod-models/models/` |
-| Other Installator assets (ML plugins, updates, scripts) | `s3://installator-data/` |
+| Other Installator assets (ML plugins, updates, scripts) | `s3://installator-data/` (non-`versions/` prefixes) |
 
-Migration = package those prefixes into `commands/win/<package_key>.zip` (or sync into the control-plane commands bucket). Details: [`packages/injecto-helpers/README.md`](../packages/injecto-helpers/README.md).
+Download/Install in the portal recipe builder lists folders under `versions/` and cascades Patch to `*.exe` (excluding `InjectoSetup*`). Control-plane config: `CONTROL_PLANE_INSTALLATOR_DATA_S3_*`. Rename / ML helper packages still come from the commands catalog (`CONTROL_PLANE_COMMANDS_S3_*` or disk).
 
 ## Pre-flight (lab host)
 
 1. Install/update **agent-service** (Windows NSSM) with `AGENT_TAG_PRODUCT=injecto`.
 2. Install **agent-ui** launcher (`start.cmd`) at user logon — starts approve poller **and** `session-tasks.mjs`.
-3. Build helpers: `packages\injecto-helpers\build.ps1` → ensure zip is in catalog.
-4. Migrate at least one version from `s3://tgi-injecto-versions/Data/{name}/` into `commands/win/{name}.zip` with `commands.json`.
+3. Build helpers: `packages\injecto-helpers\build.ps1` → ensure zip is in catalog (for Rename step).
+4. Confirm at least one folder exists under `s3://installator-data/versions/{name}/` with `InjectoSetup.exe` (+ optional patch exes).
 5. Confirm heartbeat shows `host_facts.injecto` (`GET …/v1/debug/heartbeat-payload` on agent).
 6. Portal: open host → Injecto tab; queue recipe on `/injecto/install`; approve in agent-ui.
 

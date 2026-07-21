@@ -256,7 +256,7 @@ Replaces the legacy Installator multi-step package builder.
 - **Approval:** one agent-ui gate for the whole recipe (`require_user_approval`).
 - **Failure:** stop on first failed step; remaining steps skipped.
 - **Host inventory:** `host_facts.injecto` from `agent-service` collector (GPU, versions, Bluefish mode).
-- **Artifact origins (legacy S3):** versions `s3://tgi-injecto-versions/Data/`, models `s3://tgi-prod-models/models/`, other installer assets `s3://installator-data/` — publish into the commands catalog (see `docs/injecto-cutover.md`).
+- **Artifact origins (legacy S3):** versions `s3://installator-data/versions/` (live-listed by control-plane for Download/Install + Patch), models `s3://tgi-prod-models/models/`, other installer assets under `s3://installator-data/` — see `docs/injecto-cutover.md`.
 
 See `docs/injecto-cutover.md` for fleet migration off InstallatorService.
 

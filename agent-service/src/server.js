@@ -474,9 +474,10 @@ async function main() {
     await serviceConfigStore.reload();
     const snapshot = store.getInventorySnapshot(Date.now());
     const pids = snapshot.map((x) => x.pid).filter((pid) => pid != null);
-    const [hostFacts, systemMetrics, processMetricsByPid] = await Promise.all([
+    // Sample system CPU before injecto/process PowerShell probes inflate WMI-style snapshots.
+    const systemMetrics = await hostMetrics.collectSystemMetrics();
+    const [hostFacts, processMetricsByPid] = await Promise.all([
       hostMetrics.buildHostFacts(),
-      hostMetrics.collectSystemMetrics(),
       hostMetrics.collectProcessMetrics(pids),
     ]);
 

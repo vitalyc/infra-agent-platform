@@ -24,24 +24,30 @@ Installator today pulls from S3 (HTTP on virtualott is a façade over these):
 
 | Kind | Bucket / prefix | Examples |
 |------|-----------------|----------|
-| **Versions** (InjectoSetup, patches) | `s3://tgi-injecto-versions/Data/` | `Cudasnyk/`, `Batcher/`, … |
+| **Versions** (InjectoSetup, patches) | `s3://installator-data/versions/` | `Cudasnyk/`, `Batcher/`, … |
 | **Models** (ONNX) | `s3://tgi-prod-models/models/` | model files for **+ Model** / cook |
 | **Other installer assets** | `s3://installator-data/` | ML plugin DLLs, Installator self-update, scripts, misc |
 
-### Publishing into the platform commands catalog
+### Download / Install + Patch (live listing)
 
-For each **version** folder under `tgi-injecto-versions/Data/{name}/`:
+Control-plane lists version **folders** under `s3://installator-data/versions/` and file names under each folder (same cascade as legacy Installator.exe). On recipe start it builds an on-demand zip of the selected folder; the agent downloads that zip and runs `InjectoSetup.exe /SILENT /NORESTART` (and optionally a selected patch `.exe`).
 
-1. Sync objects into `packages/{name}/scripts/` (or zip the folder as-is).
-2. Add `commands.json` with entries for `InjectoSetup.exe` and each patch `.exe`/`.bat`.
-3. `build.ps1` → `commands/win/{name}.zip` (or upload to `CONTROL_PLANE_COMMANDS_S3_BUCKET` under `commands/win/`).
-4. Operators select those `command_ref`s in the Injecto recipe builder.
+Config: `CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET` (default `installator-data`), `CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX` (default `versions`).
 
-For **models**, either:
+APIs:
+
+- `GET /api/v1/installator/versions`
+- `GET /api/v1/installator/versions/{name}/files`
+- `GET /api/v1/installator/versions/{name}/artifact-meta`
+- `GET /api/v1/agents/{agent_id}/installator/versions/{name}/bundle.zip` (agent bearer)
+
+### Helper packages (rename, smoke)
+
+Rename / smoke stay in the **commands catalog** (`commands/win/injecto-helpers.zip`). For **models**, either:
 
 - Ship a package that downloads from `s3://tgi-prod-models/models/` at run time (agent IAM), or
 - Bundle selected models into an `injecto-models` zip in the commands catalog.
 
-Misc assets from `s3://installator-data/` (e.g. ML plugin trees `ML 1.7.0.51/`, `ML 2.7.3.5/`) become small packages such as `ml-plugin` with install scripts that copy DLLs into Medialooks paths.
+Misc assets from `s3://installator-data/` outside `versions/` (e.g. ML plugin trees `ML 1.7.0.51/`, `ML 2.7.3.5/`) become small packages such as `ml-plugin` with install scripts that copy DLLs into Medialooks paths.
 
 Tag Injecto agents with `AGENT_TAG_PRODUCT=injecto` so the portal filters them.

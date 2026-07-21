@@ -452,6 +452,84 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
       },
     }),
 
+    columnHelper.display({
+      id: "injectoVer",
+      header: HOSTS_COLUMN_LABELS.injectoVer,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.injecto_version;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "mediaLook",
+      header: HOSTS_COLUMN_LABELS.mediaLook,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.medialook_version;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "mlPlugin",
+      header: HOSTS_COLUMN_LABELS.mlPlugin,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.medialook_plugin;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "blfishMode",
+      header: HOSTS_COLUMN_LABELS.blfishMode,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.bluefish_mode;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "blfishDriver",
+      header: HOSTS_COLUMN_LABELS.blfishDriver,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.bluefish_version;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "nvidiaCount",
+      header: HOSTS_COLUMN_LABELS.nvidiaCount,
+      cell: ({ row }) => {
+        const n = row.original.injecto?.nvidia_gpu_count ?? 0;
+        return n > 0 ? (
+          <span className="font-mono text-xs text-muted-foreground">{n}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
   ];
 
 }

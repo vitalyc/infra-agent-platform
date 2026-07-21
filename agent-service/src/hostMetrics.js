@@ -181,6 +181,36 @@ function roundPercent(value) {
   return Math.round(value * 10) / 10;
 }
 
+function sampleOsCpuTimes() {
+  const cpus = os.cpus();
+  if (!Array.isArray(cpus) || !cpus.length) return null;
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + (t.irq || 0);
+  }
+  return { idle, total };
+}
+
+function computeCpuPercentFromDelta(prev, sample) {
+  if (!prev || !sample) return null;
+  const deltaTotal = sample.total - prev.total;
+  const deltaIdle = sample.idle - prev.idle;
+  if (deltaTotal <= 0) return null;
+  return roundPercent((1 - deltaIdle / deltaTotal) * 100);
+}
+
+function readSystemCpuPercentFromOsCpus() {
+  const sample = sampleOsCpuTimes();
+  if (!sample) return null;
+  const now = Date.now();
+  const prev = lastSystemCpuSample;
+  lastSystemCpuSample = { ...sample, at: now };
+  return computeCpuPercentFromDelta(prev, sample);
+}
+
 function parseProcStatCpuLine(line) {
   const parts = String(line || "").trim().split(/\s+/);
   if (parts.length < 5 || parts[0] !== "cpu") return null;
@@ -208,15 +238,9 @@ async function readLinuxSystemCpuPercent() {
   return roundPercent((1 - deltaIdle / deltaTotal) * 100);
 }
 
-async function readWindowsSystemCpuPercent() {
-  const script =
-    "(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average";
-  const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
-    windowsHide: true,
-    maxBuffer: 1024 * 1024,
-  });
-  const value = Number(String(stdout || "").trim());
-  return Number.isFinite(value) ? roundPercent(value) : null;
+function readWindowsSystemCpuPercent() {
+  // Delta via os.cpus() avoids WMI snapshots taken during our own PowerShell probes.
+  return readSystemCpuPercentFromOsCpus();
 }
 
 async function readLinuxDiskVolumes() {
@@ -271,7 +295,7 @@ async function collectSystemMetrics() {
   let disk = [];
   try {
     if (process.platform === "win32") {
-      cpuPercent = await readWindowsSystemCpuPercent();
+      cpuPercent = readWindowsSystemCpuPercent();
       disk = await readWindowsDiskVolumes();
     } else {
       cpuPercent = await readLinuxSystemCpuPercent();
@@ -454,4 +478,6 @@ module.exports = {
   collectSystemMetrics,
   collectProcessMetrics,
   metricsForPid,
+  computeCpuPercentFromDelta,
+  sampleOsCpuTimes,
 };

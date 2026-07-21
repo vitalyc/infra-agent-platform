@@ -368,6 +368,48 @@ export function fetchPackageArtifactMeta(packageKey: string, platform?: string |
   );
 }
 
+export type InstallatorVersionsResponse = {
+  versions: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export type InstallatorVersionFilesResponse = {
+  version: string;
+  files: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export type InstallatorVersionArtifactMeta = {
+  version: string;
+  package_key?: string;
+  package_version?: string | null;
+  kind: string;
+  sha256: string;
+  size_bytes: number;
+  file_count?: number;
+  source?: string;
+  artifact_path_suffix_template: string;
+  server_time?: string;
+};
+
+export function fetchInstallatorVersions() {
+  return apiFetch<InstallatorVersionsResponse>("/api/v1/installator/versions");
+}
+
+export function fetchInstallatorVersionFiles(version: string) {
+  return apiFetch<InstallatorVersionFilesResponse>(
+    `/api/v1/installator/versions/${encodeURIComponent(version)}/files`,
+  );
+}
+
+export function fetchInstallatorVersionArtifactMeta(version: string) {
+  return apiFetch<InstallatorVersionArtifactMeta>(
+    `/api/v1/installator/versions/${encodeURIComponent(version)}/artifact-meta`,
+  );
+}
+
 export function createPackageJob(body: Record<string, unknown>) {
   return apiFetch<{ job_id: string }>("/api/v1/jobs", {
     method: "POST",

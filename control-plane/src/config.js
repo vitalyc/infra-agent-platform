@@ -32,6 +32,16 @@ module.exports = loadConfig(process.env, {
   /** In-memory catalog index TTL (ms). Default 45s. */
   CONTROL_PLANE_COMMANDS_CACHE_MS: t.int().default(45_000),
 
+  /**
+   * Live Installator version folders (Download/Install + Patch cascade).
+   * Layout: s3://{bucket}/{prefix}/{versionFolder}/InjectoSetup.exe, *.exe patches, …
+   */
+  CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET: t.string().default("installator-data"),
+  CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX: t.string().default("versions"),
+  CONTROL_PLANE_INSTALLATOR_DATA_S3_REGION: t.string().optional(),
+  /** In-memory versions list / zip TTL (ms). Default 45s. */
+  CONTROL_PLANE_INSTALLATOR_DATA_CACHE_MS: t.int().default(45_000),
+
   CONTROL_PLANE_LOGS_S3_BUCKET: t.string().optional(),
   CONTROL_PLANE_LOGS_S3_REGION: t.string().default("us-east-1"),
   CONTROL_PLANE_LOGS_S3_PREFIX: t.string().default("infra-agent-logs"),

@@ -29,7 +29,7 @@ const HOSTS_SEED_PRESETS = {
     ownerUserId: "system",
     pageType: "hosts",
     filters: { products: ["renderbox", "highlights"] },
-    columns: ["status", "hostName", "gpu", "services", "alerts", "lastSeen"],
+    columns: ["status", "hostName", "gpu", "injectoVer", "mediaLook", "blfishMode", "nvidiaCount", "services", "alerts", "lastSeen"],
     sorting: [{ id: "hostName", desc: false }],
     expandedRow: { defaultTab: "services" },
     readOnly: true,
