@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { fetchHosts, fetchServices, type HostListItem, type ServiceListItem } from "../api/client";
-import { hostEnvironmentsForFilter, hostProductsForFilter } from "./hostInventory";
+import { hostEnvironmentsForFilter, hostProductsForFilter, hostTypeForFilter } from "./hostInventory";
 import { UNASSIGNED, normalizeEnvForFilter, normalizeProductForFilter } from "./inventoryLabels";
 import { serviceProduct } from "./serviceProduct";
 
@@ -10,14 +10,19 @@ const FILTER_POLL_MS = 60000;
 type PortalFilterContextValue = {
   selectedEnvs: Set<string>;
   selectedProducts: Set<string>;
+  selectedHostTypes: Set<string>;
   envOptions: string[];
   productOptions: string[];
+  hostTypeOptions: string[];
   toggleEnv: (v: string) => void;
   clearEnvs: () => void;
   toggleProduct: (v: string) => void;
   clearProducts: () => void;
+  toggleHostType: (v: string) => void;
+  clearHostTypes: () => void;
   setSelectedEnvs: (values: Iterable<string>) => void;
   setSelectedProducts: (values: Iterable<string>) => void;
+  setSelectedHostTypes: (values: Iterable<string>) => void;
 };
 
 const PortalFilterContext = createContext<PortalFilterContextValue | null>(null);
@@ -44,6 +49,7 @@ export function PortalFilterProvider({ children }: { children: ReactNode }) {
   const [services, setServices] = useState<ServiceListItem[]>([]);
   const [selectedEnvs, setSelectedEnvsState] = useState<Set<string>>(() => new Set());
   const [selectedProducts, setSelectedProductsState] = useState<Set<string>>(() => new Set());
+  const [selectedHostTypes, setSelectedHostTypesState] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -77,40 +83,56 @@ export function PortalFilterProvider({ children }: { children: ReactNode }) {
     return [...fromHosts, ...fromServices];
   }, [hosts, services]);
 
+  const inventoryHostTypes = useMemo(() => hosts.map((h) => hostTypeForFilter(h)), [hosts]);
+
   const envOptions = useMemo(() => inventoryOptions(inventoryEnvs), [inventoryEnvs]);
   const productOptions = useMemo(() => inventoryOptions(inventoryProducts), [inventoryProducts]);
+  const hostTypeOptions = useMemo(() => inventoryOptions(inventoryHostTypes), [inventoryHostTypes]);
 
   const setSelectedEnvs = useCallback((values: Iterable<string>) => setSelectedEnvsState(new Set(values)), []);
   const setSelectedProducts = useCallback((values: Iterable<string>) => setSelectedProductsState(new Set(values)), []);
+  const setSelectedHostTypes = useCallback((values: Iterable<string>) => setSelectedHostTypesState(new Set(values)), []);
   const toggleEnv = useCallback((v: string) => toggleInSet(setSelectedEnvsState, v), []);
   const toggleProduct = useCallback((v: string) => toggleInSet(setSelectedProductsState, v), []);
+  const toggleHostType = useCallback((v: string) => toggleInSet(setSelectedHostTypesState, v), []);
   const clearEnvs = useCallback(() => setSelectedEnvsState(new Set()), []);
   const clearProducts = useCallback(() => setSelectedProductsState(new Set()), []);
+  const clearHostTypes = useCallback(() => setSelectedHostTypesState(new Set()), []);
 
   const value = useMemo(
     () => ({
       selectedEnvs,
       selectedProducts,
+      selectedHostTypes,
       envOptions,
       productOptions,
+      hostTypeOptions,
       toggleEnv,
       clearEnvs,
       toggleProduct,
       clearProducts,
+      toggleHostType,
+      clearHostTypes,
       setSelectedEnvs,
       setSelectedProducts,
+      setSelectedHostTypes,
     }),
     [
       selectedEnvs,
       selectedProducts,
+      selectedHostTypes,
       envOptions,
       productOptions,
+      hostTypeOptions,
       toggleEnv,
       clearEnvs,
       toggleProduct,
       clearProducts,
+      toggleHostType,
+      clearHostTypes,
       setSelectedEnvs,
       setSelectedProducts,
+      setSelectedHostTypes,
     ],
   );
 
@@ -154,6 +176,11 @@ export function hostMatchesPortalProductFilter(host: HostListItem, selectedProdu
   if (selectedProducts.size === 0) return true;
   const products = hostProductsForFilter(host);
   return products.some((p) => selectedProducts.has(p));
+}
+
+export function hostMatchesPortalHostTypeFilter(host: HostListItem, selectedHostTypes: Set<string>) {
+  if (selectedHostTypes.size === 0) return true;
+  return selectedHostTypes.has(hostTypeForFilter(host));
 }
 
 export { UNASSIGNED };

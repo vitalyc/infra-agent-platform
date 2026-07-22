@@ -1,0 +1,2 @@
+*.sh text eol=lf
+commands.json text eol=lf

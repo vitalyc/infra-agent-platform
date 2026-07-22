@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatRelativeTime } from "../../lib/hostUi";
 import { cn, metricBarColor, statusBadgeClass, statusDotClass, statusLabel } from "../../lib/statusUi";
 
 type PageHeaderProps = {
@@ -65,11 +66,12 @@ export function MetricBar({ value, warn = 70, crit = 90, className }: MetricBarP
 type PeakMetricBarProps = {
   current: number | null;
   peak?: number | null;
+  peakAt?: string | null;
   warn?: number;
   crit?: number;
 };
 
-export function PeakMetricBar({ current, peak, warn = 75, crit = 90 }: PeakMetricBarProps) {
+export function PeakMetricBar({ current, peak, peakAt, warn = 75, crit = 90 }: PeakMetricBarProps) {
   const cur = current != null && Number.isFinite(current) ? Math.max(0, Math.min(100, current)) : null;
   const hasPeak = peak != null && Number.isFinite(peak);
   const pk = hasPeak ? Math.max(0, Math.min(100, peak)) : null;
@@ -81,9 +83,10 @@ export function PeakMetricBar({ current, peak, warn = 75, crit = 90 }: PeakMetri
   const pkText = pkVal >= crit ? "text-red-400/70" : pkVal >= warn ? "text-amber-400/70" : "text-muted-foreground/50";
   const showPeakMarker = pk != null && pk > cur;
   const showPeakLine = pk != null;
+  const peakAgo = peakAt ? formatRelativeTime(peakAt) : null;
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2" title={peakAt ? `Peak at ${peakAt}` : undefined}>
       <div className="relative w-14 h-1.5 bg-foreground/10 rounded-full overflow-visible shrink-0">
         <div className={cn("absolute left-0 top-0 h-full rounded-full", barColor)} style={{ width: `${cur}%` }} />
         {showPeakMarker && (
@@ -93,7 +96,9 @@ export function PeakMetricBar({ current, peak, warn = 75, crit = 90 }: PeakMetri
       <div className="flex flex-col leading-none gap-0.5">
         <span className={cn("text-[11px] font-mono tabular-nums", curText)}>{cur}%</span>
         {showPeakLine && (
-          <span className={cn("text-[10px] font-mono tabular-nums", pkText)}>{pk}%</span>
+          <span className={cn("text-[10px] font-mono tabular-nums", pkText)}>
+            {pk}%{peakAgo && peakAgo !== "—" ? ` · ${peakAgo}` : ""}
+          </span>
         )}
       </div>
     </div>

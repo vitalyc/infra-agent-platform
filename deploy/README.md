@@ -205,23 +205,22 @@ curl -fsS http://127.0.0.1:8090/health
 
 ### Troubleshooting SSM deploy
 
-If `SendCommand` fails with **InvalidInstanceId** or **Instances not in a valid state for account**:
+If `SendCommand` fails with **InvalidInstanceId** / **Instances not in a valid state for account**, or the **Validate EC2 instances for SSM** step fails:
 
-1. **Wrong account or region** — workflow uses IAM role in `988025273188` and `us-east-1`. Confirm `i-0ebd887c59201691d` exists there:
-   ```bash
-   aws ec2 describe-instances --region us-east-1 --instance-ids i-0ebd887c59201691d \
-     --query 'Reservations[0].Instances[0].{State:State.Name,AZ:Placement.AvailabilityZone}'
-   ```
+EC2 tags (`app` / `environment`) only control **discovery**. Deploy still requires each host to be an **Online** Systems Manager managed node.
+
+1. **Wrong account or region** — workflow uses IAM role in `988025273188` and `us-east-1`. Confirm the instance id exists there.
 2. **Instance stopped** — start it in EC2 console or `aws ec2 start-instances`.
-3. **Not SSM-managed** — instance needs SSM Agent running and an IAM instance profile with `AmazonSSMManagedInstanceCore`:
+3. **No IAM instance profile** — attach the same role as other agent hosts (must include `AmazonSSMManagedInstanceCore` + S3 read on the deploy bucket).
+4. **Not SSM-managed** — SSM Agent running + profile attached; wait until Fleet Manager shows **Online**:
    ```bash
    aws ssm describe-instance-information --region us-east-1 \
-     --filters Key=InstanceIds,Values=i-0ebd887c59201691d
+     --filters Key=InstanceIds,Values=i-xxxxxxxx
    ```
    Empty result = not registered with Systems Manager.
-4. **Wrong `PLANE_INSTANCE_ID`** — verify the repo variable matches the control-plane host (not an agent portal node).
+5. **Onboarding a new host without blocking others** — temporarily remove `app`/`environment` tags from that instance, or set repo variable `EC2_INSTANCE_ID` to the Online IDs only; re-add tags after Fleet Manager shows Online.
 
-The workflow now runs these checks before `send-command` and prints a clearer error when validation fails.
+Agent and control-plane deploy workflows both validate SSM before `send-command`.
 
 ## Post-deploy (agent hosts)
 

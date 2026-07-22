@@ -145,15 +145,18 @@ function Ensure-AgentEnv([string]$AppDir) {
 function Install-UiLauncherShortcut([string]$AppDir) {
   $startup = [Environment]::GetFolderPath("Startup")
   $shortcutPath = Join-Path $startup "InfraAgentUI.lnk"
-  $startCmd = Join-Path $AppDir "agent-ui\launcher\start.cmd"
-  if (-not (Test-Path -LiteralPath $startCmd)) { return }
+  $launcherDir = Join-Path $AppDir "agent-ui\launcher"
+  $startPs1 = Join-Path $launcherDir "start-hidden.ps1"
+  if (-not (Test-Path -LiteralPath $startPs1)) { return }
 
+  $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $wsh = New-Object -ComObject WScript.Shell
   $lnk = $wsh.CreateShortcut($shortcutPath)
-  $lnk.TargetPath = $startCmd
-  $lnk.WorkingDirectory = Split-Path $startCmd -Parent
+  $lnk.TargetPath = $psExe
+  $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$startPs1`""
+  $lnk.WorkingDirectory = $launcherDir
   $lnk.WindowStyle = 7
-  $lnk.Description = "infra-agent UI launcher"
+  $lnk.Description = "infra-agent UI launcher (no console)"
   $lnk.Save()
 }
 

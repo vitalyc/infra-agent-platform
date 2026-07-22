@@ -19,8 +19,13 @@ const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
 const { resolvePm2ProcessName } = require(path.join(__dirname, "..", "..", "lib", "pm2-service-name.js"));
 const { createCommandsCatalog } = require("./commandsCatalogStore");
+const {
+  createInstallatorVersionsStore,
+  isSafeVersionName: isSafeInstallatorVersionName,
+} = require("./installatorVersionsStore");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
+const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
@@ -269,6 +274,8 @@ class Store {
     const o = opts || {};
     this.deadTimeoutMs = Number(o.deadTimeoutMs || 90 * 1000);
     this.cleanupTimeoutMs = Number(o.cleanupTimeoutMs || 10 * 60 * 1000);
+    this.metricCpuThreshold = Number(o.metricCpuThreshold ?? metricEpisodes.CPU_OPEN_THRESHOLD);
+    this.metricMemThreshold = Number(o.metricMemThreshold ?? metricEpisodes.MEM_OPEN_THRESHOLD);
     this.stateFile = o.stateFile || null;
     this.flushIntervalMs = Number(o.flushIntervalMs || 5000);
     this.agents = new Map(); // agent_id -> agent record
@@ -563,11 +570,120 @@ class Store {
     };
   }
 
+  createInjectoRecipeJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "injecto_recipe") throw new Error("invalid_job_type");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids)
+      ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean)
+      : [];
+    if (!agentIds.length) throw new Error("agent_ids_required");
+    const stepsIn = Array.isArray(payload.steps) ? payload.steps : [];
+    if (!stepsIn.length) throw new Error("steps_required");
+    const steps = stepsIn.map((s, idx) => {
+      const op = String((s && s.op) || "").trim();
+      if (op !== "package_command" && op !== "registry_set") {
+        throw new Error(`invalid_step_op:${op || "empty"}`);
+      }
+      const base = {
+        id: String((s && s.id) || `step-${idx}`),
+        op,
+        enabled: s && s.enabled === false ? false : true,
+      };
+      if (op === "package_command") {
+        const pkg = s.package && typeof s.package === "object" ? s.package : {};
+        const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
+        const entry = s.entry && typeof s.entry === "object" ? s.entry : {};
+        if (!artifact.url || !artifact.sha256) throw new Error(`step_artifact_required:${base.id}`);
+        const runEntry = entry.run === false ? false : true;
+        const relativePath = String(entry.relative_path || "").replace(/\\/g, "/").trim();
+        if (runEntry && !relativePath) throw new Error(`step_entry_required:${base.id}`);
+        return {
+          ...base,
+          command_ref: String(s.command_ref || "").trim() || null,
+          package: {
+            package_key: String(pkg.package_key || "").trim() || null,
+            package_version: String(pkg.package_version || "").trim() || null,
+            artifact: {
+              kind: String(artifact.kind || "zip"),
+              url: String(artifact.url),
+              sha256: String(artifact.sha256).toLowerCase().trim(),
+              size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+            },
+          },
+          entry: {
+            relative_path: relativePath || ".",
+            argv_extra: Array.isArray(entry.argv_extra)
+              ? entry.argv_extra.map(String)
+              : Array.isArray(s.argv_extra)
+                ? s.argv_extra.map(String)
+                : [],
+            kind: String(entry.kind || (runEntry ? "exe" : "download_only")),
+            run: runEntry,
+          },
+          timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
+        };
+      }
+      return {
+        ...base,
+        hive: String(s.hive || "hkcu_injecto"),
+        values: s.values && typeof s.values === "object" ? { ...s.values } : {},
+        timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
+      };
+    });
+    const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "injecto_recipe",
+      status: "queued",
+      command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
+      steps,
+      recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
+      policy: {
+        require_user_approval: policy.require_user_approval !== false,
+        user_approval_timeout_seconds:
+          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+        user_approval_prompt:
+          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+            ? {
+                title:
+                  policy.user_approval_prompt.title != null
+                    ? String(policy.user_approval_prompt.title).trim() || null
+                    : null,
+                description:
+                  policy.user_approval_prompt.description != null
+                    ? String(policy.user_approval_prompt.description).trim() || null
+                    : null,
+              }
+            : {
+                title: "Injecto install recipe",
+                description: `Run ${steps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
+              },
+      },
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+      disruptive: payload.disruptive !== false,
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}`);
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
+    };
+  }
+
   createJob(payload) {
     const type = String(payload.type || "").trim();
     if (type === "package_command") return this.createPackageCommandJob(payload);
     if (type === "pm2_service_action") return this.createPm2ServiceActionJob(payload);
     if (type === "service_config_update") return this.createServiceConfigUpdateJob(payload);
+    if (type === "injecto_recipe") return this.createInjectoRecipeJob(payload);
     throw new Error("invalid_job_type");
   }
 
@@ -637,6 +753,14 @@ class Store {
         ...base,
         scope: job.scope,
         config: job.config,
+      };
+    }
+    if (job.type === "injecto_recipe") {
+      return {
+        ...base,
+        steps: job.steps,
+        recipe_name: job.recipe_name || null,
+        policy: job.policy,
       };
     }
     return base;
@@ -832,7 +956,6 @@ class Store {
       rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
     }
     rec.host_status = payload.host_status || {};
-    portalModel.touchMetricsPeaks(rec, rec.host_status);
     this.recordAgentLogUploadStatus(agentIdPath, rec.host_status && rec.host_status.log_upload ? rec.host_status.log_upload : null, nowIso);
     const incoming = Array.isArray(payload.service_instances) ? payload.service_instances : [];
 
@@ -863,6 +986,8 @@ class Store {
           s.cognito_pools_error != null && String(s.cognito_pools_error).trim()
             ? String(s.cognito_pools_error)
             : prev.cognito_pools_error || null,
+        discovery: s.discovery && typeof s.discovery === "object" ? s.discovery : (prev.discovery || null),
+        shared_pid: typeof s.shared_pid === "boolean" ? s.shared_pid : Boolean(prev.shared_pid),
         last_started_at: s.last_started_at || prev.last_started_at || null,
         process_metrics:
           s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : (prev.process_metrics || null),
@@ -892,6 +1017,14 @@ class Store {
     }
 
     rec.service_instances = Array.from(existingMap.values());
+    metricEpisodes.processHostMetrics(rec, {
+      nowMs,
+      nowIso,
+      deadTimeoutMs: this.deadTimeoutMs,
+      cpuThreshold: this.metricCpuThreshold,
+      memThreshold: this.metricMemThreshold,
+      effectiveStatusFn: (s) => portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs),
+    });
     rec.updated_at = rec.last_seen_at;
     this.markDirty();
 
@@ -1101,9 +1234,10 @@ class Store {
 
   getServicesList() {
     const rows = [];
-    const opts = { deadTimeoutMs: this.deadTimeoutMs };
+    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
     for (const rec of this.agents.values()) {
       const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
+      const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
       for (const s of services) {
         rows.push(portalModel.buildServiceListItem(rec, s, opts));
       }
@@ -1112,14 +1246,10 @@ class Store {
   }
 
   getEnvironmentServicesList() {
-    const rows = this.getServicesList().map((r) => {
-      const serviceEnv = r.tags && r.tags.environment ? r.tags.environment : null;
-      const hostEnv = r.host_tags && r.host_tags.environment ? r.host_tags.environment : null;
-      return {
-        ...r,
-        environment: serviceEnv || hostEnv || "unassigned",
-      };
-    });
+    const rows = this.getServicesList().map((r) => ({
+      ...r,
+      environment: r.environment || "unassigned",
+    }));
     rows.sort((a, b) => String(a.environment).localeCompare(String(b.environment)));
     return rows;
   }
@@ -1215,6 +1345,15 @@ class Store {
     return hosts;
   }
 
+  getPortalAlerts(query = {}) {
+    return metricEpisodes.listAlertsFromAgents(this.agents.values(), query, {
+      hostTagsFn: (rec) => portalModel.effectiveHostTags(rec),
+      environmentsFn: (rec) => portalModel.hostEnvironments(rec),
+      productsFn: (rec) => portalModel.hostProducts(rec),
+      displayHostnameFn: (rec) => portalModel.displayHostname(rec.host_facts),
+    });
+  }
+
   getPortalHostDetail(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
@@ -1224,7 +1363,8 @@ class Store {
   getPortalHostServices(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
-    const opts = { deadTimeoutMs: this.deadTimeoutMs };
+    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
+    const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
     const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
     return services.map((s) => portalModel.buildHostServiceRow(rec, s, opts));
   }
@@ -1315,6 +1455,8 @@ async function main() {
   const controlTokenRotateBeforeSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS;
   const deadTimeoutMs = config.CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS;
   const cleanupTimeoutMs = config.CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS;
+  const metricCpuThreshold = config.CONTROL_PLANE_METRIC_CPU_THRESHOLD;
+  const metricMemThreshold = config.CONTROL_PLANE_METRIC_MEM_THRESHOLD;
   const stateFile = config.CONTROL_PLANE_STATE_FILE;
   const stateFlushMs = config.CONTROL_PLANE_STATE_FLUSH_MS;
   const cognitoPoolId = String(config.COGNITO_POOL_ID || "").trim();
@@ -1480,6 +1622,8 @@ async function main() {
   const store = new Store({
     deadTimeoutMs,
     cleanupTimeoutMs,
+    metricCpuThreshold,
+    metricMemThreshold,
     stateFile,
     flushIntervalMs: stateFlushMs,
     controlTokenTtlSeconds,
@@ -1496,6 +1640,21 @@ async function main() {
     commandsS3Client = new S3Client({ region: commandsRegion });
   }
   const packageCatalog = createCommandsCatalog(config, commandsS3Client);
+
+  const installatorBucket = String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET || "").trim() || null;
+  const installatorPrefix = String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX || "versions").trim() || "versions";
+  const installatorRegion =
+    String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_REGION || config.AWS_REGION || "us-east-1").trim() || "us-east-1";
+  let installatorS3Client = null;
+  if (installatorBucket) {
+    installatorS3Client = new S3Client({ region: installatorRegion });
+  }
+  const installatorVersions = createInstallatorVersionsStore({
+    s3Client: installatorS3Client,
+    bucket: installatorBucket,
+    prefix: installatorPrefix,
+    cacheMs: config.CONTROL_PLANE_INSTALLATOR_DATA_CACHE_MS,
+  });
 
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
@@ -2001,6 +2160,129 @@ async function main() {
         return res.end(buf);
       }
 
+      if (method === "GET" && pathname === "/api/v1/installator/versions") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        try {
+          const versions = await installatorVersions.listVersions();
+          return sendJson(res, 200, {
+            versions,
+            source: installatorVersions.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[installator] listVersions failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_versions_list_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorFilesMatch = pathname.match(/^\/api\/v1\/installator\/versions\/([^/]+)\/files$/);
+      if (method === "GET" && installatorFilesMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        const version = decodeURIComponent(installatorFilesMatch[1]);
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const files = await installatorVersions.listVersionFiles(version);
+          return sendJson(res, 200, {
+            version,
+            files,
+            source: installatorVersions.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[installator] listVersionFiles ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_files_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorArtifactMetaMatch = pathname.match(
+        /^\/api\/v1\/installator\/versions\/([^/]+)\/artifact-meta$/,
+      );
+      if (method === "GET" && installatorArtifactMetaMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        const version = decodeURIComponent(installatorArtifactMetaMatch[1]);
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const meta = await installatorVersions.getVersionArtifactMeta(version);
+          return sendJson(res, 200, {
+            ...meta,
+            package_key: version,
+            package_version: meta.sha256 ? meta.sha256.slice(0, 12) : null,
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          if (e && (e.code === "version_empty" || e.message === "version_empty")) {
+            return sendJson(res, 404, { error: "version_empty", version });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[installator] artifact-meta ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_artifact_meta_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorBundleMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/versions\/([^/]+)\/bundle\.zip$/,
+      );
+      if (method === "GET" && installatorBundleMatch) {
+        const agentIdPath = decodeURIComponent(installatorBundleMatch[1]);
+        const version = decodeURIComponent(installatorBundleMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const resolved = await installatorVersions.readVersionZip(version);
+          const buf = resolved.buffer;
+          // eslint-disable-next-line no-console
+          console.log(
+            `[installator] bundle ${version}.zip agent=${agentIdPath} bytes=${buf.length} files=${resolved.file_count || "?"} src=${installatorVersions.s3Uri()}`,
+          );
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/zip");
+          res.setHeader("Content-Length", buf.length);
+          res.setHeader("X-Content-SHA256", resolved.sha256);
+          return res.end(buf);
+        } catch (e) {
+          if (e && (e.code === "version_empty" || e.message === "version_empty")) {
+            return sendJson(res, 404, { error: "version_empty", version });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[installator] bundle ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_bundle_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
       const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);
       if (method === "POST" && logUploadMatch) {
         const agentIdPath = decodeURIComponent(logUploadMatch[1]);
@@ -2175,6 +2457,26 @@ async function main() {
       if (method === "GET" && pathname === "/api/v1/hosts") {
         if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getPortalHostsList(), server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/alerts") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const q = url.searchParams;
+        const alerts = store.getPortalAlerts({
+          kind: q.get("kind") || undefined,
+          environment: q.get("environment") || undefined,
+          product: q.get("product") || undefined,
+          agent_id: q.get("agent_id") || q.get("host") || undefined,
+          since: q.get("since") || undefined,
+        });
+        return sendJson(res, 200, {
+          alerts,
+          thresholds: {
+            cpu_percent: store.metricCpuThreshold,
+            memory_percent: store.metricMemThreshold,
+          },
+          server_time: new Date().toISOString(),
+        });
       }
 
       const portalHostMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/);

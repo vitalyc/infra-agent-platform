@@ -45,10 +45,15 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   const [packages, setPackages] = useState<PackageListItem[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState("");
-  const [requireApproval, setRequireApproval] = useState(false);
+  const [requireApproval, setRequireApproval] = useState(true);
   const [queueing, setQueueing] = useState(false);
   const [queuedJobId, setQueuedJobId] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
+
+  const selectedChoice =
+    selectedIdx !== "" && Number.isFinite(Number(selectedIdx)) && options[Number(selectedIdx)]
+      ? options[Number(selectedIdx)]
+      : null;
 
   useEffect(() => {
     if (!primaryHost || mixedPlatforms) {
@@ -131,11 +136,6 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
       setQueueing(false);
     }
   }
-
-  const selectedChoice =
-    selectedIdx !== "" && Number.isFinite(Number(selectedIdx)) && options[Number(selectedIdx)]
-      ? options[Number(selectedIdx)]
-      : null;
 
   const queueDisabled = loading || queueing || !!queuedJobId || !options.length || mixedPlatforms || !targets.length;
 

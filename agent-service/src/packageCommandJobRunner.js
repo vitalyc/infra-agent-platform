@@ -156,6 +156,9 @@ function killProcessTree(child, signal) {
  * @param {function} opts.requestJson - (method, url, token, body, timeoutMs) => Promise
  * @param {number} opts.timeoutMs
  * @param {object|null} [opts.localUiBridge]
+ * @param {boolean} [opts.skipUserApproval] - skip approval gate (recipe sub-steps)
+ * @param {boolean} [opts.skipTerminalResult] - do not POST final /result (parent recipe owns terminal state)
+ * @param {string|null} [opts.reuseExtractRoot] - skip download/extract; use this dir (recipe cache)
  */
 async function runPackageCommandJob(opts) {
   const job = opts.job;
@@ -165,12 +168,26 @@ async function runPackageCommandJob(opts) {
   const timeoutMs = Number(opts.timeoutMs || 30000);
   const requestJson = opts.requestJson;
   const localUiBridge = opts.localUiBridge || null;
+  const skipUserApproval = Boolean(opts.skipUserApproval);
+  const skipTerminalResult = Boolean(opts.skipTerminalResult);
+  const reuseExtractRoot = opts.reuseExtractRoot ? String(opts.reuseExtractRoot) : null;
+  const shouldRun = !(job.entry && job.entry.run === false);
 
   const jobId = job.job_id;
+  async function postResult(body) {
+    if (skipTerminalResult) return;
+    await postJson(
+      requestJson,
+      `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`,
+      token,
+      body,
+      timeoutMs,
+    );
+  }
   // eslint-disable-next-line no-console
   console.log(`[package-jobs] run start job=${jobId} ref=${job.command_ref || ""} agent=${agentId}`);
   const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
-  if (policy.require_user_approval) {
+  if (policy.require_user_approval && !skipUserApproval) {
     await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
       job_id: jobId,
       agent_id: agentId,
@@ -183,7 +200,7 @@ async function runPackageCommandJob(opts) {
     const approvalTimeoutMs = Math.max(10_000, Math.min(approvalTimeoutSec * 1000, 7 * 24 * 3600 * 1000));
     const autoAcceptOnTimeout = policy.user_approval_auto_accept_on_timeout !== false;
     if (!localUiBridge) {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      await postResult({
         job_id: jobId,
         agent_id: agentId,
         state: "failed",
@@ -191,7 +208,7 @@ async function runPackageCommandJob(opts) {
         duration_seconds: 0,
         cancelled: false,
         reason: "agent_ui_bridge_missing",
-      }, timeoutMs);
+      });
       // eslint-disable-next-line no-console
       console.log(`[package-jobs] job=${jobId} failed (require_user_approval but no local UI bridge)`);
       return { failed: true, reason: "agent_ui_bridge_missing" };
@@ -212,7 +229,7 @@ async function runPackageCommandJob(opts) {
         }, timeoutMs);
         // continue to download/run
       } else {
-        await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+        await postResult({
           job_id: jobId,
           agent_id: agentId,
           state: "failed",
@@ -220,12 +237,12 @@ async function runPackageCommandJob(opts) {
           duration_seconds: Math.floor(approvalTimeoutMs / 1000),
           cancelled: false,
           reason: "approval_timeout",
-        }, timeoutMs);
+        });
         return { failed: true, reason: "approval_timeout" };
       }
     }
     if (decision === "cancel") {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      await postResult({
         job_id: jobId,
         agent_id: agentId,
         state: "user_rejected",
@@ -233,11 +250,11 @@ async function runPackageCommandJob(opts) {
         duration_seconds: 0,
         cancelled: true,
         reason: "user_rejected_in_agent_ui",
-      }, timeoutMs);
+      });
       return { user_rejected: true };
     }
     if (decision === "defer") {
-      await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+      await postResult({
         job_id: jobId,
         agent_id: agentId,
         state: "deferred",
@@ -245,72 +262,106 @@ async function runPackageCommandJob(opts) {
         duration_seconds: 0,
         cancelled: false,
         reason: "deferred_in_agent_ui",
-      }, timeoutMs);
+      });
       return { deferred: true };
     }
     // approve → continue
   }
 
   const t0 = Date.now();
-  await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
-    job_id: jobId,
-    agent_id: agentId,
-    state: "downloading",
-    ts: new Date().toISOString(),
-  }, timeoutMs);
-
   const artifact = job.package && job.package.artifact ? job.package.artifact : {};
-  const urlStr = resolveArtifactDownloadUrl(String(artifact.url || ""), agentId);
   const expectedSha = String(artifact.sha256 || "").toLowerCase().trim();
-  if (!urlStr || !expectedSha) throw new Error("missing_artifact");
 
-  const zipBuf = await fetchBinary(urlStr, Math.max(timeoutMs, 120000), token);
-  // eslint-disable-next-line no-console
-  console.log(`[package-jobs] job=${jobId} downloaded ${zipBuf.length} bytes from ${urlStr.slice(0, 80)}${urlStr.length > 80 ? "…" : ""}`);
-  const gotSha = sha256Hex(zipBuf);
-  if (gotSha !== expectedSha) {
-    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+  let extractRoot;
+  if (reuseExtractRoot && fs.existsSync(reuseExtractRoot)) {
+    extractRoot = reuseExtractRoot;
+    // eslint-disable-next-line no-console
+    console.log(`[package-jobs] job=${jobId} reusing extract ${extractRoot}`);
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
       job_id: jobId,
       agent_id: agentId,
-      state: "failed",
-      exit_code: null,
-      duration_seconds: Math.floor((Date.now() - t0) / 1000),
-      cancelled: false,
-      reason: "sha256_mismatch",
+      state: "running",
+      ts: new Date().toISOString(),
+      detail: { reuse_extract: true },
     }, timeoutMs);
-    return { failed: true, reason: "sha256_mismatch" };
-  }
-
-  const workBase = resolvePackageJobWorkBase(opts.workDir);
-  let workRoot;
-  try {
-    workRoot = await ensurePackageJobWorkRoot(workBase, agentId, jobId);
-  } catch (e) {
-    const reason = e && e.code ? `work_dir_${String(e.code).toLowerCase()}` : "work_dir_error";
-    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+  } else {
+    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
       job_id: jobId,
       agent_id: agentId,
-      state: "failed",
-      exit_code: null,
-      duration_seconds: Math.floor((Date.now() - t0) / 1000),
-      cancelled: false,
-      reason,
+      state: "downloading",
+      ts: new Date().toISOString(),
     }, timeoutMs);
-    throw e;
-  }
-  const extractRoot = path.join(workRoot, "pkg");
-  await fs.promises.rm(extractRoot, { recursive: true, force: true });
-  await fs.promises.mkdir(extractRoot, { recursive: true });
 
-  const zip = new AdmZip(zipBuf);
-  zip.extractAllTo(extractRoot, true);
-  // eslint-disable-next-line no-console
-  console.log(`[package-jobs] job=${jobId} extracted to ${extractRoot}`);
+    const urlStr = resolveArtifactDownloadUrl(String(artifact.url || ""), agentId);
+    if (!urlStr || !expectedSha) throw new Error("missing_artifact");
+
+    const zipBuf = await fetchBinary(urlStr, Math.max(timeoutMs, 120000), token);
+    // eslint-disable-next-line no-console
+    console.log(`[package-jobs] job=${jobId} downloaded ${zipBuf.length} bytes from ${urlStr.slice(0, 80)}${urlStr.length > 80 ? "…" : ""}`);
+    const gotSha = sha256Hex(zipBuf);
+    if (gotSha !== expectedSha) {
+      await postResult({
+        job_id: jobId,
+        agent_id: agentId,
+        state: "failed",
+        exit_code: null,
+        duration_seconds: Math.floor((Date.now() - t0) / 1000),
+        cancelled: false,
+        reason: "sha256_mismatch",
+      });
+      return { failed: true, reason: "sha256_mismatch" };
+    }
+
+    const workBase = resolvePackageJobWorkBase(opts.workDir);
+    let workRoot;
+    try {
+      workRoot = await ensurePackageJobWorkRoot(workBase, agentId, jobId);
+    } catch (e) {
+      const reason = e && e.code ? `work_dir_${String(e.code).toLowerCase()}` : "work_dir_error";
+      await postResult({
+        job_id: jobId,
+        agent_id: agentId,
+        state: "failed",
+        exit_code: null,
+        duration_seconds: Math.floor((Date.now() - t0) / 1000),
+        cancelled: false,
+        reason,
+      });
+      throw e;
+    }
+    // Stable path per recipe job + package so later steps can reuse
+    const pkgKey = String((job.package && job.package.package_key) || "pkg").replace(/[^\w.\-]+/g, "_");
+    extractRoot = path.join(workRoot, "versions", pkgKey || "pkg");
+    await fs.promises.rm(extractRoot, { recursive: true, force: true });
+    await fs.promises.mkdir(extractRoot, { recursive: true });
+
+    const zip = new AdmZip(zipBuf);
+    zip.extractAllTo(extractRoot, true);
+    // eslint-disable-next-line no-console
+    console.log(`[package-jobs] job=${jobId} extracted to ${extractRoot}`);
+  }
+
+  if (!shouldRun) {
+    const durationSeconds = Math.floor((Date.now() - t0) / 1000);
+    // eslint-disable-next-line no-console
+    console.log(`[package-jobs] job=${jobId} download_only done duration_s=${durationSeconds}`);
+    if (!skipTerminalResult) {
+      await postResult({
+        job_id: jobId,
+        agent_id: agentId,
+        state: "succeeded",
+        exit_code: 0,
+        duration_seconds: durationSeconds,
+        cancelled: false,
+        reason: null,
+      });
+    }
+    return { exitCode: 0, extractRoot, sha256: expectedSha };
+  }
 
   const rel = String((job.entry && job.entry.relative_path) || "").replace(/\\/g, "/");
-  const entryAbs = safeResolveUnder(extractRoot, rel);
-  if (!fs.existsSync(entryAbs)) {
-    await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
+  if (!rel || rel === ".") {
+    await postResult({
       job_id: jobId,
       agent_id: agentId,
       state: "failed",
@@ -318,8 +369,21 @@ async function runPackageCommandJob(opts) {
       duration_seconds: Math.floor((Date.now() - t0) / 1000),
       cancelled: false,
       reason: "entry_missing",
-    }, timeoutMs);
-    return { failed: true, reason: "entry_missing" };
+    });
+    return { failed: true, reason: "entry_missing", extractRoot, sha256: expectedSha };
+  }
+  const entryAbs = safeResolveUnder(extractRoot, rel);
+  if (!fs.existsSync(entryAbs)) {
+    await postResult({
+      job_id: jobId,
+      agent_id: agentId,
+      state: "failed",
+      exit_code: null,
+      duration_seconds: Math.floor((Date.now() - t0) / 1000),
+      cancelled: false,
+      reason: "entry_missing",
+    });
+    return { failed: true, reason: "entry_missing", extractRoot, sha256: expectedSha };
   }
 
   await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/state`, token, {
@@ -436,17 +500,19 @@ async function runPackageCommandJob(opts) {
   const durationSeconds = Math.floor((Date.now() - t0) / 1000);
   // eslint-disable-next-line no-console
   console.log(`[package-jobs] job=${jobId} process exit_code=${exitCode} duration_s=${durationSeconds}`);
-  await postJson(requestJson, `${base}/api/v1/jobs/${encodeURIComponent(jobId)}/result`, token, {
-    job_id: jobId,
-    agent_id: agentId,
-    state: exitCode === 0 ? "succeeded" : "failed",
-    exit_code: exitCode,
-    duration_seconds: durationSeconds,
-    cancelled: false,
-    reason: exitCode === 0 ? null : "non_zero_exit",
-  }, timeoutMs);
+  if (!skipTerminalResult) {
+    await postResult({
+      job_id: jobId,
+      agent_id: agentId,
+      state: exitCode === 0 ? "succeeded" : "failed",
+      exit_code: exitCode,
+      duration_seconds: durationSeconds,
+      cancelled: false,
+      reason: exitCode === 0 ? null : "non_zero_exit",
+    });
+  }
 
-  return { exitCode };
+  return { exitCode, extractRoot, sha256: expectedSha };
 }
 
 module.exports = {

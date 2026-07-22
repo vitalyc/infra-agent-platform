@@ -34,6 +34,15 @@ module.exports = loadConfig(process.env, {
   AGENT_UI_BEARER_TOKEN: t.string().optional().secret(),
   AGENT_ID: t.string().optional(),
 
+  /** Host inventory tags (prefer AGENT_TAG_* over ENVIRONMENT / EC2). */
+  AGENT_TAG_ENVIRONMENT: t.string().optional(),
+  AGENT_TAG_PRODUCT: t.string().optional(),
+  AGENT_TAG_ROLE: t.string().optional(),
+  AGENT_TAG_NAME: t.string().optional(),
+  AGENT_TAG_CLIENT: t.string().optional(),
+  /** General Node/runtime environment; lower priority than AGENT_TAG_ENVIRONMENT for inventory. */
+  ENVIRONMENT: t.string().optional(),
+
   LOG_UPLOAD_S3_BUCKET: t.string().optional(),
   LOG_UPLOAD_MODE: t.string().default("s3"),
   LOG_UPLOAD_S3_REGION: t.string().default("us-east-1"),

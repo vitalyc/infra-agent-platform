@@ -16,6 +16,10 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS: t.int().default(120),
   CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS: t.int().default(90 * 1000),
   CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS: t.int().default(10 * 60 * 1000),
+  /** Host CPU % to open a metric episode (2 consecutive samples). */
+  CONTROL_PLANE_METRIC_CPU_THRESHOLD: t.int().default(90),
+  /** Host memory % to open a metric episode (2 consecutive samples). */
+  CONTROL_PLANE_METRIC_MEM_THRESHOLD: t.int().default(95),
   CONTROL_PLANE_STATE_FILE: t.string().default(path.join(process.cwd(), "data", "control-plane-state.json")),
   CONTROL_PLANE_STATE_FLUSH_MS: t.int().default(5000),
 
@@ -27,6 +31,16 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_COMMANDS_S3_REGION: t.string().optional(),
   /** In-memory catalog index TTL (ms). Default 45s. */
   CONTROL_PLANE_COMMANDS_CACHE_MS: t.int().default(45_000),
+
+  /**
+   * Live Installator version folders (Download/Install + Patch cascade).
+   * Layout: s3://{bucket}/{prefix}/{versionFolder}/InjectoSetup.exe, *.exe patches, …
+   */
+  CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET: t.string().default("installator-data"),
+  CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX: t.string().default("versions"),
+  CONTROL_PLANE_INSTALLATOR_DATA_S3_REGION: t.string().optional(),
+  /** In-memory versions list / zip TTL (ms). Default 45s. */
+  CONTROL_PLANE_INSTALLATOR_DATA_CACHE_MS: t.int().default(45_000),
 
   CONTROL_PLANE_LOGS_S3_BUCKET: t.string().optional(),
   CONTROL_PLANE_LOGS_S3_REGION: t.string().default("us-east-1"),

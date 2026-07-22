@@ -13,8 +13,11 @@ const { runServiceConfigUpdateJob } = require("./serviceConfigJobRunner");
 const { ServiceConfigStore } = require("./serviceConfigStore");
 const { applyServiceOverlay } = require("./inventoryMerge");
 const { LocalUiBridge } = require("./localUiBridge");
+const { SessionTaskBridge } = require("./sessionTaskBridge");
+const { runInjectoRecipeJob } = require("./injectoRecipeJobRunner");
 const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
+const { resolveDiscoveryForInstance, alignDiscoveryTags } = require("./discoveryMeta");
 const config = require("./config");
 
 function readRequestBody(req) {
@@ -269,7 +272,12 @@ async function main() {
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
   let lastPackageJobIdleLogMs = 0;
-  const SUPPORTED_ASSIGNMENT_TYPES = new Set(["package_command", "pm2_service_action", "service_config_update"]);
+  const SUPPORTED_ASSIGNMENT_TYPES = new Set([
+    "package_command",
+    "pm2_service_action",
+    "service_config_update",
+    "injecto_recipe",
+  ]);
   async function pollAgentJobsTick() {
     if (!controlPlaneBaseUrl || packageJobInFlight) return;
     packageJobInFlight = true;
@@ -314,6 +322,18 @@ async function main() {
           requestJson,
           timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
           configStore: serviceConfigStore,
+        });
+      } else if (pendingJob.type === "injecto_recipe") {
+        await runInjectoRecipeJob({
+          job: pendingJob,
+          agentId,
+          controlPlaneBaseUrl,
+          controlToken,
+          requestJson,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+          localUiBridge,
+          sessionTaskBridge,
+          workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
         });
       } else {
         await runPackageCommandJob({
@@ -454,11 +474,20 @@ async function main() {
     await serviceConfigStore.reload();
     const snapshot = store.getInventorySnapshot(Date.now());
     const pids = snapshot.map((x) => x.pid).filter((pid) => pid != null);
-    const [hostFacts, systemMetrics, processMetricsByPid] = await Promise.all([
+    // Sample system CPU before injecto/process PowerShell probes inflate WMI-style snapshots.
+    const systemMetrics = await hostMetrics.collectSystemMetrics();
+    const [hostFacts, processMetricsByPid] = await Promise.all([
       hostMetrics.buildHostFacts(),
-      hostMetrics.collectSystemMetrics(),
       hostMetrics.collectProcessMetrics(pids),
     ]);
+
+    const pidCounts = new Map();
+    for (const x of snapshot) {
+      if (x.pid == null) continue;
+      const n = Number(x.pid);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      pidCounts.set(n, (pidCounts.get(n) || 0) + 1);
+    }
 
     const serviceInstances = snapshot.map((x) => {
       const overlay = serviceConfigStore.get(x.service_type, x.instance_key);
@@ -466,12 +495,20 @@ async function main() {
       const processMetrics = hostMetrics.metricsForPid(processMetricsByPid, x.pid);
       const appStartedAt = mergedMeta.started_at ? mergedMeta.started_at : null;
       const cognito = resolveCognitoPools(mergedMeta);
+      const discovery = resolveDiscoveryForInstance(mergedMeta, x.instance_key, agentId);
+      const tags = alignDiscoveryTags(
+        mergedMeta.tags && typeof mergedMeta.tags === "object" ? mergedMeta.tags : {},
+        discovery,
+      );
+      const pidNum = x.pid != null ? Number(x.pid) : null;
+      const sharedPid =
+        pidNum != null && Number.isFinite(pidNum) && pidNum > 0 ? (pidCounts.get(pidNum) || 0) > 1 : false;
       return {
         service_type: x.service_type,
         instance_key: x.instance_key,
         version: x.version,
         pid: x.pid,
-        tags: mergedMeta.tags && typeof mergedMeta.tags === "object" ? mergedMeta.tags : {},
+        tags,
         group: mergedMeta.group && typeof mergedMeta.group === "object" ? mergedMeta.group : undefined,
         links: Array.isArray(mergedMeta.links) ? mergedMeta.links : undefined,
         counters: mergedMeta.counters && typeof mergedMeta.counters === "object" ? mergedMeta.counters : {},
@@ -483,6 +520,8 @@ async function main() {
         safe_config: resolveSafeConfig(mergedMeta),
         cognito_pools: cognito.cognito_pools,
         cognito_pools_error: cognito.cognito_pools_error,
+        discovery,
+        shared_pid: sharedPid,
         last_started_at: processMetrics && processMetrics.started_at ? processMetrics.started_at : appStartedAt,
         process_metrics: processMetrics || undefined,
       };
@@ -537,6 +576,7 @@ async function main() {
   }
 
   const localUiBridge = new LocalUiBridge();
+  const sessionTaskBridge = new SessionTaskBridge();
   const agentUiBearer = String(config.AGENT_UI_BEARER_TOKEN || "").trim();
 
   function allowUiLoopback(req) {
@@ -697,6 +737,37 @@ async function main() {
         if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
         const payload = await buildPendingActionsResponse();
         return sendJson(res, 200, { ...payload, server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/v1/ui/session-tasks") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        return sendJson(res, 200, {
+          tasks: sessionTaskBridge.listPending(),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "POST" && pathname.match(/^\/v1\/ui\/session-tasks\/[^/]+\/complete$/)) {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const m = pathname.match(/^\/v1\/ui\/session-tasks\/([^/]+)\/complete$/);
+        const taskId = decodeURIComponent(m[1]);
+        let raw = "";
+        try {
+          raw = await readRequestBody(req);
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "payload_too_large") return sendJson(res, 413, { error: "payload_too_large" });
+          throw e;
+        }
+        let body = {};
+        try {
+          body = raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          body = {};
+        }
+        const result = sessionTaskBridge.complete(taskId, body);
+        if (!result.ok) return sendJson(res, 404, { error: result.error || "unknown_task", task_id: taskId });
+        return sendJson(res, 200, { ok: true, task_id: taskId });
       }
 
       if (method === "GET" && (pathname === "/v1/ui" || pathname === "/v1/ui/" || pathname.startsWith("/v1/ui/"))) {

@@ -1,5 +1,6 @@
 const path = require("path");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
+const metricEpisodes = require("./metricEpisodes");
 
 function displayHostname(hostFacts) {
   const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
@@ -23,31 +24,24 @@ function hostMetrics(hostStatus, metricsPeaks) {
   return {
     cpu_percent: cpuCurrent,
     cpu_peak_percent: cpuPeak,
+    cpu_peak_at: peaks.cpu_at || null,
+    cpu_peak_top: Array.isArray(peaks.cpu_top) ? peaks.cpu_top : [],
     memory,
     memory_peak_percent: memPeak,
+    memory_peak_at: peaks.memory_at || null,
+    memory_peak_top: Array.isArray(peaks.memory_top) ? peaks.memory_top : [],
     disk: Array.isArray(sys.disk) ? sys.disk : [],
     collected_at: sys.collected_at || null,
   };
 }
 
+/** @deprecated Prefer processHostMetrics after service upsert; kept for simple peak-only updates. */
 function touchMetricsPeaks(rec, hostStatus) {
-  const sys = hostStatus && hostStatus.system && typeof hostStatus.system === "object" ? hostStatus.system : null;
-  if (!sys) return;
-  const peaks =
-    rec.metrics_peaks && typeof rec.metrics_peaks === "object"
-      ? rec.metrics_peaks
-      : { cpu_percent: null, memory_percent: null };
-
-  if (sys.cpu_percent != null && Number.isFinite(sys.cpu_percent)) {
-    const cpu = Math.round(sys.cpu_percent);
-    peaks.cpu_percent = peaks.cpu_percent == null ? cpu : Math.max(peaks.cpu_percent, cpu);
-  }
-  const memory = sys.memory && typeof sys.memory === "object" ? sys.memory : null;
-  if (memory?.total_bytes && memory.used_bytes != null) {
-    const pct = Math.round((memory.used_bytes / memory.total_bytes) * 100);
-    peaks.memory_percent = peaks.memory_percent == null ? pct : Math.max(peaks.memory_percent, pct);
-  }
-  rec.metrics_peaks = peaks;
+  metricEpisodes.enrichMetricsPeaks(rec, hostStatus, {
+    nowIso: new Date().toISOString(),
+    cpuTop: [],
+    memTop: [],
+  });
 }
 
 function serviceCounts(services) {
@@ -96,13 +90,57 @@ function ec2InstanceTags(hostFacts) {
   return { ...tags };
 }
 
+function configTagsFromHostFacts(hostFacts) {
+  const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
+  return hf.config_tags && typeof hf.config_tags === "object" ? hf.config_tags : {};
+}
+
+function trimTag(value) {
+  if (value == null) return null;
+  const s = String(value).trim();
+  return s ? s : null;
+}
+
+/**
+ * Environment priority (highest first):
+ * AGENT_TAG_ENVIRONMENT > service.tags.environment > EC2 environment > ENVIRONMENT
+ */
+function resolveEnvironmentLabel({ agentTagEnvironment, serviceEnvironment, ec2Environment, nodeEnvironment } = {}) {
+  return (
+    trimTag(agentTagEnvironment) ||
+    trimTag(serviceEnvironment) ||
+    trimTag(ec2Environment) ||
+    trimTag(nodeEnvironment) ||
+    null
+  );
+}
+
 function effectiveHostTags(rec) {
   const operatorTags = rec.tags && typeof rec.tags === "object" ? rec.tags : {};
   const ec2Tags = ec2InstanceTags(rec.host_facts);
-  return { ...ec2Tags, ...operatorTags };
+  const cfg = configTagsFromHostFacts(rec.host_facts);
+
+  const fromNodeEnv = {};
+  const nodeEnv = trimTag(cfg.ENVIRONMENT);
+  if (nodeEnv) fromNodeEnv.environment = nodeEnv;
+
+  const fromAgentTag = {};
+  const agentEnv = trimTag(cfg.AGENT_TAG_ENVIRONMENT);
+  if (agentEnv) fromAgentTag.environment = agentEnv;
+  const product = trimTag(cfg.AGENT_TAG_PRODUCT);
+  if (product) fromAgentTag.product = product;
+  const role = trimTag(cfg.AGENT_TAG_ROLE);
+  if (role) fromAgentTag.role = role;
+  const name = trimTag(cfg.AGENT_TAG_NAME);
+  if (name) fromAgentTag.name = name;
+  const client = trimTag(cfg.AGENT_TAG_CLIENT);
+  if (client) fromAgentTag.client = client;
+
+  // ENVIRONMENT < EC2 < AGENT_TAG_* < operator PUT tags
+  return { ...fromNodeEnv, ...ec2Tags, ...fromAgentTag, ...operatorTags };
 }
 
-const HOST_PRODUCT_TAG_KEYS = ["app", "tgi-portal-service"];
+const HOST_PRODUCT_TAG_KEYS = ["product", "app", "tgi-portal-service"];
 
 function hostProductsFromTags(hostTags) {
   const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
@@ -128,12 +166,33 @@ function hostEnvironments(rec) {
   return hostEnvironmentsFromTags(effectiveHostTags(rec));
 }
 
+/** Host workload class from injecto facts — not a product. */
+function deriveHostType(injecto) {
+  if (!injecto || typeof injecto !== "object") return "general";
+  if (injecto.present || injecto.injecto_version) return "injecto";
+  return "general";
+}
+
 function buildHostListItem(rec, opts) {
   const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
   const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
   const hf = rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
+  const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
+  const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  const injectoSummary = injecto
+    ? {
+        present: Boolean(injecto.present),
+        injecto_version: injecto.injecto_version || null,
+        medialook_version: injecto.medialook_version || null,
+        medialook_plugin: injecto.medialook_plugin || null,
+        bluefish_mode: injecto.bluefish_mode || null,
+        bluefish_version: injecto.bluefish_version || null,
+        nvidia_gpu_count: nvidia.length,
+        collected_at: injecto.collected_at || null,
+      }
+    : null;
 
   return {
     agent_id: rec.agent_id,
@@ -143,8 +202,13 @@ function buildHostListItem(rec, opts) {
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
     tags: effectiveHostTags(rec),
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
-    gpu: null,
+    gpu: nvidia.length
+      ? { count: nvidia.length, labels: nvidia.slice(0, 4) }
+      : null,
+    injecto: injectoSummary,
+    host_type: deriveHostType(injectoSummary),
     service_counts: serviceCounts(effectiveServices),
+    alert_counts: metricEpisodes.alertCounts(rec.metric_events, nowMs),
     products: hostProducts(rec),
     environments: hostEnvironments(rec),
     last_seen_at: rec.last_seen_at || null,
@@ -166,12 +230,16 @@ function buildHostDetail(rec, opts) {
   };
 }
 
-function resolveEnvironment(hostTags, serviceTags) {
+function resolveEnvironment(hostTags, serviceTags, hostFacts) {
   const tags = serviceTags && typeof serviceTags === "object" ? serviceTags : {};
-  const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
-  if (tags.environment) return String(tags.environment);
-  if (ht.environment) return String(ht.environment);
-  return null;
+  const cfg = configTagsFromHostFacts(hostFacts);
+  const ec2 = ec2InstanceTags(hostFacts);
+  return resolveEnvironmentLabel({
+    agentTagEnvironment: cfg.AGENT_TAG_ENVIRONMENT,
+    serviceEnvironment: tags.environment,
+    ec2Environment: ec2.environment,
+    nodeEnvironment: cfg.ENVIRONMENT,
+  });
 }
 
 function buildServiceListItem(rec, service, opts) {
@@ -182,6 +250,10 @@ function buildServiceListItem(rec, service, opts) {
   const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
   const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
   const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+  const sharedFromHost =
+    opts && opts.sharedPidSet instanceof Set && s.pid != null
+      ? opts.sharedPidSet.has(Number(s.pid))
+      : false;
   return {
     host: rec.agent_id,
     display_hostname: displayHostname(rec.host_facts),
@@ -193,7 +265,7 @@ function buildServiceListItem(rec, service, opts) {
     tags,
     group: s.group && typeof s.group === "object" ? s.group : {},
     links: Array.isArray(s.links) ? s.links : [],
-    environment: resolveEnvironment(hostTags, tags),
+    environment: resolveEnvironment(hostTags, tags, rec.host_facts) || "unassigned",
     install_root: s.install_root || null,
     config_roots: Array.isArray(s.config_roots) ? s.config_roots : [],
     config_files: Array.isArray(s.config_files) ? s.config_files : [],
@@ -201,6 +273,8 @@ function buildServiceListItem(rec, service, opts) {
     safe_config: s.safe_config && typeof s.safe_config === "object" ? s.safe_config : {},
     cognito_pools: Array.isArray(s.cognito_pools) ? s.cognito_pools : null,
     cognito_pools_error: s.cognito_pools_error || null,
+    discovery: s.discovery && typeof s.discovery === "object" ? s.discovery : null,
+    shared_pid: Boolean(s.shared_pid) || sharedFromHost,
     status: effective.status,
     heartbeat: s.last_seen_at || null,
     missing_since_at: effective.missing_since_at,
@@ -209,6 +283,25 @@ function buildServiceListItem(rec, service, opts) {
     health: s.health && typeof s.health === "object" ? s.health : null,
     counters: s.counters && typeof s.counters === "object" ? s.counters : null,
   };
+}
+
+/** PIDs that appear on more than one non-dead service instance for a host. */
+function sharedPidSetForHost(rec, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const counts = new Map();
+  for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    if (effective.status === "dead") continue;
+    const pid = s.pid != null ? Number(s.pid) : NaN;
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    counts.set(pid, (counts.get(pid) || 0) + 1);
+  }
+  const shared = new Set();
+  for (const [pid, n] of counts.entries()) {
+    if (n > 1) shared.add(pid);
+  }
+  return shared;
 }
 
 function buildHostServiceRow(rec, service, opts) {
@@ -221,8 +314,13 @@ module.exports = {
   touchMetricsPeaks,
   effectiveHostTags,
   effectiveServiceStatus,
+  resolveEnvironmentLabel,
   buildHostListItem,
   buildHostDetail,
   buildHostServiceRow,
   buildServiceListItem,
+  sharedPidSetForHost,
+  hostProducts,
+  hostEnvironments,
+  deriveHostType,
 };

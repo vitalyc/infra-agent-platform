@@ -4,6 +4,7 @@ export const SERVICES_COLUMN_IDS = [
   "status",
   "service",
   "host",
+  "source",
   "pid",
   "app_version",
   "environment",
@@ -38,6 +39,7 @@ export const SERVICES_COLUMN_IDS = [
 export const HOST_PANEL_SERVICE_COLUMNS = [
   "status",
   "service",
+  "source",
   "pid",
   "app_version",
   "environment",
@@ -55,6 +57,7 @@ export const SERVICES_COLUMN_LABELS: Record<(typeof SERVICES_COLUMN_IDS)[number]
   status: "Status",
   service: "Service",
   host: "Host",
+  source: "Source",
   pid: "PID",
   app_version: "App Version",
   environment: "Environment",

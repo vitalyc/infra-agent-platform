@@ -29,10 +29,16 @@ Replace legacy control-plane UI (`public/index.html`, `ui.js`) with a new **Oper
 **Out of scope (phase 1)**
 
 - Dashboard landing page
-- Deployments, Alerts, Audit, Global search
+- Deployments, Audit, Global search
 - GPU / BB real data (show `no data` when absent)
 - CDN/S3 for portal static assets
 - Legacy UI support
+
+**Added after phase 1 (metric alerts)**
+
+- Host CPU/memory **episode ring** + portal **Alerts** page (`GET /api/v1/alerts`)
+- Response includes `thresholds: { cpu_percent, memory_percent }` (from `CONTROL_PLANE_METRIC_*_THRESHOLD`)
+- Hosts column `alerts` = open / 24h count with deep link to `/alerts?host=…`
 
 ---
 
@@ -100,9 +106,9 @@ Difference between sub-items = **view config** only (filters, columns, sort).
 
 | `id` | `title` | Default filters |
 |------|---------|-----------------|
-| `all` | All Hosts | env: all, product: all |
+| `all` | All Hosts | env: all, product: all, host type: all |
 | `renderbox-nodes` | RenderBox Nodes | env: all, product: `renderbox` |
-| `bb-machines` | BB Machines | env: all, product: `renderbox` + `highlights`, role: `jobber` (when role filter exists) |
+| `bb-machines` | BB Machines | env: all, product: `renderbox` + `highlights`, host type: `injecto` |
 
 Seed presets are **not** stored in the views API (`owner: system`, read-only in UI).
 
@@ -132,6 +138,7 @@ type HostsView = {
   filters: {
     environments?: string[];  // omitted or [] = all
     products?: string[];
+    hostTypes?: string[];       // "injecto" | "general"; omitted or [] = all
     status?: string;            // host/service status filter, "all" default
     search?: string;            // optional saved search text
   };
@@ -405,7 +412,6 @@ Node server serves:
 
 - Exact auth-service HTTP endpoints (login, refresh, verify)
 - BB Machines seed filter fields once role tagging is consistent in inventory
-- Column `alerts` data source (phase 1: empty / `no data`)
 - Grouping in HostsView schema (reserved)
 
 ---

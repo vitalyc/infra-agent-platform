@@ -182,6 +182,111 @@ jobs:
           echo "Resolved by app=${EC2_APP_TAG}, environment=${ENV_NAME}"
           split_by_platform "${FOUND[@]}"
 
+      - name: Validate EC2 instances for SSM
+        id: ssm
+        env:
+          LINUX_IDS: ${{ steps.ec2.outputs.linux_ids }}
+          WINDOWS_IDS: ${{ steps.ec2.outputs.windows_ids }}
+        run: |
+          set -euo pipefail
+
+          check_ssm() {
+            local -a IDS=("$@")
+            local -a READY=()
+            local FAIL=0
+            for IID in "${IDS[@]}"; do
+              [ -z "$IID" ] && continue
+              echo "===== Checking $IID =====" >&2
+              INFO=$(aws ec2 describe-instances \
+                --instance-ids "$IID" \
+                --query 'Reservations[0].Instances[0].{State:State.Name,AZ:Placement.AvailabilityZone,Name:Tags[?Key==`Name`].Value|[0],Profile:IamInstanceProfile.Arn}' \
+                --output json 2>&1) || {
+                echo "::error::EC2 describe-instances failed for $IID (wrong account/region $AWS_REGION?)." >&2
+                echo "$INFO" >&2
+                FAIL=1
+                continue
+              }
+              STATE=$(echo "$INFO" | jq -r '.State')
+              AZ=$(echo "$INFO" | jq -r '.AZ // "—"')
+              NAME=$(echo "$INFO" | jq -r '.Name // "—"')
+              PROFILE=$(echo "$INFO" | jq -r '.Profile // empty')
+              echo "Name=$NAME AZ=$AZ State=$STATE Profile=${PROFILE:-<none>}" >&2
+              if [ "$STATE" != "running" ]; then
+                echo "::error::Instance $IID is '$STATE', not running. Start it before deploy." >&2
+                FAIL=1
+                continue
+              fi
+              if [ -z "$PROFILE" ]; then
+                echo "::error::Instance $IID has no IAM instance profile. Attach a role with AmazonSSMManagedInstanceCore (and S3 read on the deploy bucket)." >&2
+                FAIL=1
+                continue
+              fi
+              SSM_OUT=$(aws ssm describe-instance-information \
+                --filters "Key=InstanceIds,Values=$IID" \
+                --output json 2>&1) || {
+                echo "::error::ssm describe-instance-information failed for $IID. Ensure AWS_ROLE_TO_ASSUME allows ssm:DescribeInstanceInformation." >&2
+                echo "$SSM_OUT" >&2
+                FAIL=1
+                continue
+              }
+              SSM=$(echo "$SSM_OUT" | jq -r '.InstanceInformationList[0].PingStatus // empty')
+              if [ -z "$SSM" ]; then
+                echo "::error::No SSM managed node for $IID. Attach AmazonSSMManagedInstanceCore, ensure amazon-ssm-agent is running, and wait until Fleet Manager shows Online. Empty describe-instance-information = not registered." >&2
+                echo "API response: $SSM_OUT" >&2
+                FAIL=1
+                continue
+              fi
+              if [ "$SSM" != "Online" ]; then
+                echo "::error::Instance $IID SSM PingStatus=$SSM (need Online). Check amazon-ssm-agent and network/VPC endpoints for SSM." >&2
+                FAIL=1
+                continue
+              fi
+              echo "SSM PingStatus: $SSM" >&2
+              READY+=("$IID")
+            done
+            # stdout: ready IDs only (captured by caller); diagnostics go to stderr
+            (IFS=' '; echo "${READY[*]}")
+            return "$FAIL"
+          }
+
+          FAIL=0
+          LINUX_READY=""
+          WINDOWS_READY=""
+
+          if [ -n "${LINUX_IDS:-}" ]; then
+            IFS=',' read -ra L_ARR <<< "${LINUX_IDS//[[:space:]]/}"
+            set +e
+            LINUX_READY=$(check_ssm "${L_ARR[@]}")
+            RC=$?
+            set -e
+            [ "$RC" -eq 0 ] || FAIL=1
+          fi
+
+          if [ -n "${WINDOWS_IDS:-}" ]; then
+            IFS=',' read -ra W_ARR <<< "${WINDOWS_IDS//[[:space:]]/}"
+            set +e
+            WINDOWS_READY=$(check_ssm "${W_ARR[@]}")
+            RC=$?
+            set -e
+            [ "$RC" -eq 0 ] || FAIL=1
+          fi
+
+          LINUX_CSV=$(echo "$LINUX_READY" | tr ' ' ',' | sed 's/,$//;s/^,//')
+          WINDOWS_CSV=$(echo "$WINDOWS_READY" | tr ' ' ',' | sed 's/,$//;s/^,//')
+          echo "linux_ids=${LINUX_CSV}" >> "$GITHUB_OUTPUT"
+          echo "windows_ids=${WINDOWS_CSV}" >> "$GITHUB_OUTPUT"
+          echo "SSM-ready Linux: ${LINUX_CSV:-<none>}"
+          echo "SSM-ready Windows: ${WINDOWS_CSV:-<none>}"
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::One or more tagged instances are not SSM-ready. Fix those hosts (or remove app/environment tags / set EC2_INSTANCE_ID to Online IDs only) then re-run."
+            exit 1
+          fi
+          if [ -z "$LINUX_CSV" ] && [ -z "$WINDOWS_CSV" ]; then
+            echo "::error::No SSM-ready instances to deploy."
+            exit 1
+          fi
+
       - name: Compute S3 prefix
         id: s3
         run: |
@@ -202,9 +307,9 @@ jobs:
 
       - name: Deploy Linux via SSM
         id: deploy_linux
-        if: ${{ steps.ec2.outputs.linux_ids != '' }}
+        if: ${{ steps.ssm.outputs.linux_ids != '' }}
         env:
-          INSTANCE_IDS: ${{ steps.ec2.outputs.linux_ids }}
+          INSTANCE_IDS: ${{ steps.ssm.outputs.linux_ids }}
           RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
           PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
           S3_PREFIX: ${{ steps.s3.outputs.prefix }}
@@ -261,9 +366,9 @@ jobs:
 
       - name: Deploy Windows via SSM
         id: deploy_windows
-        if: ${{ steps.ec2.outputs.windows_ids != '' }}
+        if: ${{ steps.ssm.outputs.windows_ids != '' }}
         env:
-          INSTANCE_IDS: ${{ steps.ec2.outputs.windows_ids }}
+          INSTANCE_IDS: ${{ steps.ssm.outputs.windows_ids }}
           RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
           PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
           S3_PREFIX: ${{ steps.s3.outputs.prefix }}
@@ -323,8 +428,8 @@ jobs:
         env:
           LINUX_COMMAND_ID: ${{ steps.deploy_linux.outputs.command_id }}
           WINDOWS_COMMAND_ID: ${{ steps.deploy_windows.outputs.command_id }}
-          LINUX_IDS: ${{ steps.ec2.outputs.linux_ids }}
-          WINDOWS_IDS: ${{ steps.ec2.outputs.windows_ids }}
+          LINUX_IDS: ${{ steps.ssm.outputs.linux_ids }}
+          WINDOWS_IDS: ${{ steps.ssm.outputs.windows_ids }}
         run: |
           set -euo pipefail
           FAIL=0

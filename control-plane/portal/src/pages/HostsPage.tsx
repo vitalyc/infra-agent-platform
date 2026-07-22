@@ -20,7 +20,7 @@ import {
 
 } from "@tanstack/react-table";
 
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { ChevronRight, Columns3, Package } from "lucide-react";
 
@@ -71,7 +71,7 @@ import {
 
 import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent, memPeakPercent } from "../lib/hostUi";
 
-import { hostMatchesPortalEnvFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
+import { hostMatchesPortalEnvFilter, hostMatchesPortalHostTypeFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
 import { usePageTitle } from "../lib/pageTitle";
 import { tagPairs } from "../lib/tableFormat";
@@ -91,6 +91,7 @@ function applyHostFilters(
   statusFilter: string,
   selectedEnvs: Set<string>,
   selectedProducts: Set<string>,
+  selectedHostTypes: Set<string>,
 ) {
   const q = search.trim().toLowerCase();
 
@@ -105,6 +106,7 @@ function applyHostFilters(
 
     if (!hostMatchesPortalProductFilter(h, selectedProducts)) return false;
     if (!hostMatchesPortalEnvFilter(h, selectedEnvs)) return false;
+    if (!hostMatchesPortalHostTypeFilter(h, selectedHostTypes)) return false;
 
     return true;
   });
@@ -172,6 +174,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
         <PeakMetricBar
           current={row.original.metrics?.cpu_percent ?? null}
           peak={cpuPeakPercent(row.original.metrics)}
+          peakAt={row.original.metrics?.cpu_peak_at ?? null}
         />
       ),
 
@@ -187,6 +190,7 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
         <PeakMetricBar
           current={memPercent(row.original.metrics)}
           peak={memPeakPercent(row.original.metrics)}
+          peakAt={row.original.metrics?.memory_peak_at ?? null}
         />
       ),
 
@@ -266,7 +270,26 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       header: HOSTS_COLUMN_LABELS.alerts,
 
-      cell: () => <span className="text-xs font-mono text-muted-foreground/30">—</span>,
+      cell: ({ row }) => {
+        const ac = row.original.alert_counts;
+        const n = ac ? (ac.open > 0 ? ac.open : ac.last_24h) : 0;
+        if (!n) {
+          return <span className="text-xs font-mono text-muted-foreground/30">—</span>;
+        }
+        return (
+          <Link
+            to={`/alerts?host=${encodeURIComponent(row.original.agent_id)}`}
+            className={cn(
+              "text-xs font-mono tabular-nums hover:underline",
+              ac && ac.open > 0 ? "text-amber-400" : "text-muted-foreground",
+            )}
+            onClick={(e) => e.stopPropagation()}
+            title={ac && ac.open > 0 ? `${ac.open} open` : `${ac?.last_24h ?? n} in 24h`}
+          >
+            {ac && ac.open > 0 ? `${ac.open} open` : String(n)}
+          </Link>
+        );
+      },
 
     }),
 
@@ -431,6 +454,84 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
       },
     }),
 
+    columnHelper.display({
+      id: "injectoVer",
+      header: HOSTS_COLUMN_LABELS.injectoVer,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.injecto_version;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "mediaLook",
+      header: HOSTS_COLUMN_LABELS.mediaLook,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.medialook_version;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "mlPlugin",
+      header: HOSTS_COLUMN_LABELS.mlPlugin,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.medialook_plugin;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "blfishMode",
+      header: HOSTS_COLUMN_LABELS.blfishMode,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.bluefish_mode;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "blfishDriver",
+      header: HOSTS_COLUMN_LABELS.blfishDriver,
+      cell: ({ row }) => {
+        const v = row.original.injecto?.bluefish_version;
+        return v ? (
+          <span className="font-mono text-xs text-muted-foreground">{v}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
+    columnHelper.display({
+      id: "nvidiaCount",
+      header: HOSTS_COLUMN_LABELS.nvidiaCount,
+      cell: ({ row }) => {
+        const n = row.original.injecto?.nvidia_gpu_count ?? 0;
+        return n > 0 ? (
+          <span className="font-mono text-xs text-muted-foreground">{n}</span>
+        ) : (
+          <span className="text-muted-foreground/30 text-xs">—</span>
+        );
+      },
+    }),
+
   ];
 
 }
@@ -451,7 +552,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   usePageTitle(view.title, "Managed hosts, agents, and service drill-down");
   const navigate = useNavigate();
-  const { selectedEnvs, selectedProducts, setSelectedEnvs, setSelectedProducts } = usePortalFilters();
+  const { selectedEnvs, selectedProducts, selectedHostTypes, hostTypeOptions, setSelectedEnvs, setSelectedProducts, setSelectedHostTypes, toggleHostType, clearHostTypes } = usePortalFilters();
 
   const [hosts, setHosts] = useState<HostListItem[]>([]);
 
@@ -495,9 +596,10 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     setStatusFilter(typeof f.status === "string" ? f.status : "all");
     setSelectedEnvs(Array.isArray(f.environments) ? f.environments.map(String) : []);
     setSelectedProducts(Array.isArray(f.products) ? f.products.map(String) : []);
+    setSelectedHostTypes(Array.isArray(f.hostTypes) ? f.hostTypes.map(String) : []);
     setRowSelection(new Set());
     setExpandedIds(new Set());
-  }, [view.id, view.columns, view.sorting, view.filters, setSelectedEnvs, setSelectedProducts]);
+  }, [view.id, view.columns, view.sorting, view.filters, setSelectedEnvs, setSelectedProducts, setSelectedHostTypes]);
 
 
 
@@ -535,9 +637,9 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const filteredHosts = useMemo(
 
-    () => applyHostFilters(hosts, search, statusFilter, selectedEnvs, selectedProducts),
+    () => applyHostFilters(hosts, search, statusFilter, selectedEnvs, selectedProducts, selectedHostTypes),
 
-    [hosts, search, statusFilter, selectedEnvs, selectedProducts],
+    [hosts, search, statusFilter, selectedEnvs, selectedProducts, selectedHostTypes],
 
   );
 
@@ -690,6 +792,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
         ...(statusFilter !== "all" ? { status: statusFilter } : {}),
         ...(selectedEnvs.size > 0 ? { environments: [...selectedEnvs] } : {}),
         ...(selectedProducts.size > 0 ? { products: [...selectedProducts] } : {}),
+        ...(selectedHostTypes.size > 0 ? { hostTypes: [...selectedHostTypes] } : {}),
       },
       columns: visibleColumnIds(columnVisibility),
       sorting: sorting.map((s) => ({ id: s.id, desc: s.desc })),
@@ -796,7 +899,41 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
         </select>
 
-
+        {hostTypeOptions.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap" aria-label="Host type filter">
+            <span className="text-xs text-muted-foreground shrink-0">Host type:</span>
+            <button
+              type="button"
+              onClick={clearHostTypes}
+              className={cn(
+                "px-2 py-0.5 rounded text-xs font-medium border transition-all",
+                selectedHostTypes.size === 0
+                  ? "bg-foreground/10 border-foreground/20 text-foreground"
+                  : "bg-transparent border-border/60 text-muted-foreground hover:text-foreground",
+              )}
+            >
+              all
+            </button>
+            {hostTypeOptions.map((opt) => {
+              const active = selectedHostTypes.has(opt);
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => toggleHostType(opt)}
+                  className={cn(
+                    "px-2 py-0.5 rounded text-xs font-medium border transition-all",
+                    active
+                      ? "bg-muted border-border text-foreground"
+                      : "bg-transparent border-border/50 text-muted-foreground hover:border-border hover:text-foreground",
+                  )}
+                >
+                  {opt}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="ml-auto flex items-center gap-2 flex-wrap">
 
@@ -1091,6 +1228,8 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                             focusJobId={focusJob?.agentId === agentId ? focusJob.jobId : undefined}
 
                             onOpenPackageJob={() => setPackageJobHosts([row.original])}
+
+                            onRestartHostQueued={(jobId) => setFocusJob({ agentId, jobId })}
 
                             onInvalidated={() => handleHostInvalidated(agentId)}
 

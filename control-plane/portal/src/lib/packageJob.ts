@@ -196,4 +196,28 @@ export async function queuePackageCommandJob(opts: {
   return String(result.job_id || "");
 }
 
+/** Queue restart-host for one host. */
+export async function queueRestartHostJob(opts: {
+  agentId: string;
+  hostPlatform: string;
+  requireUserApproval?: boolean;
+}): Promise<string> {
+  const agentId = String(opts.agentId || "").trim();
+  if (!agentId) throw new Error("No target host.");
+  const hostPlatform = String(opts.hostPlatform || "").trim();
+  const { options } = await loadPackageCommandOptions(agentId, hostPlatform);
+  const choice = options.find(
+    (o) => o.command_ref === "restart-host/windows" || o.command_ref === "restart-host/linux",
+  );
+  if (!choice?.sha256) {
+    throw new Error("restart-host package is not available for this host OS. Build and upload commands/restart-host.zip.");
+  }
+  return queuePackageCommandJob({
+    hosts: [agentId],
+    hostPlatform,
+    choice,
+    requireUserApproval: Boolean(opts.requireUserApproval),
+  });
+}
+
 export type { PackageArtifactMeta };

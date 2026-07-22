@@ -17,6 +17,8 @@ export type AuthSession = {
   scope: PortalScope;
 };
 
+export type HostType = "injecto" | "general";
+
 export type HostListItem = {
   agent_id: string;
   display_hostname: string | null;
@@ -26,18 +28,70 @@ export type HostListItem = {
   tags?: Record<string, unknown>;
   products?: string[];
   environments?: string[];
+  /** Derived workload class from injecto facts (not a product). */
+  host_type?: HostType;
   metrics: {
     cpu_percent: number | null;
     cpu_peak_percent?: number | null;
+    cpu_peak_at?: string | null;
+    cpu_peak_top?: MetricTopService[];
     memory?: { used_bytes?: number; total_bytes?: number } | null;
     memory_peak_percent?: number | null;
+    memory_peak_at?: string | null;
+    memory_peak_top?: MetricTopService[];
     disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
     collected_at?: string | null;
   } | null;
-  gpu: null;
+  gpu: { count: number; labels: string[] } | null;
+  injecto?: {
+    present: boolean;
+    injecto_version: string | null;
+    medialook_version: string | null;
+    medialook_plugin: string | null;
+    bluefish_mode: string | null;
+    bluefish_version: string | null;
+    nvidia_gpu_count: number;
+    collected_at: string | null;
+  } | null;
   service_counts: { live: number; missing: number; dead: number };
+  alert_counts?: { open: number; last_24h: number };
   last_seen_at: string | null;
   agent_version: string | null;
+};
+
+export type HostDetail = HostListItem & {
+  host_facts?: Record<string, unknown>;
+  host_status?: Record<string, unknown>;
+  log_upload_status?: Record<string, unknown> | null;
+};
+
+export type MetricTopService = {
+  service_type: string;
+  instance_key: string;
+  pid?: number | null;
+  cpu_percent?: number | null;
+  memory_mb?: number | null;
+  counters?: Record<string, unknown> | null;
+};
+
+export type MetricAlertThresholds = {
+  cpu_percent: number;
+  memory_percent: number;
+};
+
+export type MetricAlertEvent = {
+  id: string;
+  kind: "cpu" | "memory" | string;
+  max_value: number;
+  started_at: string;
+  ended_at: string | null;
+  top_services: MetricTopService[];
+  service_counts?: { live: number; fail: number; missing: number };
+  agent_id: string;
+  display_hostname: string | null;
+  environments?: string[];
+  products?: string[];
+  tags?: Record<string, unknown>;
 };
 
 export type ServiceLink = {
@@ -64,6 +118,19 @@ export type ServiceListItem = {
   safe_config: Record<string, unknown>;
   cognito_pools?: unknown[] | null;
   cognito_pools_error?: string | null;
+  discovery?: {
+    source?: string | null;
+    method?: string | null;
+    by?: string | null;
+    pm2_name?: string | null;
+    pm_id?: number | null;
+    executable?: string | null;
+    cwd?: string | null;
+    discovered_process_name?: string | null;
+    observed_at?: string | null;
+    agent_id?: string | null;
+  } | null;
+  shared_pid?: boolean;
   status: string;
   heartbeat: string | null;
   missing_since_at: string | null;
@@ -219,6 +286,33 @@ export function fetchHosts() {
   return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
 }
 
+export function fetchHostDetail(agentId: string) {
+  return apiFetch<HostDetail>(`/api/v1/hosts/${encodeURIComponent(agentId)}`);
+}
+
+export function fetchAlerts(params?: {
+  kind?: string;
+  environment?: string;
+  product?: string;
+  agent_id?: string;
+  host?: string;
+  since?: string;
+}) {
+  const q = new URLSearchParams();
+  if (params?.kind) q.set("kind", params.kind);
+  if (params?.environment) q.set("environment", params.environment);
+  if (params?.product) q.set("product", params.product);
+  if (params?.agent_id) q.set("agent_id", params.agent_id);
+  if (params?.host) q.set("host", params.host);
+  if (params?.since) q.set("since", params.since);
+  const qs = q.toString();
+  return apiFetch<{
+    alerts: MetricAlertEvent[];
+    thresholds?: MetricAlertThresholds;
+    server_time?: string;
+  }>(`/api/v1/alerts${qs ? `?${qs}` : ""}`);
+}
+
 export function fetchHostServices(agentId: string) {
   return apiFetch<{ services: ServiceListItem[] }>(`/api/v1/hosts/${encodeURIComponent(agentId)}/services`);
 }
@@ -278,12 +372,58 @@ export function fetchPackageArtifactMeta(packageKey: string, platform?: string |
   );
 }
 
+export type InstallatorVersionsResponse = {
+  versions: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export type InstallatorVersionFilesResponse = {
+  version: string;
+  files: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export type InstallatorVersionArtifactMeta = {
+  version: string;
+  package_key?: string;
+  package_version?: string | null;
+  kind: string;
+  sha256: string;
+  size_bytes: number;
+  file_count?: number;
+  source?: string;
+  artifact_path_suffix_template: string;
+  server_time?: string;
+};
+
+export function fetchInstallatorVersions() {
+  return apiFetch<InstallatorVersionsResponse>("/api/v1/installator/versions");
+}
+
+export function fetchInstallatorVersionFiles(version: string) {
+  return apiFetch<InstallatorVersionFilesResponse>(
+    `/api/v1/installator/versions/${encodeURIComponent(version)}/files`,
+  );
+}
+
+export function fetchInstallatorVersionArtifactMeta(version: string) {
+  return apiFetch<InstallatorVersionArtifactMeta>(
+    `/api/v1/installator/versions/${encodeURIComponent(version)}/artifact-meta`,
+  );
+}
+
 export function createPackageJob(body: Record<string, unknown>) {
   return apiFetch<{ job_id: string }>("/api/v1/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+export function createInjectoRecipeJob(body: Record<string, unknown>) {
+  return createPackageJob({ ...body, type: "injecto_recipe" });
 }
 
 export function createPm2ServiceActionJob(opts: {

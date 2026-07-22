@@ -3,6 +3,11 @@ import { updateServiceConfig, type ServiceLink, type ServiceListItem } from "../
 import { serviceGroupClient, serviceGroupProduct } from "../lib/serviceGroup";
 import { prettyOrDash } from "../lib/prettyJson";
 import { btnGhostClassName, btnPrimaryClassName, inputClassName, PortalModal } from "./ui/portalUi";
+import {
+  discoverySourceBadgeClass,
+  discoverySourceLabel,
+  resolveDiscoverySource,
+} from "../lib/serviceDiscovery";
 
 type ServiceConfigModalProps = {
   row: ServiceListItem;
@@ -26,9 +31,10 @@ function ConfigField({ label, value }: { label: string; value: unknown }) {
 function integrationLabel(row: ServiceListItem): string {
   const v = row.tags?.integration;
   if (v != null && String(v).trim()) return String(v);
-  const mode = row.tags?.discovery_mode;
-  if (mode === "pm2") return "pm2_only";
-  if (mode === "process_scan") return "process_scan";
+  const source = resolveDiscoverySource(row);
+  if (source === "pm2") return "pm2_only";
+  if (source === "process_scan") return "process_scan";
+  if (source === "app_register") return "agent_integrated";
   return "agent_integrated";
 }
 
@@ -79,6 +85,7 @@ export function ServiceConfigModal({ row, onClose, onSaved }: ServiceConfigModal
   const [jobId, setJobId] = useState<string | null>(null);
 
   const integration = integrationLabel(row);
+  const source = resolveDiscoverySource(row);
   const title = `Service config — ${row.service} (${row.instance_key})`;
 
   async function handleSave() {
@@ -121,14 +128,31 @@ export function ServiceConfigModal({ row, onClose, onSaved }: ServiceConfigModal
       }
     >
       <div className="space-y-4">
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/60">Integration</span>
-          <span
-            className={`inline-block px-2 py-0.5 text-[10px] font-mono rounded border ${integrationBadgeClass(integration)}`}
-          >
-            {integration}
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/60">Source</span>
+            <span
+              className={`inline-block px-2 py-0.5 text-[10px] font-mono rounded border ${discoverySourceBadgeClass(source)}`}
+            >
+              {discoverySourceLabel(source)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/60">Integration</span>
+            <span
+              className={`inline-block px-2 py-0.5 text-[10px] font-mono rounded border ${integrationBadgeClass(integration)}`}
+            >
+              {integration}
+            </span>
+          </div>
+          {row.shared_pid ? (
+            <span className="inline-block px-2 py-0.5 text-[10px] font-mono rounded border border-amber-500/30 bg-amber-500/15 text-amber-400">
+              shared PID
+            </span>
+          ) : null}
         </div>
+
+        <ConfigField label="Discovery" value={row.discovery} />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
