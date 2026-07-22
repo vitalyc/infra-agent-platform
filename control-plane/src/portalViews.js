@@ -38,6 +38,12 @@ const HOSTS_COLUMN_IDS = [
   "metricsAt",
   "hostTags",
   "tagName",
+  "injectoVer",
+  "mediaLook",
+  "mlPlugin",
+  "blfishMode",
+  "blfishDriver",
+  "nvidiaCount",
 ];
 
 function slugifyViewTitle(title) {
