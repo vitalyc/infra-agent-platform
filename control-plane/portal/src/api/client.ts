@@ -17,6 +17,8 @@ export type AuthSession = {
   scope: PortalScope;
 };
 
+export type HostType = "injecto" | "general";
+
 export type HostListItem = {
   agent_id: string;
   display_hostname: string | null;
@@ -26,6 +28,8 @@ export type HostListItem = {
   tags?: Record<string, unknown>;
   products?: string[];
   environments?: string[];
+  /** Derived workload class from injecto facts (not a product). */
+  host_type?: HostType;
   metrics: {
     cpu_percent: number | null;
     cpu_peak_percent?: number | null;

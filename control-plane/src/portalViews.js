@@ -28,7 +28,7 @@ const HOSTS_SEED_PRESETS = {
     title: "BB Machines",
     ownerUserId: "system",
     pageType: "hosts",
-    filters: { products: ["renderbox", "highlights"] },
+    filters: { products: ["renderbox", "highlights"], hostTypes: ["injecto"] },
     columns: ["status", "hostName", "gpu", "injectoVer", "mediaLook", "blfishMode", "nvidiaCount", "services", "alerts", "lastSeen"],
     sorting: [{ id: "hostName", desc: false }],
     expandedRow: { defaultTab: "services" },
@@ -77,7 +77,13 @@ function normalizeHostsViewPayload(payload, ownerUserId, existing) {
   const title = String(body.title != null ? body.title : prev.title || "").trim();
   if (!title) throw new Error("view_title_required");
 
-  const filters = body.filters && typeof body.filters === "object" ? body.filters : prev.filters || {};
+  const filtersRaw = body.filters && typeof body.filters === "object" ? body.filters : prev.filters || {};
+  const filters = { ...filtersRaw };
+  if (Array.isArray(filters.hostTypes)) {
+    filters.hostTypes = filters.hostTypes
+      .map((v) => String(v).trim().toLowerCase())
+      .filter((v) => v === "injecto" || v === "general");
+  }
   const columnsRaw = Array.isArray(body.columns) ? body.columns : prev.columns || HOSTS_SEED_PRESETS.all.columns;
   const columns = columnsRaw.map((c) => String(c)).filter((c) => HOSTS_COLUMN_IDS.includes(c));
   if (!columns.length) throw new Error("view_columns_required");

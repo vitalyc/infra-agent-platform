@@ -595,7 +595,9 @@ class Store {
         const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
         const entry = s.entry && typeof s.entry === "object" ? s.entry : {};
         if (!artifact.url || !artifact.sha256) throw new Error(`step_artifact_required:${base.id}`);
-        if (!entry.relative_path) throw new Error(`step_entry_required:${base.id}`);
+        const runEntry = entry.run === false ? false : true;
+        const relativePath = String(entry.relative_path || "").replace(/\\/g, "/").trim();
+        if (runEntry && !relativePath) throw new Error(`step_entry_required:${base.id}`);
         return {
           ...base,
           command_ref: String(s.command_ref || "").trim() || null,
@@ -610,13 +612,14 @@ class Store {
             },
           },
           entry: {
-            relative_path: String(entry.relative_path).replace(/\\/g, "/"),
+            relative_path: relativePath || ".",
             argv_extra: Array.isArray(entry.argv_extra)
               ? entry.argv_extra.map(String)
               : Array.isArray(s.argv_extra)
                 ? s.argv_extra.map(String)
                 : [],
-            kind: String(entry.kind || "exe"),
+            kind: String(entry.kind || (runEntry ? "exe" : "download_only")),
+            run: runEntry,
           },
           timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
         };

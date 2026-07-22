@@ -325,6 +325,8 @@ What each host object contains for display:
 | `commands_platform` | string | OS column |
 | `os_family` | string | OS column |
 | `tags` | object | Tags; env/product filter input |
+| `host_type` | `"injecto"` \| `"general"` | Host type filter (derived from injecto facts: `present` or `injecto_version` → injecto; else general). Not a product. |
+| `injecto` | object \| null | Injecto inventory summary when collected |
 | `services` | nested array | Services column (type, key, pid, status, hb, tags) |
 | `status_counters` | `{ live, missing, dead }` | Status + Count columns |
 | `service_count` | number | Count denominator |
@@ -381,9 +383,10 @@ Built client-side from `services/list` today (equivalent to `environments/list`)
 |--------|---------|----------|
 | Environment chips | `localStorage` | Single-click = one env; Ctrl/Cmd+click = multi-select |
 | Product chips | `localStorage` | Same pattern |
+| Host type chips | Hosts toolbar / view filters | Hosts page only (next to search/status): `injecto` \| `general` from `host_type` |
 | "all" | default | Empty selection = show all |
 
-Filters apply to all three tabs consistently.
+Environment and Product apply on Hosts and Services. Host type lives on the Hosts toolbar only (not the global header).
 
 ---
 

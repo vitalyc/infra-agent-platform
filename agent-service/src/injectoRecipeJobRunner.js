@@ -113,6 +113,8 @@ async function runInjectoRecipeJob(opts) {
 
   const t0 = Date.now();
   const stepResults = [];
+  /** @type {Map<string, string>} sha256 -> extractRoot */
+  const extractBySha = new Map();
 
   for (let i = 0; i < enabledSteps.length; i++) {
     const step = enabledSteps[i];
@@ -135,6 +137,12 @@ async function runInjectoRecipeJob(opts) {
 
     try {
       if (op === "package_command") {
+        const artifact =
+          step.package && step.package.artifact && typeof step.package.artifact === "object"
+            ? step.package.artifact
+            : {};
+        const sha = String(artifact.sha256 || "").toLowerCase().trim();
+        const reuseExtractRoot = sha && extractBySha.has(sha) ? extractBySha.get(sha) : null;
         const stepJob = {
           job_id: jobId,
           type: "package_command",
@@ -147,6 +155,7 @@ async function runInjectoRecipeJob(opts) {
               : step.entry && Array.isArray(step.entry.argv_extra)
                 ? step.entry.argv_extra.map(String)
                 : [],
+            run: step.entry && step.entry.run === false ? false : true,
           },
           policy: { require_user_approval: false },
           timeout_seconds: step.timeout_seconds != null ? Number(step.timeout_seconds) : job.timeout_seconds,
@@ -162,7 +171,11 @@ async function runInjectoRecipeJob(opts) {
           workDir,
           skipUserApproval: true,
           skipTerminalResult: true,
+          reuseExtractRoot,
         });
+        if (result && result.extractRoot && sha) {
+          extractBySha.set(sha, result.extractRoot);
+        }
         if (result && (result.failed || result.user_rejected || (result.exitCode != null && result.exitCode !== 0))) {
           stepResults.push({ step_id: stepId, ok: false, result });
           await postJson(

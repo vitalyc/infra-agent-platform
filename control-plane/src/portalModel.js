@@ -166,6 +166,13 @@ function hostEnvironments(rec) {
   return hostEnvironmentsFromTags(effectiveHostTags(rec));
 }
 
+/** Host workload class from injecto facts — not a product. */
+function deriveHostType(injecto) {
+  if (!injecto || typeof injecto !== "object") return "general";
+  if (injecto.present || injecto.injecto_version) return "injecto";
+  return "general";
+}
+
 function buildHostListItem(rec, opts) {
   const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
   const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
@@ -174,6 +181,18 @@ function buildHostListItem(rec, opts) {
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
   const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
   const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  const injectoSummary = injecto
+    ? {
+        present: Boolean(injecto.present),
+        injecto_version: injecto.injecto_version || null,
+        medialook_version: injecto.medialook_version || null,
+        medialook_plugin: injecto.medialook_plugin || null,
+        bluefish_mode: injecto.bluefish_mode || null,
+        bluefish_version: injecto.bluefish_version || null,
+        nvidia_gpu_count: nvidia.length,
+        collected_at: injecto.collected_at || null,
+      }
+    : null;
 
   return {
     agent_id: rec.agent_id,
@@ -186,18 +205,8 @@ function buildHostListItem(rec, opts) {
     gpu: nvidia.length
       ? { count: nvidia.length, labels: nvidia.slice(0, 4) }
       : null,
-    injecto: injecto
-      ? {
-          present: Boolean(injecto.present),
-          injecto_version: injecto.injecto_version || null,
-          medialook_version: injecto.medialook_version || null,
-          medialook_plugin: injecto.medialook_plugin || null,
-          bluefish_mode: injecto.bluefish_mode || null,
-          bluefish_version: injecto.bluefish_version || null,
-          nvidia_gpu_count: nvidia.length,
-          collected_at: injecto.collected_at || null,
-        }
-      : null,
+    injecto: injectoSummary,
+    host_type: deriveHostType(injectoSummary),
     service_counts: serviceCounts(effectiveServices),
     alert_counts: metricEpisodes.alertCounts(rec.metric_events, nowMs),
     products: hostProducts(rec),
@@ -313,4 +322,5 @@ module.exports = {
   sharedPidSetForHost,
   hostProducts,
   hostEnvironments,
+  deriveHostType,
 };

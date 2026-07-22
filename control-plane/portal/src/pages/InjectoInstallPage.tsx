@@ -15,6 +15,7 @@ import {
   type PackageCommandOption,
 } from "../lib/packageJob";
 import { usePageTitle } from "../lib/pageTitle";
+import { isInjectoHost } from "../lib/hostInventory";
 import { cn } from "../lib/statusUi";
 
 const PRESETS = [
@@ -40,12 +41,13 @@ const BF_MODES = [
   { label: "FIFO", fifo: 1 },
 ];
 
-/** Legacy C# Installator Install() args. */
+/** Legacy C# Installator Install() args — only for InjectoSetup. */
 const INSTALLATOR_SILENT_ARGS = ["/SILENT", "/NORESTART"];
 
 type StepKind =
-  | "installator_version"
-  | "installator_patch"
+  | "installator_download"
+  | "installator_install"
+  | "installator_run"
   | "package"
   | "registry_ai"
   | "registry_preset"
@@ -61,33 +63,22 @@ type StepRow = {
 };
 
 const DEFAULT_STEPS: StepRow[] = [
-  {
-    id: "download_install",
-    title: "Download / Install (package command)",
-    enabled: true,
-    kind: "installator_version",
-    option: "",
-  },
+  { id: "download", title: "Download", enabled: true, kind: "installator_download", option: "" },
+  { id: "install", title: "Install (InjectoSetup)", enabled: false, kind: "installator_install", option: "" },
   { id: "rename", title: "Rename current version", enabled: false, kind: "package", option: "" },
-  { id: "patch", title: "Patch", enabled: false, kind: "installator_patch", option: "" },
+  { id: "run", title: "Run", enabled: false, kind: "installator_run", option: "" },
   { id: "ai_mode", title: "Segmento / Injecto Mode", enabled: false, kind: "registry_ai", option: "None" },
   { id: "preset", title: "Preset", enabled: false, kind: "registry_preset", option: PRESETS[0] },
   { id: "ml_plugin", title: "ML Plugin", enabled: false, kind: "package_ml", option: ML_PLUGINS[1] },
   { id: "bf_mode", title: "BF Mode", enabled: true, kind: "registry_bf", option: "FrameStore" },
 ];
 
-/** Mirror C# Table_CellValueChanged patch filter. */
-function isPatchExeCandidate(fileName: string): boolean {
+/** Run combo: exe/bat/cmd; Install owns InjectoSetup*; skip txt. */
+function isRunnableCandidate(fileName: string): boolean {
   const name = String(fileName || "");
-  if (!name || name.includes("InjectoSetup") || name.includes(".txt")) return false;
-  return name.toLowerCase().endsWith(".exe");
-}
-
-function isInjectoHost(h: HostListItem): boolean {
-  if (h.injecto?.present || h.injecto?.injecto_version) return true;
-  const tags = h.tags || {};
-  const product = String(tags.product || tags.AGENT_TAG_PRODUCT || "").toLowerCase();
-  return product === "injecto" || (h.products || []).some((p) => String(p).toLowerCase() === "injecto");
+  const lower = name.toLowerCase();
+  if (!name || lower.includes("injectosetup") || lower.includes(".txt")) return false;
+  return lower.endsWith(".exe") || lower.endsWith(".bat") || lower.endsWith(".cmd");
 }
 
 function bfRegistryValues(fifo: number): Record<string, number> {
@@ -116,6 +107,8 @@ function buildInstallatorPackageStep(opts: {
   agentId: string;
   version: string;
   entryRelativePath: string;
+  run: boolean;
+  argvExtra?: string[];
   meta: {
     sha256: string;
     size_bytes: number;
@@ -128,11 +121,13 @@ function buildInstallatorPackageStep(opts: {
     opts.meta.artifact_path_suffix_template ||
     `/api/v1/agents/{agent_id}/installator/versions/${encodeURIComponent(opts.version)}/bundle.zip`;
   const url = base + suffix.replace("{agent_id}", encodeURIComponent(opts.agentId));
+  const rel = opts.entryRelativePath || ".";
+  const stem = rel === "." ? "download" : rel.replace(/\.[^.]+$/, "");
   return {
     id: opts.stepId,
     op: "package_command",
     enabled: true,
-    command_ref: `${opts.version}/${opts.entryRelativePath.replace(/\.[^.]+$/, "")}`,
+    command_ref: `${opts.version}/${stem}`,
     package: {
       package_key: opts.version,
       package_version: opts.meta.package_version || null,
@@ -144,9 +139,10 @@ function buildInstallatorPackageStep(opts: {
       },
     },
     entry: {
-      relative_path: opts.entryRelativePath,
-      kind: entryKindFromPath(opts.entryRelativePath),
-      argv_extra: [...INSTALLATOR_SILENT_ARGS],
+      relative_path: rel,
+      kind: opts.run ? entryKindFromPath(rel) : "download_only",
+      run: opts.run,
+      argv_extra: Array.isArray(opts.argvExtra) ? opts.argvExtra : [],
     },
   };
 }
@@ -158,10 +154,10 @@ export function InjectoInstallPage() {
   const [steps, setSteps] = useState<StepRow[]>(DEFAULT_STEPS);
   const [pkgOptions, setPkgOptions] = useState<PackageCommandOption[]>([]);
   const [versions, setVersions] = useState<string[]>([]);
-  const [patchExes, setPatchExes] = useState<string[]>([]);
+  const [runnables, setRunnables] = useState<string[]>([]);
   const [loadingPkgs, setLoadingPkgs] = useState(false);
   const [loadingVersions, setLoadingVersions] = useState(false);
-  const [loadingPatches, setLoadingPatches] = useState(false);
+  const [loadingRunnables, setLoadingRunnables] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -170,7 +166,7 @@ export function InjectoInstallPage() {
   const injectoHosts = useMemo(() => hosts.filter(isInjectoHost), [hosts]);
   const selectedHost = hosts.find((h) => h.agent_id === agentId) || null;
   const hostPlatform = String(selectedHost?.commands_platform || selectedHost?.os_family || "win");
-  const selectedVersion = steps.find((s) => s.id === "download_install")?.option || "";
+  const selectedVersion = steps.find((s) => s.id === "download")?.option || "";
 
   useEffect(() => {
     fetchHosts()
@@ -209,22 +205,22 @@ export function InjectoInstallPage() {
     }
   }, []);
 
-  const loadPatchExesForVersion = useCallback(async (version: string) => {
+  const loadRunnablesForVersion = useCallback(async (version: string) => {
     const v = String(version || "").trim();
     if (!v) {
-      setPatchExes([]);
+      setRunnables([]);
       return;
     }
-    setLoadingPatches(true);
+    setLoadingRunnables(true);
     try {
       const r = await fetchInstallatorVersionFiles(v);
       const files = Array.isArray(r.files) ? r.files : [];
-      setPatchExes(files.filter(isPatchExeCandidate));
+      setRunnables(files.filter(isRunnableCandidate));
     } catch (e) {
-      setPatchExes([]);
+      setRunnables([]);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoadingPatches(false);
+      setLoadingRunnables(false);
     }
   }, []);
 
@@ -237,8 +233,8 @@ export function InjectoInstallPage() {
   }, [reloadVersions]);
 
   useEffect(() => {
-    void loadPatchExesForVersion(selectedVersion);
-  }, [selectedVersion, loadPatchExesForVersion]);
+    void loadRunnablesForVersion(selectedVersion);
+  }, [selectedVersion, loadRunnablesForVersion]);
 
   function updateStep(id: string, patch: Partial<StepRow>) {
     setSteps((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
@@ -247,8 +243,8 @@ export function InjectoInstallPage() {
   function onVersionSelected(version: string) {
     setSteps((prev) =>
       prev.map((s) => {
-        if (s.id === "download_install") return { ...s, option: version };
-        if (s.id === "patch") return { ...s, option: "" };
+        if (s.id === "download") return { ...s, option: version };
+        if (s.id === "run") return { ...s, option: "" };
         return s;
       }),
     );
@@ -278,11 +274,36 @@ export function InjectoInstallPage() {
         return versionMeta;
       }
 
+      const needsVersion =
+        steps.some(
+          (r) =>
+            r.enabled &&
+            (r.kind === "installator_download" ||
+              r.kind === "installator_install" ||
+              r.kind === "installator_run"),
+        );
+      if (needsVersion && !String(selectedVersion || "").trim()) {
+        throw new Error("Select a Download version folder first.");
+      }
+
       for (const row of steps) {
         if (!row.enabled) continue;
-        if (row.kind === "installator_version") {
-          const version = String(row.option || "").trim();
-          if (!version) throw new Error(`Select a version folder for step “${row.title}”.`);
+        if (row.kind === "installator_download") {
+          const version = String(selectedVersion || "").trim();
+          const meta = await ensureVersionMeta(version);
+          outSteps.push(
+            buildInstallatorPackageStep({
+              stepId: row.id,
+              agentId,
+              version,
+              entryRelativePath: ".",
+              run: false,
+              argvExtra: [],
+              meta,
+            }),
+          );
+        } else if (row.kind === "installator_install") {
+          const version = String(selectedVersion || "").trim();
           const meta = await ensureVersionMeta(version);
           outSteps.push(
             buildInstallatorPackageStep({
@@ -290,21 +311,24 @@ export function InjectoInstallPage() {
               agentId,
               version,
               entryRelativePath: "InjectoSetup.exe",
+              run: true,
+              argvExtra: [...INSTALLATOR_SILENT_ARGS],
               meta,
             }),
           );
-        } else if (row.kind === "installator_patch") {
+        } else if (row.kind === "installator_run") {
           const version = String(selectedVersion || "").trim();
-          const patchExe = String(row.option || "").trim();
-          if (!version) throw new Error("Select a Download / Install version before Patch.");
-          if (!patchExe) throw new Error(`Select a patch exe for step “${row.title}”.`);
+          const runnable = String(row.option || "").trim();
+          if (!runnable) throw new Error(`Select a file to run for step “${row.title}”.`);
           const meta = await ensureVersionMeta(version);
           outSteps.push(
             buildInstallatorPackageStep({
               stepId: row.id,
               agentId,
               version,
-              entryRelativePath: patchExe,
+              entryRelativePath: runnable,
+              run: true,
+              argvExtra: [],
               meta,
             }),
           );
@@ -336,6 +360,7 @@ export function InjectoInstallPage() {
             entry: {
               relative_path: choice.entry_relative_path,
               kind: entryKindFromPath(choice.entry_relative_path),
+              run: true,
             },
           });
         } else if (row.kind === "registry_ai") {
@@ -393,7 +418,7 @@ export function InjectoInstallPage() {
   function refreshAll() {
     void reloadVersions();
     void reloadPackages();
-    if (selectedVersion) void loadPatchExesForVersion(selectedVersion);
+    if (selectedVersion) void loadRunnablesForVersion(selectedVersion);
   }
 
   return (
@@ -402,7 +427,8 @@ export function InjectoInstallPage() {
         <div>
           <h1 className="text-lg font-semibold">Injecto install recipe</h1>
           <p className="text-xs text-muted-foreground mt-1">
-            Portal replacement for the legacy Installator package builder. Local user approves in agent-ui.
+            Download a versions folder, optionally Install InjectoSetup, then Run an exe/bat/cmd. Local user approves in
+            agent-ui.
           </p>
         </div>
         <Link to="/hosts/all" className="text-[11px] font-mono text-muted-foreground hover:text-foreground no-underline">
@@ -466,7 +492,7 @@ export function InjectoInstallPage() {
                 </td>
                 <td className="px-3 py-2 text-foreground">{row.title}</td>
                 <td className="px-3 py-2">
-                  {row.kind === "installator_version" && (
+                  {row.kind === "installator_download" && (
                     <select
                       className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
                       value={row.option}
@@ -483,23 +509,28 @@ export function InjectoInstallPage() {
                       ))}
                     </select>
                   )}
-                  {row.kind === "installator_patch" && (
+                  {row.kind === "installator_install" && (
+                    <span className="text-muted-foreground">
+                      {selectedVersion ? `InjectoSetup.exe from ${selectedVersion}` : "Select version in Download…"}
+                    </span>
+                  )}
+                  {row.kind === "installator_run" && (
                     <select
                       className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
                       value={row.option}
-                      disabled={!selectedVersion || loadingPatches || !patchExes.length}
+                      disabled={!selectedVersion || loadingRunnables || !runnables.length}
                       onChange={(e) => updateStep(row.id, { option: e.target.value })}
                     >
                       <option value="">
                         {!selectedVersion
                           ? "Select version first…"
-                          : loadingPatches
-                            ? "Loading patches…"
-                            : patchExes.length
-                              ? "Select patch…"
-                              : "No patch exes"}
+                          : loadingRunnables
+                            ? "Loading runnables…"
+                            : runnables.length
+                              ? "Select exe/bat/cmd…"
+                              : "No runnables"}
                       </option>
-                      {patchExes.map((f) => (
+                      {runnables.map((f) => (
                         <option key={f} value={f}>
                           {f}
                         </option>
