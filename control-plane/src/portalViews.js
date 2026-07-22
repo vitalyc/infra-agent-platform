@@ -12,28 +12,6 @@ const HOSTS_SEED_PRESETS = {
     expandedRow: { defaultTab: "services" },
     readOnly: true,
   },
-  "renderbox-nodes": {
-    id: "renderbox-nodes",
-    title: "RenderBox Nodes",
-    ownerUserId: "system",
-    pageType: "hosts",
-    filters: { products: ["renderbox"] },
-    columns: ["status", "hostName", "os", "cpu", "mem", "gpu", "services", "lastSeen"],
-    sorting: [{ id: "hostName", desc: false }],
-    expandedRow: { defaultTab: "services" },
-    readOnly: true,
-  },
-  "bb-machines": {
-    id: "bb-machines",
-    title: "BB Machines",
-    ownerUserId: "system",
-    pageType: "hosts",
-    filters: { products: ["renderbox", "highlights"], hostTypes: ["injecto"] },
-    columns: ["status", "hostName", "gpu", "injectoVer", "mediaLook", "blfishMode", "nvidiaCount", "services", "alerts", "lastSeen"],
-    sorting: [{ id: "hostName", desc: false }],
-    expandedRow: { defaultTab: "services" },
-    readOnly: true,
-  },
 };
 
 const HOSTS_COLUMN_IDS = [
