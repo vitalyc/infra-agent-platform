@@ -582,6 +582,7 @@ async function main() {
     intervalMs: logIntervalMs,
     maxUploadBytes: logMaxBytes,
     verbose: logVerbose,
+    agentConsoleLogGlobs: config.AGENT_CONSOLE_LOG_GLOBS,
     uploadViaControlPlane: uploadLogViaControlPlane,
   });
   let logUploadTimer = null;

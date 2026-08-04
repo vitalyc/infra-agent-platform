@@ -72,6 +72,8 @@ module.exports = loadConfig(process.env, {
   LOG_UPLOAD_INTERVAL_MS: t.int().default(60_000),
   LOG_UPLOAD_MAX_BYTES: t.int().default(15 * 1024 * 1024),
   LOG_UPLOAD_VERBOSE: t.bool().default(false),
+  /** Comma-separated file globs for agent PM2 console (out/err). Empty = platform defaults. */
+  AGENT_CONSOLE_LOG_GLOBS: t.string().optional(),
 
   CONTROL_PLANE_LOGS_S3_BUCKET: t.string().optional(),
   AWS_REGION: t.string().default("us-east-1"),
