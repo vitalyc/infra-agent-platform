@@ -6,7 +6,7 @@ const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
-const { Pm2DiscoveryMonitor } = require("./pm2Discovery");
+const { Pm2DiscoveryMonitor, dropSamePidOrphans } = require("./pm2Discovery");
 const { runPackageCommandJob, isProcessAlive } = require("./packageCommandJobRunner");
 const { runPm2ServiceActionJob } = require("./pm2ServiceActionJobRunner");
 const { runServiceConfigUpdateJob } = require("./serviceConfigJobRunner");
@@ -18,8 +18,25 @@ const { CancelSignal } = require("./cancelSignal");
 const { runInjectoRecipeJob } = require("./injectoRecipeJobRunner");
 const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
-const { resolveDiscoveryForInstance, alignDiscoveryTags } = require("./discoveryMeta");
+const { resolveDiscoveryForInstance, alignDiscoveryTags, ensureAppRegisterProvenance } = require("./discoveryMeta");
 const config = require("./config");
+
+function applyAppInventoryAndDropPm2Aliases(store, payload, opts = {}) {
+  const stamped = ensureAppRegisterProvenance(payload, opts);
+  const result = opts.heartbeat ? store.heartbeat(stamped) : store.register(stamped);
+  if (result && result.unknown) return { stamped, result };
+  const pid = stamped.pid != null ? Number(stamped.pid) : null;
+  if (pid && Number.isFinite(pid) && pid > 0) {
+    const snapshot = store.getInventorySnapshot();
+    dropSamePidOrphans(
+      store,
+      snapshot,
+      { service_type: stamped.service_type, instance_key: stamped.instance_key },
+      pid,
+    );
+  }
+  return { stamped, result };
+}
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -1079,14 +1096,14 @@ async function main() {
       if (url.pathname === "/v1/app/register") {
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.register(payload);
+        const { result } = applyAppInventoryAndDropPm2Aliases(store, payload);
         return sendJson(res, 200, result);
       }
 
       if (url.pathname === "/v1/app/heartbeat") {
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.heartbeat(payload);
+        const { result } = applyAppInventoryAndDropPm2Aliases(store, payload, { heartbeat: true });
         if (result && result.unknown) {
           return sendJson(res, 409, { error: "unknown_instance", message: "No active lease for this service instance" });
         }

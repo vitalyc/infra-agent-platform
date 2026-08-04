@@ -68,11 +68,13 @@ function normalizeProcessRow(row) {
     pid: Number(row.ProcessId || row.processId || row.pid || 0),
     name: String(row.Name || row.name || "").trim(),
     executablePath: String(row.ExecutablePath || row.executablePath || "").trim(),
+    commandLine: String(row.CommandLine || row.commandLine || "").trim(),
   };
 }
 
 async function listProcessesWindows() {
-  const script = "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath | ConvertTo-Json -Compress";
+  const script =
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
   const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
     windowsHide: true,
     maxBuffer: 20 * 1024 * 1024,
@@ -84,6 +86,18 @@ async function listProcessesWindows() {
   return rows.map(normalizeProcessRow).filter((x) => x.pid > 0);
 }
 
+/** True when this OS process is the agent itself (must never become a scan inventory row). */
+function isAgentSelfProcess(proc, agentPid = process.pid) {
+  if (!proc) return false;
+  if (Number(proc.pid) === Number(agentPid)) return true;
+  const cmd = String(proc.commandLine || "").toLowerCase();
+  if (!cmd) return false;
+  if (cmd.includes("infra-agent-service")) return true;
+  // Windows install layout / release paths for this agent.
+  if (cmd.includes("\\infra-agent\\") || cmd.includes("/infra-agent/")) return true;
+  return false;
+}
+
 function normalizeDebugLevel(value) {
   const v = String(value || "").trim().toLowerCase();
   if (!v || v === "off" || v === "false" || v === "0" || v === "none") return "off";
@@ -92,11 +106,19 @@ function normalizeDebugLevel(value) {
   return "basic";
 }
 
+/** Exact match, or simple `*` glob (e.g. `augment*.exe`). Pattern is already lowercased. */
+function processNameMatches(procName, pattern) {
+  if (!pattern) return true;
+  if (!pattern.includes("*")) return procName === pattern;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(procName);
+}
+
 function evaluateRule(proc, rule) {
   const reasons = [];
   const procName = String(proc.name || "").toLowerCase();
   const exe = String(proc.executablePath || "").toLowerCase();
-  if (rule.match.process_name && procName !== rule.match.process_name) {
+  if (rule.match.process_name && !processNameMatches(procName, rule.match.process_name)) {
     reasons.push(`process_name_mismatch expected="${rule.match.process_name}" actual="${procName}"`);
   }
   if (rule.match.executable_path_contains && !exe.includes(rule.match.executable_path_contains)) {
@@ -192,11 +214,20 @@ class ProcessDiscoveryMonitor {
 
     for (const rule of this.rules) {
       const candidates = rule.match.process_name
-        ? procs.filter((p) => String(p.name || "").toLowerCase() === rule.match.process_name)
+        ? procs.filter((p) => processNameMatches(String(p.name || "").toLowerCase(), rule.match.process_name))
         : procs;
       const matches = [];
       const rejected = [];
       for (const p of candidates) {
+        if (isAgentSelfProcess(p)) {
+          if (this.debug) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[process-discovery][debug] rule=${rule.rule_id} skip agent self pid=${p.pid} name="${p.name}"`,
+            );
+          }
+          continue;
+        }
         const verdict = evaluateRule(p, rule);
         if (verdict.ok) matches.push(p);
         else rejected.push({ proc: p, reasons: verdict.reasons });
@@ -330,4 +361,10 @@ class ProcessDiscoveryMonitor {
   }
 }
 
-module.exports = { ProcessDiscoveryMonitor };
+module.exports = {
+  ProcessDiscoveryMonitor,
+  isAgentSelfProcess,
+  normalizeProcessRow,
+  processNameMatches,
+  evaluateRule,
+};

@@ -10,19 +10,17 @@ const {
 const { InMemoryInventoryStore } = require("../src/store");
 
 test("defaultAgentConsoleGlobs are platform-specific", () => {
-  assert.deepEqual(defaultAgentConsoleGlobs("win32"), [
-    "C:/infra-agent/shared/logs/out.log",
-    "C:/infra-agent/shared/logs/err.log",
-  ]);
-  assert.deepEqual(defaultAgentConsoleGlobs("linux"), [
-    "/opt/infra-agent/shared/logs/out.log",
-    "/opt/infra-agent/shared/logs/err.log",
-  ]);
+  const win = defaultAgentConsoleGlobs("win32");
+  assert.ok(win.includes("C:/infra-agent/shared/logs/out.log"));
+  assert.ok(win.includes("C:/pm2/home/logs/infra-agent-service-out.log"));
+  const linux = defaultAgentConsoleGlobs("linux");
+  assert.ok(linux.includes("/opt/infra-agent/shared/logs/out.log"));
+  assert.ok(linux.includes("/root/.pm2/logs/infra-agent-service-out.log"));
 });
 
 test("agentConsoleTargets uses defaults when override empty", () => {
   const targets = agentConsoleTargets("", "win32");
-  assert.equal(targets.length, 2);
+  assert.ok(targets.length >= 2);
   assert.equal(targets[0].kind, "file_glob");
   assert.equal(targets[0].value, "C:/infra-agent/shared/logs/out.log");
 });

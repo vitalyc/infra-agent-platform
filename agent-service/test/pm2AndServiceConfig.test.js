@@ -169,6 +169,54 @@ test("resolvePm2InventoryIdentity keeps app_register identity", () => {
   assert.equal(identity.correlated, true);
 });
 
+test("resolvePm2InventoryIdentity keeps agent_integrated app name when pm2 name differs", () => {
+  const correlated = {
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 7664,
+    meta: {
+      tags: {
+        discovery_mode: "app_register",
+        integration: "agent_integrated",
+        pm2_name: "jobber-clips",
+        product: "augmentor",
+        role: "jobber",
+      },
+      discovery: { source: "app_register", pm2_name: "jobber-clips" },
+      install_root: "C:\\ProgramData\\jobber",
+    },
+  };
+  const identity = resolvePm2InventoryIdentity(correlated, {
+    name: "jobber-clips",
+    pid: 7664,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(identity.service_type, "augmentor-jobber");
+  assert.equal(identity.instance_key, "C:\\ProgramData\\jobber");
+  assert.equal(identity.correlated, true);
+  assert.equal(identity.preserveAppDiscovery, true);
+});
+
+test("resolvePm2InventoryIdentity does not re-key app_register to pm2 process name", () => {
+  const correlated = {
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 7664,
+    meta: {
+      tags: { discovery_mode: "app_register", product: "augmentor", role: "jobber" },
+      discovery: { source: "app_register" },
+      install_root: "C:\\ProgramData\\jobber",
+    },
+  };
+  const identity = resolvePm2InventoryIdentity(correlated, {
+    name: "jobber-clips",
+    pid: 7664,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(identity.service_type, "augmentor-jobber");
+  assert.equal(identity.preserveAppDiscovery, true);
+});
+
 test("dropSamePidOrphans keeps app_register row", () => {
   const store = new InMemoryInventoryStore({});
   store.register({
@@ -195,6 +243,121 @@ test("dropSamePidOrphans keeps app_register row", () => {
   const after = store.getInventorySnapshot();
   assert.equal(after.length, 1);
   assert.equal(after[0].service_type, "Jobber");
+});
+
+test("dropSamePidOrphans removes fake pm2 alias tagged agent_integrated", () => {
+  // Reproduces host: jobber-clips (pm2_jlist stamped as app_register) + augmentor-jobber (true app).
+  const store = new InMemoryInventoryStore({});
+  store.register({
+    service_type: "jobber-clips",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 2848,
+    tags: {
+      pm2_name: "jobber-clips",
+      discovery_mode: "app_register",
+      integration: "agent_integrated",
+    },
+    discovery: {
+      source: "app_register",
+      method: "pm2_jlist",
+      by: "agent-service",
+      pm2_name: "jobber-clips",
+    },
+  });
+  store.register({
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 2848,
+    tags: {
+      product: "augmentor",
+      role: "jobber",
+      discovery_mode: "app_register",
+      integration: "agent_integrated",
+    },
+    discovery: {
+      source: "app_register",
+      method: "app_heartbeat",
+      by: "app",
+    },
+  });
+  const snapshot = store.getInventorySnapshot();
+  assert.equal(snapshot.length, 2);
+
+  dropSamePidOrphans(
+    store,
+    snapshot,
+    { service_type: "augmentor-jobber", instance_key: "C:\\ProgramData\\jobber" },
+    2848,
+  );
+
+  const after = store.getInventorySnapshot();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].service_type, "augmentor-jobber");
+});
+
+test("findCorrelatedRecord prefers true app over pm2_jlist alias", () => {
+  const snapshot = [
+    {
+      service_type: "jobber-clips",
+      instance_key: "C:\\ProgramData\\jobber",
+      pid: 2848,
+      meta: {
+        tags: { discovery_mode: "app_register", integration: "agent_integrated", pm2_name: "jobber-clips" },
+        discovery: { source: "app_register", method: "pm2_jlist", by: "agent-service" },
+      },
+    },
+    {
+      service_type: "augmentor-jobber",
+      instance_key: "C:\\ProgramData\\jobber",
+      pid: 2848,
+      meta: {
+        tags: { discovery_mode: "app_register", integration: "agent_integrated" },
+        discovery: { source: "app_register", method: "app_heartbeat", by: "app" },
+      },
+    },
+  ];
+  const hit = findCorrelatedRecord(snapshot, {
+    name: "jobber-clips",
+    pid: 2848,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(hit.service_type, "augmentor-jobber");
+});
+
+test("app register provenance overwrites same-PID pm2 alias", () => {
+  const { ensureAppRegisterProvenance } = require("../src/discoveryMeta");
+  const store = new InMemoryInventoryStore({});
+  store.register({
+    service_type: "jobber-clips",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 2848,
+    tags: { discovery_mode: "pm2", integration: "pm2_only", pm2_name: "jobber-clips" },
+    discovery: { source: "pm2", method: "pm2_jlist", by: "agent-service" },
+    log_targets: [{ kind: "file_glob", value: "C:\\pm2\\home\\logs\\jobber-clips-out.log" }],
+  });
+
+  const stamped = ensureAppRegisterProvenance({
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 2848,
+    version: "0.0.0",
+    tags: { product: "augmentor", role: "jobber" },
+    log_targets: [{ kind: "file_glob", value: "C:\\ProgramData\\jobber\\logs\\*.log" }],
+  });
+  store.register(stamped);
+  dropSamePidOrphans(
+    store,
+    store.getInventorySnapshot(),
+    { service_type: stamped.service_type, instance_key: stamped.instance_key },
+    stamped.pid,
+  );
+
+  const after = store.getInventorySnapshot();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].service_type, "augmentor-jobber");
+  assert.equal(after[0].meta.discovery.by, "app");
+  assert.equal(after[0].meta.tags.integration, "agent_integrated");
+  assert.equal(after[0].meta.log_targets[0].value, "C:\\ProgramData\\jobber\\logs\\*.log");
 });
 
 test("applyServiceOverlay merges environment and log targets", () => {

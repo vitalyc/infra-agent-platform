@@ -18,9 +18,20 @@ const AGENT_CONSOLE_INSTANCE_KEY = "_console_";
 
 function defaultAgentConsoleGlobs(platform = process.platform) {
   if (platform === "win32") {
-    return ["C:/infra-agent/shared/logs/out.log", "C:/infra-agent/shared/logs/err.log"];
+    return [
+      "C:/infra-agent/shared/logs/out.log",
+      "C:/infra-agent/shared/logs/err.log",
+      // Common PM2 home layout when ecosystem out_file is not the deploy shared path.
+      "C:/pm2/home/logs/infra-agent-service-out.log",
+      "C:/pm2/home/logs/infra-agent-service-error.log",
+    ];
   }
-  return ["/opt/infra-agent/shared/logs/out.log", "/opt/infra-agent/shared/logs/err.log"];
+  return [
+    "/opt/infra-agent/shared/logs/out.log",
+    "/opt/infra-agent/shared/logs/err.log",
+    "/root/.pm2/logs/infra-agent-service-out.log",
+    "/root/.pm2/logs/infra-agent-service-error.log",
+  ];
 }
 
 /**

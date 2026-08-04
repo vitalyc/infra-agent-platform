@@ -5,6 +5,8 @@ const {
   alignDiscoveryTags,
   resolveRecordSource,
   correlationPriority,
+  isAppIntegratedRecord,
+  isTrueAppRegister,
   inventoryKey,
 } = require("./discoveryMeta");
 
@@ -77,8 +79,8 @@ function findCorrelatedRecord(snapshot, proc) {
 
 /**
  * Decide inventory identity for a PM2 process.
- * Adopts app_register rows and same-named / cwd-keyed rows. Refuses mismatched
- * service_type that only matched by PID (e.g. scan rule "jobber-tmp" with exe path key).
+ * App native service_type always wins over a different PM2 process name
+ * (e.g. augmentor-jobber vs jobber-clips) for the same PID.
  */
 function resolvePm2InventoryIdentity(correlated, proc) {
   const pm2Name = String(proc.name || "").trim();
@@ -86,52 +88,67 @@ function resolvePm2InventoryIdentity(correlated, proc) {
     service_type: pm2Name,
     instance_key: resolveInstanceKey(proc),
     correlated: false,
+    preserveAppDiscovery: false,
   };
   if (!correlated || !pm2Name) return native;
 
-  if (resolveRecordSource(correlated) === "app_register") {
-    return {
-      service_type: correlated.service_type,
-      instance_key: correlated.instance_key,
-      correlated: true,
-    };
-  }
-
   const want = pm2Name.toLowerCase();
-  if (String(correlated.service_type || "").toLowerCase() === want) {
+  const corrType = String(correlated.service_type || "").trim();
+  const typeMatches = corrType.toLowerCase() === want;
+  const taggedPm2 = resolvePm2NameFromRecord(correlated) === want;
+
+  // App self-register / agent_integrated: never rename to a different PM2 process name.
+  if (isAppIntegratedRecord(correlated)) {
     return {
       service_type: correlated.service_type,
       instance_key: correlated.instance_key,
       correlated: true,
+      preserveAppDiscovery: true,
     };
   }
 
-  const recPm2 = resolvePm2NameFromRecord(correlated);
+  if (typeMatches) {
+    return {
+      service_type: correlated.service_type,
+      instance_key: correlated.instance_key,
+      correlated: true,
+      preserveAppDiscovery: false,
+    };
+  }
+
   const cwdNorm = normalizePath(proc.cwd);
   const recCwd = normalizePath(
     correlated.meta && correlated.meta.install_root ? correlated.meta.install_root : correlated.instance_key,
   );
   // Name+cwd hit only counts when instance_key is the app cwd (not a scan exe path).
-  if (recPm2 === want && recCwd === cwdNorm && normalizePath(correlated.instance_key) === cwdNorm) {
+  if (taggedPm2 && recCwd === cwdNorm && normalizePath(correlated.instance_key) === cwdNorm) {
     return {
       service_type: correlated.service_type,
       instance_key: correlated.instance_key,
       correlated: true,
+      preserveAppDiscovery: false,
     };
   }
 
   return native;
 }
 
-/** Drop other inventory rows for the same OS PID (scan/pm2 duplicates only). */
+/**
+ * Drop other inventory rows for the same OS PID.
+ * Never drop a true app self-register in favor of a PM2 alias. Do drop stale
+ * PM2 rows even when falsely tagged agent_integrated / app_register.
+ */
 function dropSamePidOrphans(store, snapshot, kept, pid) {
   if (!store || !pid || !kept) return;
   const keptKey = inventoryKey(kept.service_type, kept.instance_key);
+  const keptRec =
+    snapshot.find((r) => inventoryKey(r.service_type, r.instance_key) === keptKey) || kept;
+  const keptIsTrueApp = isTrueAppRegister(keptRec);
   for (const rec of snapshot) {
     if (rec.pid !== pid) continue;
     if (inventoryKey(rec.service_type, rec.instance_key) === keptKey) continue;
-    const source = resolveRecordSource(rec);
-    if (source !== "process_scan" && source !== "pm2") continue;
+    // Protect real app rows if PM2 is still managing under a different key.
+    if (isTrueAppRegister(rec) && !keptIsTrueApp) continue;
     store.unregister({
       service_type: rec.service_type,
       instance_key: rec.instance_key,
@@ -222,62 +239,117 @@ class Pm2DiscoveryMonitor {
 
       const prevMeta = identity.correlated && correlated && correlated.meta ? correlated.meta : {};
       const prevTags = prevMeta.tags && typeof prevMeta.tags === "object" ? prevMeta.tags : {};
-      const integration = identity.correlated ? "agent_integrated" : "pm2_only";
+      // Only agent_integrated when adopting a true app register — not when PM2
+      // re-touches its own row (that falsely blocked same-PID orphan drops).
+      const integration =
+        identity.preserveAppDiscovery || (identity.correlated && isTrueAppRegister(correlated))
+          ? "agent_integrated"
+          : "pm2_only";
       const logTargetsFromPm2 = pm2LogTargets(proc);
 
-      const discovery = buildDiscovery({
-        tags: { discovery_mode: "pm2", pm2_name: pm2Name },
-        installRoot: proc.cwd,
-        instanceKey,
-        agentId: this.agentId,
-        cwd: proc.cwd,
-        pm2Name,
-        pmId: proc.pm_id,
-        observedAt: nowIso,
-        raw: {
-          source: "pm2",
-          method: "pm2_jlist",
-          by: "agent-service",
-        },
-      });
+      // When adopting an app-registered row, keep discovery.source=app_register so the
+      // next tick still prefers the app identity (pm2 name may differ, e.g. jobber-clips).
+      const discovery = identity.preserveAppDiscovery
+        ? buildDiscovery({
+            tags: { ...prevTags, discovery_mode: "app_register", pm2_name: pm2Name, integration },
+            installRoot: prevMeta.install_root || proc.cwd,
+            instanceKey,
+            agentId: this.agentId,
+            cwd: proc.cwd,
+            pm2Name,
+            pmId: proc.pm_id,
+            observedAt: nowIso,
+            raw: {
+              ...(prevMeta.discovery && typeof prevMeta.discovery === "object" ? prevMeta.discovery : {}),
+              source: "app_register",
+              method:
+                (prevMeta.discovery && prevMeta.discovery.method) || "app_heartbeat",
+              by: (prevMeta.discovery && prevMeta.discovery.by) || "app",
+              pm2_name: pm2Name,
+              pm_id: proc.pm_id,
+            },
+          })
+        : buildDiscovery({
+            tags: { discovery_mode: "pm2", pm2_name: pm2Name },
+            installRoot: proc.cwd,
+            instanceKey,
+            agentId: this.agentId,
+            cwd: proc.cwd,
+            pm2Name,
+            pmId: proc.pm_id,
+            observedAt: nowIso,
+            raw: {
+              source: "pm2",
+              method: "pm2_jlist",
+              by: "agent-service",
+            },
+          });
       const tags = alignDiscoveryTags(
         {
           ...prevTags,
           pm2_name: pm2Name,
-          discovery_mode: "pm2",
+          discovery_mode: identity.preserveAppDiscovery ? "app_register" : "pm2",
           integration,
         },
         discovery,
       );
 
-      const payload = {
-        service_type: serviceType,
-        instance_key: instanceKey,
-        pid: proc.pid,
-        version: prevMeta.version || proc.version || null,
-        tags,
-        group: prevMeta.group,
-        links: prevMeta.links,
-        install_root: proc.cwd,
-        config_roots: Array.isArray(prevMeta.config_roots) ? prevMeta.config_roots : [],
-        config_files: Array.isArray(prevMeta.config_files) ? prevMeta.config_files : [],
-        log_targets: Array.isArray(prevMeta.log_targets) && prevMeta.log_targets.length > 0
-          ? prevMeta.log_targets
-          : logTargetsFromPm2,
-        safe_config: prevMeta.safe_config,
-        meta: prevMeta.meta,
-        health: {
-          status: String(proc.status || "").toLowerCase() === "online" ? "ok" : "warn",
-          reason: `pm2 status=${proc.status || "unknown"}`,
-          observed_at: nowIso,
-        },
-        counters: {
-          ...(prevMeta.counters && typeof prevMeta.counters === "object" ? prevMeta.counters : {}),
-          ...buildPm2Counters(proc),
-        },
-        discovery,
-        _pm2_log_targets: logTargetsFromPm2,
-      };
+      // App-integrated rows: keep app payload as base; PM2 only enriches pid/health/counters/pm2_name.
+      // Pure PM2 rows: PM2 owns the identity and log paths.
+      const payload = identity.preserveAppDiscovery
+        ? {
+            ...prevMeta,
+            service_type: serviceType,
+            instance_key: instanceKey,
+            pid: proc.pid != null ? proc.pid : prevMeta.pid,
+            version: prevMeta.version != null ? prevMeta.version : proc.version || null,
+            tags,
+            install_root: prevMeta.install_root || proc.cwd,
+            log_targets:
+              Array.isArray(prevMeta.log_targets) && prevMeta.log_targets.length > 0
+                ? prevMeta.log_targets
+                : logTargetsFromPm2,
+            health: {
+              status: String(proc.status || "").toLowerCase() === "online" ? "ok" : "warn",
+              reason: `pm2 status=${proc.status || "unknown"}`,
+              observed_at: nowIso,
+            },
+            counters: {
+              ...(prevMeta.counters && typeof prevMeta.counters === "object" ? prevMeta.counters : {}),
+              ...buildPm2Counters(proc),
+            },
+            discovery,
+            _pm2_log_targets: logTargetsFromPm2,
+          }
+        : {
+            service_type: serviceType,
+            instance_key: instanceKey,
+            pid: proc.pid,
+            version: prevMeta.version || proc.version || null,
+            tags,
+            group: prevMeta.group,
+            links: prevMeta.links,
+            install_root: proc.cwd,
+            config_roots: Array.isArray(prevMeta.config_roots) ? prevMeta.config_roots : [],
+            config_files: Array.isArray(prevMeta.config_files) ? prevMeta.config_files : [],
+            log_targets:
+              Array.isArray(prevMeta.log_targets) && prevMeta.log_targets.length > 0
+                ? prevMeta.log_targets
+                : logTargetsFromPm2,
+            safe_config: prevMeta.safe_config,
+            meta: prevMeta.meta,
+            health: {
+              status: String(proc.status || "").toLowerCase() === "online" ? "ok" : "warn",
+              reason: `pm2 status=${proc.status || "unknown"}`,
+              observed_at: nowIso,
+            },
+            counters: {
+              ...(prevMeta.counters && typeof prevMeta.counters === "object" ? prevMeta.counters : {}),
+              ...buildPm2Counters(proc),
+            },
+            discovery,
+            _pm2_log_targets: logTargetsFromPm2,
+          };
 
       this.store.register(payload);
       dropSamePidOrphans(

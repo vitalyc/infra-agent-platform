@@ -31,6 +31,7 @@ const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
+const { resolveLogViewIdentity } = require("./agentConsoleLogs");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
 async function resolveCommandsCatalogContext(store, catalog, reqUrl) {
@@ -3288,11 +3289,11 @@ async function main() {
         const instanceKey = q.get("instance_key") || "";
         if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
 
-        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
-        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+        const identity = resolveLogViewIdentity(store, agentId, serviceType, instanceKey);
+        if (!identity) return sendJson(res, 404, { error: "unknown_service_instance" });
 
-        const canonType = svc.service_type || serviceType;
-        const canonKey = svc.instance_key != null ? svc.instance_key : instanceKey;
+        const canonType = identity.canonType;
+        const canonKey = identity.canonKey;
         const instanceKeySlashNorm = String(canonKey).replace(/\\/g, "/");
         const instanceKeyCandidates = [String(canonKey)];
         if (instanceKeySlashNorm !== String(canonKey)) instanceKeyCandidates.push(instanceKeySlashNorm);
@@ -3394,11 +3395,11 @@ async function main() {
         file = path.basename(file.trim());
         if (!file || file === "." || file === "..") return sendJson(res, 400, { error: "file_required" });
 
-        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
-        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+        const identity = resolveLogViewIdentity(store, agentId, serviceType, instanceKey);
+        if (!identity) return sendJson(res, 404, { error: "unknown_service_instance" });
 
-        const canonType = svc.service_type || serviceType;
-        const canonKey = svc.instance_key != null ? svc.instance_key : instanceKey;
+        const canonType = identity.canonType;
+        const canonKey = identity.canonKey;
         const instanceKeySlashNorm = String(canonKey).replace(/\\/g, "/");
         const instanceKeyForKey = [String(canonKey)];
         if (instanceKeySlashNorm !== String(canonKey)) instanceKeyForKey.push(instanceKeySlashNorm);
