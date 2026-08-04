@@ -56,6 +56,9 @@ function createDiskCommandsCatalog(commandsRoot) {
         zipPath: resolved.zipPath,
       };
     },
+    invalidateIndex() {
+      // Disk catalog has no index cache.
+    },
   };
 }
 
@@ -276,6 +279,10 @@ function createS3CommandsCatalog({ s3Client, bucket, prefix, region, cacheMs }) 
         commands_dir: describeDir(entry.platform || platformKey),
         s3Key: entry.s3Key,
       };
+    },
+    invalidateIndex() {
+      indexCache = null;
+      indexPromise = null;
     },
   };
 }

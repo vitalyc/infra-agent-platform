@@ -6,6 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "dev": "node --watch --watch-preserve-output src/server.js",
     "pm2:start": "pm2 start ecosystem.config.cjs --only infra-agent-service",
     "pm2:stop": "pm2 delete infra-agent-service",
     "pm2:restart": "pm2 restart infra-agent-service",

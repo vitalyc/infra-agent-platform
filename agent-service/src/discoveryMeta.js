@@ -136,9 +136,36 @@ function resolveDiscoveryForInstance(meta, instanceKey, agentId) {
   });
 }
 
+/** Discovery source for an inventory snapshot row. */
+function resolveRecordSource(rec) {
+  const meta = rec && rec.meta && typeof rec.meta === "object" ? rec.meta : {};
+  const tags = meta.tags && typeof meta.tags === "object" ? meta.tags : {};
+  const discovery = meta.discovery && typeof meta.discovery === "object" ? meta.discovery : {};
+  return inferSource(discovery, tags);
+}
+
+/**
+ * Prefer richer provenance when the same OS PID appears under multiple keys.
+ * Lower number = preferred. process_scan is last: PM2 should keep its own
+ * identity and drop the scan duplicate rather than rename to the rule name.
+ */
+function correlationPriority(rec) {
+  const source = resolveRecordSource(rec);
+  if (source === "app_register") return 0;
+  if (source === "pm2") return 1;
+  return 2;
+}
+
+function inventoryKey(serviceType, instanceKey) {
+  return `${serviceType}::${String(instanceKey || "").toLowerCase()}`;
+}
+
 module.exports = {
   buildDiscovery,
   alignDiscoveryTags,
   resolveDiscoveryForInstance,
   inferSource,
+  resolveRecordSource,
+  correlationPriority,
+  inventoryKey,
 };

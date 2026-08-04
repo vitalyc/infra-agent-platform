@@ -1,15 +1,46 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   createInjectoRecipeJob,
   fetchHosts,
-  fetchInstallatorVersionArtifactMeta,
+  fetchInstallatorModels,
   fetchInstallatorVersionFiles,
   fetchInstallatorVersions,
+  fetchScriptUploads,
+  publishScriptUpload,
+  uploadScriptFile,
   type HostListItem,
+  type ScriptUploadMeta,
 } from "../api/client";
 import {
-  entryKindFromPath,
+  AI_MODES,
+  BF_MODES,
+  COMMAND_PALETTE,
+  PRESETS,
+  availableRunSourcesBefore,
+  collectTmpUploadIds,
+  createFlowStep,
+  downloadedCustomsBefore,
+  downloadedPackagesBefore,
+  downloadedVersionsBefore,
+  isRunnableCandidate,
+  stepUsesDownloadedVersion,
+  type CommandKind,
+  type DownloadSource,
+  type FlowStep,
+  type FlowStepParams,
+  type RunSource,
+} from "../lib/injectoCommandCatalog";
+import { compileFlow } from "../lib/injectoRecipeCompile";
+import {
+  buildScriptDocument,
+  downloadScriptJson,
+  loadScriptDraft,
+  readScriptFile,
+  rewriteUploadToPackage,
+  saveScriptDraft,
+} from "../lib/injectoScriptIo";
+import {
   formatPackageCommandOptionLabel,
   loadPackageCommandOptions,
   type PackageCommandOption,
@@ -18,162 +49,752 @@ import { usePageTitle } from "../lib/pageTitle";
 import { isInjectoHost } from "../lib/hostInventory";
 import { cn } from "../lib/statusUi";
 
-const PRESETS = [
-  "Basketball NBA (3D)",
-  "Basketball WNBA (3D)",
-  "Soccer MLS (3D)",
-  "Football NFL (3D)",
-  "Tennis ATP (3D)",
-  "Hockey (2D)",
-  "Basketball (2D)",
-];
+const selectClass = "w-full bg-muted/30 border border-border/50 rounded px-2 py-1 text-xs font-mono";
+const btnGhost =
+  "px-2 py-1 text-[11px] font-mono rounded border border-border bg-muted/30 text-muted-foreground hover:text-foreground disabled:opacity-40";
 
-const AI_MODES = [
-  { label: "None", value: 0 },
-  { label: "Single Machine", value: 1 },
-  { label: "2Box Segmento", value: 2 },
-  { label: "2Box Injecto", value: 3 },
-];
-
-const ML_PLUGINS = ["1.7.0.51", "2.7.3.5"];
-const BF_MODES = [
-  { label: "FrameStore", fifo: 0 },
-  { label: "FIFO", fifo: 1 },
-];
-
-/** Legacy C# Installator Install() args — only for InjectoSetup. */
-const INSTALLATOR_SILENT_ARGS = ["/SILENT", "/NORESTART"];
-
-type StepKind =
-  | "installator_download"
-  | "installator_install"
-  | "installator_run"
-  | "package"
-  | "registry_ai"
-  | "registry_preset"
-  | "registry_bf"
-  | "package_ml";
-
-type StepRow = {
-  id: string;
-  title: string;
-  enabled: boolean;
-  kind: StepKind;
-  option: string;
-};
-
-const DEFAULT_STEPS: StepRow[] = [
-  { id: "download", title: "Download", enabled: true, kind: "installator_download", option: "" },
-  { id: "install", title: "Install (InjectoSetup)", enabled: false, kind: "installator_install", option: "" },
-  { id: "rename", title: "Rename current version", enabled: false, kind: "package", option: "" },
-  { id: "run", title: "Run", enabled: false, kind: "installator_run", option: "" },
-  { id: "ai_mode", title: "Segmento / Injecto Mode", enabled: false, kind: "registry_ai", option: "None" },
-  { id: "preset", title: "Preset", enabled: false, kind: "registry_preset", option: PRESETS[0] },
-  { id: "ml_plugin", title: "ML Plugin", enabled: false, kind: "package_ml", option: ML_PLUGINS[1] },
-  { id: "bf_mode", title: "BF Mode", enabled: true, kind: "registry_bf", option: "FrameStore" },
-];
-
-/** Run combo: exe/bat/cmd; Install owns InjectoSetup*; skip txt. */
-function isRunnableCandidate(fileName: string): boolean {
-  const name = String(fileName || "");
-  const lower = name.toLowerCase();
-  if (!name || lower.includes("injectosetup") || lower.includes(".txt")) return false;
-  return lower.endsWith(".exe") || lower.endsWith(".bat") || lower.endsWith(".cmd");
+function moveStep(steps: FlowStep[], id: string, dir: -1 | 1): FlowStep[] {
+  const i = steps.findIndex((s) => s.id === id);
+  if (i < 0) return steps;
+  const j = i + dir;
+  if (j < 0 || j >= steps.length) return steps;
+  const next = steps.slice();
+  const tmp = next[i];
+  next[i] = next[j];
+  next[j] = tmp;
+  return next;
 }
 
-function bfRegistryValues(fifo: number): Record<string, number> {
-  if (fifo === 1) {
-    return {
-      UseBFFifo: 1,
-      BFOutputBuffers: 10,
-      MLInputBuffers2: 6,
-      renderer_mode: 0,
-      "input.buffers": 6,
-      "output.buffers": 10,
-    };
-  }
-  return {
-    UseBFFifo: 0,
-    BFOutputBuffers: 1,
-    MLInputBuffers2: 1,
-    renderer_mode: 1,
-    "input.buffers": 1,
-    "output.buffers": 1,
-  };
+function VersionSelect(props: {
+  value: string;
+  versions: string[];
+  loading?: boolean;
+  emptyLabel?: string;
+  onChange: (v: string) => void;
+}) {
+  const empty =
+    props.emptyLabel ||
+    (props.loading ? "Loading versions…" : props.versions.length ? "Select version…" : "No versions");
+  return (
+    <select
+      className={selectClass}
+      value={props.value}
+      disabled={Boolean(props.loading) || !props.versions.length}
+      onChange={(e) => props.onChange(e.target.value)}
+    >
+      <option value="">{empty}</option>
+      {props.versions.map((v) => (
+        <option key={v} value={v}>
+          {v}
+        </option>
+      ))}
+    </select>
+  );
 }
 
-function buildInstallatorPackageStep(opts: {
-  stepId: string;
-  agentId: string;
+function FileSelect(props: {
+  value: string;
+  files: string[];
+  loading: boolean;
   version: string;
-  entryRelativePath: string;
-  run: boolean;
-  argvExtra?: string[];
-  meta: {
-    sha256: string;
-    size_bytes: number;
-    package_version?: string | null;
-    artifact_path_suffix_template: string;
-  };
-}): Record<string, unknown> {
-  const base = window.location.origin;
-  const suffix =
-    opts.meta.artifact_path_suffix_template ||
-    `/api/v1/agents/{agent_id}/installator/versions/${encodeURIComponent(opts.version)}/bundle.zip`;
-  const url = base + suffix.replace("{agent_id}", encodeURIComponent(opts.agentId));
-  const rel = opts.entryRelativePath || ".";
-  const stem = rel === "." ? "download" : rel.replace(/\.[^.]+$/, "");
-  return {
-    id: opts.stepId,
-    op: "package_command",
-    enabled: true,
-    command_ref: `${opts.version}/${stem}`,
-    package: {
-      package_key: opts.version,
-      package_version: opts.meta.package_version || null,
-      artifact: {
-        kind: "zip",
-        url,
-        sha256: opts.meta.sha256,
-        size_bytes: opts.meta.size_bytes,
-      },
-    },
-    entry: {
-      relative_path: rel,
-      kind: opts.run ? entryKindFromPath(rel) : "download_only",
-      run: opts.run,
-      argv_extra: Array.isArray(opts.argvExtra) ? opts.argvExtra : [],
-    },
-  };
+  onChange: (v: string) => void;
+}) {
+  return (
+    <select
+      className={selectClass}
+      value={props.value}
+      disabled={!props.version || props.loading || !props.files.length}
+      onChange={(e) => props.onChange(e.target.value)}
+    >
+      <option value="">
+        {!props.version
+          ? "Select version first…"
+          : props.loading
+            ? "Loading files…"
+            : props.files.length
+              ? "Select exe/bat/cmd…"
+              : "No runnables"}
+      </option>
+      {props.files.map((f) => (
+        <option key={f} value={f}>
+          {f}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function PackageSelect(props: {
+  value: string;
+  options: PackageCommandOption[];
+  loading: boolean;
+  onChange: (v: string) => void;
+  hintKeys?: readonly string[];
+}) {
+  const sorted = useMemo(() => {
+    const opts = props.options.slice();
+    if (!props.hintKeys?.length) return opts;
+    const hints = new Set(props.hintKeys.map(String));
+    opts.sort((a, b) => {
+      const ah = hints.has(a.package_key) || hints.has(a.command_ref) ? 0 : 1;
+      const bh = hints.has(b.package_key) || hints.has(b.command_ref) ? 0 : 1;
+      return ah - bh;
+    });
+    return opts;
+  }, [props.options, props.hintKeys]);
+
+  return (
+    <select
+      className={selectClass}
+      value={props.value}
+      disabled={props.loading || !sorted.length}
+      onChange={(e) => props.onChange(e.target.value)}
+    >
+      <option value="">{props.loading ? "Loading packages…" : "Select command…"}</option>
+      {sorted.map((o) => (
+        <option key={o.command_ref} value={o.command_ref}>
+          {formatPackageCommandOptionLabel(o)}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function PackageKeySelect(props: {
+  value: string;
+  options: PackageCommandOption[];
+  loading: boolean;
+  allowedKeys?: string[];
+  emptyLabel?: string;
+  onChange: (packageKey: string) => void;
+}) {
+  const keys = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const o of props.options) {
+      const k = o.package_key;
+      if (!k || seen.has(k)) continue;
+      if (props.allowedKeys && !props.allowedKeys.includes(k) && !props.allowedKeys.includes(o.command_ref)) {
+        continue;
+      }
+      seen.add(k);
+      out.push(k);
+    }
+    return out.sort();
+  }, [props.options, props.allowedKeys]);
+
+  return (
+    <select
+      className={selectClass}
+      value={props.value}
+      disabled={props.loading || !keys.length}
+      onChange={(e) => props.onChange(e.target.value)}
+    >
+      <option value="">
+        {props.emptyLabel || (props.loading ? "Loading packages…" : keys.length ? "Select package…" : "No packages")}
+      </option>
+      {keys.map((k) => (
+        <option key={k} value={k}>
+          {k}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function StepParamsEditor(props: {
+  step: FlowStep;
+  stepIndex: number;
+  steps: FlowStep[];
+  catalogVersions: string[];
+  loadingCatalogVersions: boolean;
+  catalogModels: string[];
+  loadingCatalogModels: boolean;
+  downloadedVersions: string[];
+  pkgOptions: PackageCommandOption[];
+  loadingPkgs: boolean;
+  runnablesByVersion: Record<string, string[]>;
+  loadingRunnables: Record<string, boolean>;
+  ensureRunnables: (version: string) => void;
+  scriptUploads: ScriptUploadMeta[];
+  loadingUploads: boolean;
+  onRefreshUploads: () => void;
+  onPatch: (patch: Partial<FlowStepParams>) => void;
+}) {
+  const { step, onPatch, ensureRunnables, downloadedVersions } = props;
+  const p = step.params;
+  const version = String(p.version || "");
+  const model = String(p.model || "");
+  const files = props.runnablesByVersion[version] || [];
+  const loadingFiles = Boolean(props.loadingRunnables[version]);
+  const downloadedEmptyLabel = downloadedVersions.length
+    ? "Select downloaded version…"
+    : "Add Download (version) above…";
+  const customFileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    const needsFiles =
+      Boolean(version) && step.kind === "run" && (p.source || "version") === "version";
+    if (needsFiles) ensureRunnables(version);
+  }, [version, step.kind, p.source, ensureRunnables]);
+
+  useEffect(() => {
+    if (step.kind !== "run") return;
+    const available = availableRunSourcesBefore(props.steps, props.stepIndex);
+    const ids = new Set(available.map((a) => a.source));
+    const cur = p.source;
+    if (cur && ids.has(cur)) return;
+    if (available.length === 1) {
+      onPatch({ source: available[0].source });
+    } else if (cur && !ids.has(cur)) {
+      onPatch({
+        source: undefined,
+        version: "",
+        file: "",
+        packageRef: "",
+        uploadId: "",
+        entry: "",
+      });
+    }
+  }, [step.kind, props.steps, props.stepIndex, p.source, onPatch]);
+
+  function applyUploadMeta(meta: ScriptUploadMeta) {
+    const entry =
+      meta.entries?.length === 1
+        ? meta.entries[0].entry_relative_path
+        : String(p.entry || "");
+    onPatch({
+      downloadSource: "custom",
+      uploadId: meta.upload_id,
+      uploadFilename: meta.filename,
+      uploadSha256: meta.sha256,
+      uploadSizeBytes: meta.size_bytes,
+      entry,
+      file: entry,
+      version: "",
+      packageRef: "",
+    });
+  }
+
+  async function handleLocalUpload(file: File | null) {
+    if (!file) return;
+    setUploading(true);
+    try {
+      const meta = await uploadScriptFile(file);
+      applyUploadMeta(meta);
+      props.onRefreshUploads();
+    } catch (e) {
+      console.error(e);
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUploading(false);
+      if (customFileRef.current) customFileRef.current.value = "";
+    }
+  }
+
+  if (step.kind === "download") {
+    const src: DownloadSource =
+      p.downloadSource === "package" ||
+      p.downloadSource === "custom" ||
+      p.downloadSource === "model"
+        ? p.downloadSource
+        : "version";
+    const selectedUpload = props.scriptUploads.find((u) => u.upload_id === p.uploadId);
+    const entryOptions =
+      selectedUpload?.entries?.map((e) => e.entry_relative_path) ||
+      (p.entry ? [String(p.entry)] : []);
+
+    return (
+      <div className="space-y-2">
+        <div className="space-y-1">
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Source</span>
+          <select
+            className={selectClass}
+            value={src}
+            onChange={(e) => {
+              const next = e.target.value as DownloadSource;
+              onPatch({
+                downloadSource: next,
+                version: "",
+                model: "",
+                packageRef: "",
+                uploadId: "",
+                uploadFilename: "",
+                uploadSha256: "",
+                uploadSizeBytes: undefined,
+                entry: "",
+                file: "",
+              });
+            }}
+          >
+            <option value="version">Installator version</option>
+            <option value="package">Catalog package</option>
+            <option value="model">Model</option>
+            <option value="custom">Custom User File</option>
+          </select>
+        </div>
+
+        {src === "version" ? (
+          <div className="space-y-1">
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Version</span>
+            <VersionSelect
+              value={version}
+              versions={props.catalogVersions}
+              loading={props.loadingCatalogVersions}
+              onChange={(v) => onPatch({ version: v, file: "" })}
+            />
+            <div className="text-[10px] text-muted-foreground">
+              Syncs installator files when the recipe runs — later Run steps can use files from it.
+            </div>
+          </div>
+        ) : null}
+
+        {src === "package" ? (
+          <div className="space-y-1">
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Package</span>
+            <PackageKeySelect
+              value={String(p.packageRef || "")}
+              options={props.pkgOptions}
+              loading={props.loadingPkgs}
+              onChange={(k) => onPatch({ packageRef: k, file: "", entry: "" })}
+            />
+            <div className="text-[10px] text-muted-foreground">
+              Downloads the catalog zip only — use Run to execute an entry from it.
+            </div>
+          </div>
+        ) : null}
+
+        {src === "model" ? (
+          <div className="space-y-1">
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Model</span>
+            <VersionSelect
+              value={model}
+              versions={props.catalogModels}
+              loading={props.loadingCatalogModels}
+              emptyLabel={
+                props.loadingCatalogModels
+                  ? "Loading models…"
+                  : props.catalogModels.length
+                    ? "Select model…"
+                    : "No models"
+              }
+              onChange={(v) => onPatch({ model: v })}
+            />
+            <div className="text-[10px] text-muted-foreground">
+              Syncs model files from S3 when the recipe runs (materialize only).
+            </div>
+          </div>
+        ) : null}
+
+        {src === "custom" ? (
+          <div className="space-y-2">
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">
+                Upload or pick from tmp
+              </span>
+              <div className="flex flex-wrap gap-1.5 items-center">
+                <button
+                  type="button"
+                  className={btnGhost}
+                  disabled={uploading}
+                  onClick={() => customFileRef.current?.click()}
+                >
+                  {uploading ? "Uploading…" : "Upload file…"}
+                </button>
+                <input
+                  ref={customFileRef}
+                  type="file"
+                  accept=".bat,.cmd,.ps1,.exe,.zip"
+                  className="hidden"
+                  onChange={(e) => void handleLocalUpload(e.target.files?.[0] || null)}
+                />
+                <select
+                  className={cn(selectClass, "flex-1 min-w-[12rem]")}
+                  value={String(p.uploadId || "")}
+                  disabled={props.loadingUploads || uploading}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const meta = props.scriptUploads.find((u) => u.upload_id === id);
+                    if (meta) applyUploadMeta(meta);
+                    else onPatch({ uploadId: "", uploadFilename: "", uploadSha256: "", entry: "", file: "" });
+                  }}
+                >
+                  <option value="">
+                    {props.loadingUploads
+                      ? "Loading tmp uploads…"
+                      : props.scriptUploads.length
+                        ? "Select tmp upload…"
+                        : "No tmp uploads"}
+                  </option>
+                  {props.scriptUploads.map((u) => (
+                    <option key={u.upload_id} value={u.upload_id}>
+                      {u.filename} · {u.upload_id.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className={btnGhost} onClick={() => props.onRefreshUploads()}>
+                  Refresh
+                </button>
+              </div>
+            </div>
+            {p.uploadId ? (
+              <div className="space-y-1">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Entry</span>
+                <select
+                  className={selectClass}
+                  value={String(p.entry || "")}
+                  onChange={(e) => onPatch({ entry: e.target.value, file: e.target.value })}
+                >
+                  <option value="">{entryOptions.length ? "Select entry…" : "No entries"}</option>
+                  {entryOptions.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+            <div className="text-[10px] text-muted-foreground leading-relaxed">
+              After Publish this file moves to system catalog storage; script refs update automatically. Until then
+              it stays in tmp (external cleanup).
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (step.kind === "installator_install") {
+    return (
+      <div className="space-y-1">
+        <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Version</span>
+        <VersionSelect
+          value={version}
+          versions={downloadedVersions}
+          emptyLabel={downloadedEmptyLabel}
+          onChange={(v) => onPatch({ version: v, file: "" })}
+        />
+        {version ? (
+          <div className="text-[10px] text-muted-foreground">InjectoSetup.exe · /SILENT /NORESTART</div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (step.kind === "package_rename" || step.kind === "package_ml") {
+    return (
+      <div className="space-y-1">
+        <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Package</span>
+        <PackageSelect
+          value={String(p.packageRef || "")}
+          options={props.pkgOptions}
+          loading={props.loadingPkgs}
+          onChange={(v) => onPatch({ packageRef: v })}
+          hintKeys={step.kind === "package_ml" ? ["1.7.0.51", "2.7.3.5"] : ["injecto-helpers"]}
+        />
+      </div>
+    );
+  }
+
+  if (step.kind === "registry_ai") {
+    return (
+      <div className="space-y-1">
+        <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Mode</span>
+        <select className={selectClass} value={p.option || "None"} onChange={(e) => onPatch({ option: e.target.value })}>
+          {AI_MODES.map((m) => (
+            <option key={m.label} value={m.label}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (step.kind === "registry_preset") {
+    return (
+      <div className="space-y-1">
+        <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Preset</span>
+        <select
+          className={selectClass}
+          value={p.option || PRESETS[0]}
+          onChange={(e) => onPatch({ option: e.target.value })}
+        >
+          {PRESETS.map((preset) => (
+            <option key={preset} value={preset}>
+              {preset}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (step.kind === "registry_bf") {
+    return (
+      <div className="space-y-1">
+        <span className="text-[10px] text-muted-foreground uppercase tracking-wide">BF mode</span>
+        <select
+          className={selectClass}
+          value={p.option || "FrameStore"}
+          onChange={(e) => onPatch({ option: e.target.value })}
+        >
+          {BF_MODES.map((m) => (
+            <option key={m.label} value={m.label}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (step.kind === "run") {
+    const available = availableRunSourcesBefore(props.steps, props.stepIndex);
+    const availableIds = new Set(available.map((a) => a.source));
+    let source: RunSource | "" =
+      p.source === "package" || p.source === "custom" || p.source === "version" ? p.source : "";
+    if (source && !availableIds.has(source)) source = "";
+    if (!source && available.length === 1) source = available[0].source;
+
+    const pkgsAbove = downloadedPackagesBefore(props.steps, props.stepIndex);
+    const customsAbove = downloadedCustomsBefore(props.steps, props.stepIndex);
+    const allowedPkgKeys = pkgsAbove.map((x) => x.packageRef);
+    const packageEntries = props.pkgOptions
+      .filter((o) => allowedPkgKeys.includes(o.package_key) || allowedPkgKeys.includes(o.command_ref))
+      .filter((o) => !p.packageRef || o.package_key === p.packageRef || o.command_ref === p.packageRef)
+      .map((o) => o.entry_relative_path);
+    const customMeta = customsAbove.find((c) => c.uploadId === p.uploadId);
+    const customEntries = customMeta?.entry
+      ? [customMeta.entry]
+      : props.scriptUploads.find((u) => u.upload_id === p.uploadId)?.entries.map((e) => e.entry_relative_path) ||
+        [];
+
+    if (!available.length) {
+      return (
+        <div className="text-[10px] text-muted-foreground font-mono">
+          Add a Download (version, package, or Custom User File) above before Run. Model downloads are
+          materialize-only.
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-2">
+        <div className="space-y-1">
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Source</span>
+          <select
+            className={selectClass}
+            value={source}
+            onChange={(e) =>
+              onPatch({
+                source: e.target.value as RunSource,
+                file: "",
+                entry: "",
+                packageRef: "",
+                uploadId: "",
+                version: "",
+              })
+            }
+          >
+            <option value="">Select downloaded source…</option>
+            {available.map((a) => (
+              <option key={a.source} value={a.source}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        {source === "version" ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Version</span>
+              <VersionSelect
+                value={version}
+                versions={downloadedVersions}
+                emptyLabel={downloadedEmptyLabel}
+                onChange={(v) => onPatch({ version: v, file: "", source: "version" })}
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">File</span>
+              <FileSelect
+                value={String(p.file || "")}
+                files={files}
+                loading={loadingFiles}
+                version={version}
+                onChange={(f) => onPatch({ file: f })}
+              />
+            </div>
+          </div>
+        ) : null}
+        {source === "package" ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Package</span>
+              <PackageKeySelect
+                value={String(p.packageRef || "")}
+                options={props.pkgOptions}
+                loading={props.loadingPkgs}
+                allowedKeys={allowedPkgKeys}
+                emptyLabel={
+                  allowedPkgKeys.length ? "Select downloaded package…" : "Add Download (package) above…"
+                }
+                onChange={(k) => onPatch({ packageRef: k, file: "", entry: "", source: "package" })}
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">File</span>
+              <select
+                className={selectClass}
+                value={String(p.file || "")}
+                disabled={!p.packageRef || !packageEntries.length}
+                onChange={(e) => onPatch({ file: e.target.value, entry: e.target.value })}
+              >
+                <option value="">{packageEntries.length ? "Select entry…" : "No entries"}</option>
+                {[...new Set(packageEntries)].map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : null}
+        {source === "custom" ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Upload</span>
+              <select
+                className={selectClass}
+                value={String(p.uploadId || "")}
+                disabled={!customsAbove.length}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  const hit = customsAbove.find((c) => c.uploadId === id);
+                  onPatch({
+                    source: "custom",
+                    uploadId: id,
+                    file: hit?.entry || "",
+                    entry: hit?.entry || "",
+                    uploadFilename: hit?.filename,
+                    uploadSha256: hit?.sha256,
+                    uploadSizeBytes: hit?.sizeBytes,
+                  });
+                }}
+              >
+                <option value="">
+                  {customsAbove.length ? "Select downloaded custom file…" : "Add Download (Custom User File) above…"}
+                </option>
+                {customsAbove.map((c) => (
+                  <option key={c.uploadId} value={c.uploadId}>
+                    {c.filename}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wide">File</span>
+              <select
+                className={selectClass}
+                value={String(p.file || p.entry || "")}
+                disabled={!p.uploadId || !customEntries.length}
+                onChange={(e) => onPatch({ file: e.target.value, entry: e.target.value })}
+              >
+                <option value="">{customEntries.length ? "Select entry…" : "No entries"}</option>
+                {customEntries.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : null}
+        <div className="space-y-1">
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Argv (optional)</span>
+          <input
+            className={selectClass}
+            value={p.argv || ""}
+            onChange={(e) => onPatch({ argv: e.target.value })}
+            placeholder="e.g. /quiet --flag value"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+function sanitizeFlow(steps: FlowStep[]): FlowStep[] {
+  let changed = false;
+  const next = steps.map((step, index) => {
+    if (!stepUsesDownloadedVersion(step)) return step;
+    const allowed = new Set(downloadedVersionsBefore(steps, index));
+    const v = String(step.params.version || "").trim();
+    if (!v || allowed.has(v)) return step;
+    changed = true;
+    return { ...step, params: { ...step.params, version: "", file: "" } };
+  });
+  return changed ? next : steps;
+}
+
+function updateFlow(updater: (prev: FlowStep[]) => FlowStep[]) {
+  return (prev: FlowStep[]) => sanitizeFlow(updater(prev));
 }
 
 export function InjectoInstallPage() {
-  usePageTitle("Injecto install");
+  usePageTitle("Injecto Script Maker");
   const [hosts, setHosts] = useState<HostListItem[]>([]);
   const [agentId, setAgentId] = useState("");
-  const [steps, setSteps] = useState<StepRow[]>(DEFAULT_STEPS);
+  const [steps, setSteps] = useState<FlowStep[]>([]);
   const [pkgOptions, setPkgOptions] = useState<PackageCommandOption[]>([]);
   const [versions, setVersions] = useState<string[]>([]);
-  const [runnables, setRunnables] = useState<string[]>([]);
+  const [runnablesByVersion, setRunnablesByVersion] = useState<Record<string, string[]>>({});
+  const [loadingRunnables, setLoadingRunnables] = useState<Record<string, boolean>>({});
+  const runnablesFetchRef = useRef<Record<string, "loading" | "done">>({});
   const [loadingPkgs, setLoadingPkgs] = useState(false);
   const [loadingVersions, setLoadingVersions] = useState(false);
-  const [loadingRunnables, setLoadingRunnables] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitPhase, setSubmitPhase] = useState<"idle" | "creating">("idle");
   const [error, setError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [recipeName, setRecipeName] = useState("");
+  const [ioNotice, setIoNotice] = useState<string | null>(null);
+  const [scriptUploads, setScriptUploads] = useState<ScriptUploadMeta[]>([]);
+  const [loadingUploads, setLoadingUploads] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const draftRestoredRef = useRef(false);
 
   const injectoHosts = useMemo(() => hosts.filter(isInjectoHost), [hosts]);
   const selectedHost = hosts.find((h) => h.agent_id === agentId) || null;
   const hostPlatform = String(selectedHost?.commands_platform || selectedHost?.os_family || "win");
-  const selectedVersion = steps.find((s) => s.id === "download")?.option || "";
+  const tmpUploadIds = useMemo(() => collectTmpUploadIds(steps), [steps]);
+
+  useEffect(() => {
+    if (draftRestoredRef.current) return;
+    draftRestoredRef.current = true;
+    const draft = loadScriptDraft();
+    if (!draft) return;
+    if (draft.name) setRecipeName(draft.name);
+    if (draft.steps.length) setSteps(sanitizeFlow(draft.steps));
+    if (draft.agentId) setAgentId(draft.agentId);
+  }, []);
 
   useEffect(() => {
     fetchHosts()
       .then((r) => {
         setHosts(r.hosts || []);
-        const first = (r.hosts || []).find(isInjectoHost);
-        if (first) setAgentId(first.agent_id);
+        setAgentId((prev) => {
+          if (prev) return prev;
+          const first = (r.hosts || []).find(isInjectoHost);
+          return first ? first.agent_id : "";
+        });
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, []);
@@ -205,23 +826,53 @@ export function InjectoInstallPage() {
     }
   }, []);
 
-  const loadRunnablesForVersion = useCallback(async (version: string) => {
-    const v = String(version || "").trim();
-    if (!v) {
-      setRunnables([]);
-      return;
-    }
-    setLoadingRunnables(true);
+  const reloadModels = useCallback(async () => {
+    setLoadingModels(true);
     try {
-      const r = await fetchInstallatorVersionFiles(v);
-      const files = Array.isArray(r.files) ? r.files : [];
-      setRunnables(files.filter(isRunnableCandidate));
+      const r = await fetchInstallatorModels();
+      setModels(Array.isArray(r.models) ? r.models : []);
     } catch (e) {
-      setRunnables([]);
-      setError(e instanceof Error ? e.message : String(e));
+      setModels([]);
+      // Models are optional for version-only recipes; keep soft failure.
+      console.warn("[injecto] models list failed", e);
     } finally {
-      setLoadingRunnables(false);
+      setLoadingModels(false);
     }
+  }, []);
+
+  const reloadUploads = useCallback(async () => {
+    setLoadingUploads(true);
+    try {
+      const r = await fetchScriptUploads();
+      setScriptUploads(Array.isArray(r.uploads) ? r.uploads : []);
+    } catch (e) {
+      setScriptUploads([]);
+      console.warn("[injecto] script-uploads list failed", e);
+    } finally {
+      setLoadingUploads(false);
+    }
+  }, []);
+
+  const ensureRunnables = useCallback((version: string) => {
+    const v = String(version || "").trim();
+    if (!v) return;
+    if (runnablesFetchRef.current[v]) return;
+    runnablesFetchRef.current[v] = "loading";
+    setLoadingRunnables((prev) => ({ ...prev, [v]: true }));
+    void (async () => {
+      try {
+        const r = await fetchInstallatorVersionFiles(v);
+        const files = (Array.isArray(r.files) ? r.files : []).filter(isRunnableCandidate);
+        runnablesFetchRef.current[v] = "done";
+        setRunnablesByVersion((prev) => ({ ...prev, [v]: files }));
+      } catch (e) {
+        delete runnablesFetchRef.current[v];
+        setRunnablesByVersion((prev) => ({ ...prev, [v]: [] }));
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoadingRunnables((prev) => ({ ...prev, [v]: false }));
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -233,27 +884,32 @@ export function InjectoInstallPage() {
   }, [reloadVersions]);
 
   useEffect(() => {
-    void loadRunnablesForVersion(selectedVersion);
-  }, [selectedVersion, loadRunnablesForVersion]);
+    void reloadModels();
+  }, [reloadModels]);
 
-  function updateStep(id: string, patch: Partial<StepRow>) {
-    setSteps((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  useEffect(() => {
+    void reloadUploads();
+  }, [reloadUploads]);
+
+  function addCommand(kind: CommandKind) {
+    setSteps(updateFlow((prev) => [...prev, createFlowStep(kind)]));
+    setJobId(null);
   }
 
-  function onVersionSelected(version: string) {
-    setSteps((prev) =>
-      prev.map((s) => {
-        if (s.id === "download") return { ...s, option: version };
-        if (s.id === "run") return { ...s, option: "" };
-        return s;
-      }),
+  function patchStep(id: string, patch: Partial<FlowStep>) {
+    setSteps(updateFlow((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s))));
+  }
+
+  function patchParams(id: string, patch: Partial<FlowStepParams>) {
+    setSteps(
+      updateFlow((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, params: { ...s.params, ...patch } } : s)),
+      ),
     );
   }
 
-  function findOption(refOrKey: string): PackageCommandOption | null {
-    const q = String(refOrKey || "").trim();
-    if (!q) return null;
-    return pkgOptions.find((o) => o.command_ref === q || o.package_key === q) || null;
+  function removeStep(id: string) {
+    setSteps(updateFlow((prev) => prev.filter((s) => s.id !== id)));
   }
 
   async function handleStart() {
@@ -262,137 +918,14 @@ export function InjectoInstallPage() {
       return;
     }
     setSubmitting(true);
+    setSubmitPhase("creating");
     setError(null);
     setJobId(null);
     try {
-      const outSteps: Record<string, unknown>[] = [];
-      let versionMeta: Awaited<ReturnType<typeof fetchInstallatorVersionArtifactMeta>> | null = null;
-
-      async function ensureVersionMeta(version: string) {
-        if (versionMeta && versionMeta.version === version) return versionMeta;
-        versionMeta = await fetchInstallatorVersionArtifactMeta(version);
-        return versionMeta;
-      }
-
-      const needsVersion =
-        steps.some(
-          (r) =>
-            r.enabled &&
-            (r.kind === "installator_download" ||
-              r.kind === "installator_install" ||
-              r.kind === "installator_run"),
-        );
-      if (needsVersion && !String(selectedVersion || "").trim()) {
-        throw new Error("Select a Download version folder first.");
-      }
-
-      for (const row of steps) {
-        if (!row.enabled) continue;
-        if (row.kind === "installator_download") {
-          const version = String(selectedVersion || "").trim();
-          const meta = await ensureVersionMeta(version);
-          outSteps.push(
-            buildInstallatorPackageStep({
-              stepId: row.id,
-              agentId,
-              version,
-              entryRelativePath: ".",
-              run: false,
-              argvExtra: [],
-              meta,
-            }),
-          );
-        } else if (row.kind === "installator_install") {
-          const version = String(selectedVersion || "").trim();
-          const meta = await ensureVersionMeta(version);
-          outSteps.push(
-            buildInstallatorPackageStep({
-              stepId: row.id,
-              agentId,
-              version,
-              entryRelativePath: "InjectoSetup.exe",
-              run: true,
-              argvExtra: [...INSTALLATOR_SILENT_ARGS],
-              meta,
-            }),
-          );
-        } else if (row.kind === "installator_run") {
-          const version = String(selectedVersion || "").trim();
-          const runnable = String(row.option || "").trim();
-          if (!runnable) throw new Error(`Select a file to run for step “${row.title}”.`);
-          const meta = await ensureVersionMeta(version);
-          outSteps.push(
-            buildInstallatorPackageStep({
-              stepId: row.id,
-              agentId,
-              version,
-              entryRelativePath: runnable,
-              run: true,
-              argvExtra: [],
-              meta,
-            }),
-          );
-        } else if (row.kind === "package" || row.kind === "package_ml") {
-          const choice = findOption(row.option);
-          if (!choice) {
-            throw new Error(`Select a package command for step “${row.title}”.`);
-          }
-          const base = window.location.origin;
-          const suffix =
-            choice.artifact_path_suffix_template ||
-            `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(choice.package_key)}.zip`;
-          const url = base + suffix.replace("{agent_id}", encodeURIComponent(agentId));
-          outSteps.push({
-            id: row.id,
-            op: "package_command",
-            enabled: true,
-            command_ref: choice.command_ref,
-            package: {
-              package_key: choice.package_key,
-              package_version: choice.package_version,
-              artifact: {
-                kind: "zip",
-                url,
-                sha256: choice.sha256,
-                size_bytes: choice.size_bytes,
-              },
-            },
-            entry: {
-              relative_path: choice.entry_relative_path,
-              kind: entryKindFromPath(choice.entry_relative_path),
-              run: true,
-            },
-          });
-        } else if (row.kind === "registry_ai") {
-          const mode = AI_MODES.find((m) => m.label === row.option) || AI_MODES[0];
-          outSteps.push({
-            id: row.id,
-            op: "registry_set",
-            hive: "hkcu_injecto",
-            values: { EnableAIKeying: mode.value },
-          });
-        } else if (row.kind === "registry_preset") {
-          const selected = row.option || PRESETS[0];
-          const presetType = selected.includes("(2D)") ? "2D" : "3D";
-          const preset = selected.replace(/\s*\((2D|3D)\)\s*$/, "").trim();
-          outSteps.push({
-            id: row.id,
-            op: "registry_set",
-            hive: "hkcu_injecto",
-            values: { Preset: preset, PresetType: presetType },
-          });
-        } else if (row.kind === "registry_bf") {
-          const mode = BF_MODES.find((m) => m.label === row.option) || BF_MODES[0];
-          outSteps.push({
-            id: row.id,
-            op: "registry_set",
-            hive: "hkcu_injecto_bf",
-            values: bfRegistryValues(mode.fifo),
-          });
-        }
-      }
-      if (!outSteps.length) throw new Error("Enable at least one step.");
-
+      const outSteps = await compileFlow(steps, {
+        agentId,
+        pkgOptions,
+      });
       const resp = await createInjectoRecipeJob({
         type: "injecto_recipe",
         recipe_name: recipeName || undefined,
@@ -402,7 +935,7 @@ export function InjectoInstallPage() {
           require_user_approval: true,
           user_approval_prompt: {
             title: recipeName || "Injecto install recipe",
-            description: `Operator queued ${outSteps.length} step(s) for this Injecto host.`,
+            description: "See step list on the agent approval prompt.",
           },
         },
         disruptive: true,
@@ -412,23 +945,161 @@ export function InjectoInstallPage() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSubmitting(false);
+      setSubmitPhase("idle");
     }
   }
 
   function refreshAll() {
     void reloadVersions();
+    void reloadModels();
     void reloadPackages();
-    if (selectedVersion) void loadRunnablesForVersion(selectedVersion);
+    void reloadUploads();
+    runnablesFetchRef.current = {};
+    setRunnablesByVersion({});
+    for (const s of steps) {
+      const v = String(s.params.version || "").trim();
+      if (v) ensureRunnables(v);
+    }
+  }
+
+  function applyParsedScript(parsed: { name: string; agentId: string; steps: FlowStep[] }, notice: string) {
+    setRecipeName(parsed.name);
+    setSteps(sanitizeFlow(parsed.steps));
+    if (parsed.agentId) setAgentId(parsed.agentId);
+    setJobId(null);
+    setError(null);
+    setIoNotice(notice);
+    for (const s of parsed.steps) {
+      const v = String(s.params.version || "").trim();
+      if (v) ensureRunnables(v);
+    }
+  }
+
+  function handleSaveScript() {
+    try {
+      if (!steps.length) {
+        setError("Add at least one command before saving.");
+        return;
+      }
+      const doc = buildScriptDocument({ name: recipeName, steps, agentId });
+      saveScriptDraft(doc);
+      setError(null);
+      const tmpNote =
+        tmpUploadIds.length > 0
+          ? ` Warning: ${tmpUploadIds.length} Custom User File(s) still in tmp — Publish to move them into the catalog.`
+          : "";
+      setIoNotice(
+        (recipeName.trim() ? `Saved “${recipeName.trim()}” in this browser.` : "Saved script draft in this browser.") +
+          tmpNote,
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handlePublishUploads() {
+    const ids = collectTmpUploadIds(steps);
+    if (!ids.length) {
+      setError("No tmp Custom User File refs to publish.");
+      return;
+    }
+    setPublishing(true);
+    setError(null);
+    try {
+      let next = steps;
+      const published: string[] = [];
+      for (const uploadId of ids) {
+        const meta =
+          scriptUploads.find((u) => u.upload_id === uploadId) ||
+          next
+            .map((s) => s.params)
+            .find((p) => p.uploadId === uploadId);
+        const defaultKey =
+          (meta && "filename" in meta && meta.filename
+            ? String(meta.filename).replace(/\.[^.]+$/, "")
+            : "") ||
+          (meta && "uploadFilename" in meta ? String(meta.uploadFilename || "") : "") ||
+          uploadId;
+        const suggested = defaultKey
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 48);
+        const packageKey = window.prompt(`Package key for upload ${uploadId.slice(0, 8)}…`, suggested || uploadId);
+        if (!packageKey) {
+          setIoNotice("Publish cancelled.");
+          return;
+        }
+        let result;
+        try {
+          result = await publishScriptUpload(uploadId, { package_key: packageKey.trim() });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (msg === "package_exists") {
+            const ok = window.confirm(`Package “${packageKey.trim()}” already exists. Overwrite?`);
+            if (!ok) return;
+            result = await publishScriptUpload(uploadId, { package_key: packageKey.trim(), overwrite: true });
+          } else {
+            throw e;
+          }
+        }
+        const entryHint =
+          (result.entries && result.entries[0] && result.entries[0].entry_relative_path) ||
+          undefined;
+        next = rewriteUploadToPackage(next, uploadId, result.package_key, entryHint);
+        published.push(result.package_key);
+      }
+      setSteps(sanitizeFlow(next));
+      saveScriptDraft(buildScriptDocument({ name: recipeName, steps: next, agentId }));
+      await reloadPackages();
+      await reloadUploads();
+      setIoNotice(`Published to catalog: ${published.join(", ")}. Script refs updated.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  function handleExportScript() {
+    try {
+      if (!steps.length) {
+        setError("Add at least one command before exporting.");
+        return;
+      }
+      const doc = buildScriptDocument({ name: recipeName, steps, agentId });
+      downloadScriptJson(doc);
+      setError(null);
+      setIoNotice(`Exported ${doc.flow.steps.length} step(s) as JSON.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function handleImportClick() {
+    importInputRef.current?.click();
+  }
+
+  async function handleImportFile(file: File | null) {
+    if (!file) return;
+    try {
+      const parsed = await readScriptFile(file);
+      applyParsedScript(parsed, `Imported ${parsed.steps.length} step(s) from ${file.name}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setIoNotice(null);
+    } finally {
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
   }
 
   return (
     <div className="p-4 max-w-5xl mx-auto space-y-4">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h1 className="text-lg font-semibold">Injecto install recipe</h1>
+          <h1 className="text-lg font-semibold">Injecto Script Maker</h1>
           <p className="text-xs text-muted-foreground mt-1">
-            Download a versions folder, optionally Install InjectoSetup, then Run an exe/bat/cmd. Local user approves in
-            agent-ui.
+            Build a sequential install flow from commands. Local user approves once in agent-ui.
           </p>
         </div>
         <Link to="/hosts/all" className="text-[11px] font-mono text-muted-foreground hover:text-foreground no-underline">
@@ -471,155 +1142,173 @@ export function InjectoInstallPage() {
         </div>
       )}
 
-      <div className="rounded-md border border-border/50 overflow-hidden">
-        <table className="w-full text-left text-xs font-mono">
-          <thead className="bg-muted/40 text-muted-foreground">
-            <tr>
-              <th className="px-3 py-2 w-16">Do?</th>
-              <th className="px-3 py-2">Step</th>
-              <th className="px-3 py-2">Option</th>
-            </tr>
-          </thead>
-          <tbody>
-            {steps.map((row) => (
-              <tr key={row.id} className="border-t border-border/30">
-                <td className="px-3 py-2">
-                  <input
-                    type="checkbox"
-                    checked={row.enabled}
-                    onChange={(e) => updateStep(row.id, { enabled: e.target.checked })}
-                  />
-                </td>
-                <td className="px-3 py-2 text-foreground">{row.title}</td>
-                <td className="px-3 py-2">
-                  {row.kind === "installator_download" && (
-                    <select
-                      className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
-                      value={row.option}
-                      disabled={loadingVersions || !versions.length}
-                      onChange={(e) => onVersionSelected(e.target.value)}
+      <div className="space-y-2">
+        <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground">Add command</div>
+        <div className="flex flex-wrap gap-1.5">
+          {COMMAND_PALETTE.map((cmd) => (
+            <button
+              key={cmd.kind}
+              type="button"
+              title={cmd.description}
+              onClick={() => addCommand(cmd.kind)}
+              className={cn(
+                "px-2 py-1 text-[11px] font-mono rounded border border-border/60 bg-muted/25",
+                "text-foreground/90 hover:bg-muted/50 hover:border-border",
+              )}
+            >
+              + {cmd.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground">
+            Flow ({steps.filter((s) => s.enabled).length}/{steps.length} enabled)
+          </div>
+        </div>
+
+        {!steps.length ? (
+          <div className="rounded-md border border-dashed border-border/50 px-4 py-8 text-center text-xs text-muted-foreground font-mono">
+            Add a command from the palette to start building the flow.
+          </div>
+        ) : (
+          <ol className="space-y-2">
+            {steps.map((step, index) => (
+              <li
+                key={step.id}
+                className={cn(
+                  "rounded-md border border-border/50 bg-muted/15 px-3 py-2.5 space-y-2",
+                  !step.enabled && "opacity-50",
+                )}
+              >
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[10px] font-mono text-muted-foreground w-5 shrink-0">{index + 1}</span>
+                    <label className="flex items-center gap-1.5 text-xs font-mono shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={step.enabled}
+                        onChange={(e) => patchStep(step.id, { enabled: e.target.checked })}
+                      />
+                      <span className="text-foreground">{step.title}</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className={btnGhost}
+                      disabled={index === 0}
+                      onClick={() => setSteps(updateFlow((prev) => moveStep(prev, step.id, -1)))}
+                      title="Move up"
                     >
-                      <option value="">
-                        {loadingVersions ? "Loading versions…" : versions.length ? "Select version…" : "No versions"}
-                      </option>
-                      {versions.map((v) => (
-                        <option key={v} value={v}>
-                          {v}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {row.kind === "installator_install" && (
-                    <span className="text-muted-foreground">
-                      {selectedVersion ? `InjectoSetup.exe from ${selectedVersion}` : "Select version in Download…"}
-                    </span>
-                  )}
-                  {row.kind === "installator_run" && (
-                    <select
-                      className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
-                      value={row.option}
-                      disabled={!selectedVersion || loadingRunnables || !runnables.length}
-                      onChange={(e) => updateStep(row.id, { option: e.target.value })}
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className={btnGhost}
+                      disabled={index === steps.length - 1}
+                      onClick={() => setSteps(updateFlow((prev) => moveStep(prev, step.id, 1)))}
+                      title="Move down"
                     >
-                      <option value="">
-                        {!selectedVersion
-                          ? "Select version first…"
-                          : loadingRunnables
-                            ? "Loading runnables…"
-                            : runnables.length
-                              ? "Select exe/bat/cmd…"
-                              : "No runnables"}
-                      </option>
-                      {runnables.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {(row.kind === "package" || row.kind === "package_ml") && (
-                    <select
-                      className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
-                      value={row.option}
-                      disabled={loadingPkgs || !pkgOptions.length}
-                      onChange={(e) => updateStep(row.id, { option: e.target.value })}
-                    >
-                      <option value="">{loadingPkgs ? "Loading packages…" : "Select command…"}</option>
-                      {pkgOptions.map((o) => (
-                        <option key={o.command_ref} value={o.command_ref}>
-                          {formatPackageCommandOptionLabel(o)}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {row.kind === "registry_ai" && (
-                    <select
-                      className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
-                      value={row.option}
-                      onChange={(e) => updateStep(row.id, { option: e.target.value })}
-                    >
-                      {AI_MODES.map((m) => (
-                        <option key={m.label} value={m.label}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {row.kind === "registry_preset" && (
-                    <select
-                      className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
-                      value={row.option}
-                      onChange={(e) => updateStep(row.id, { option: e.target.value })}
-                    >
-                      {PRESETS.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {row.kind === "registry_bf" && (
-                    <select
-                      className="w-full bg-muted/30 border border-border/50 rounded px-2 py-1"
-                      value={row.option}
-                      onChange={(e) => updateStep(row.id, { option: e.target.value })}
-                    >
-                      {BF_MODES.map((m) => (
-                        <option key={m.label} value={m.label}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </td>
-              </tr>
+                      ↓
+                    </button>
+                    <button type="button" className={btnGhost} onClick={() => removeStep(step.id)} title="Remove">
+                      Remove
+                    </button>
+                  </div>
+                </div>
+                <StepParamsEditor
+                  step={step}
+                  stepIndex={index}
+                  steps={steps}
+                  catalogVersions={versions}
+                  loadingCatalogVersions={loadingVersions}
+                  catalogModels={models}
+                  loadingCatalogModels={loadingModels}
+                  downloadedVersions={downloadedVersionsBefore(steps, index)}
+                  pkgOptions={pkgOptions}
+                  loadingPkgs={loadingPkgs}
+                  runnablesByVersion={runnablesByVersion}
+                  loadingRunnables={loadingRunnables}
+                  ensureRunnables={ensureRunnables}
+                  scriptUploads={scriptUploads}
+                  loadingUploads={loadingUploads}
+                  onRefreshUploads={() => void reloadUploads()}
+                  onPatch={(patch) => patchParams(step.id, patch)}
+                />
+              </li>
             ))}
-          </tbody>
-        </table>
+          </ol>
+        )}
       </div>
 
       {error && <div className="text-sm text-red-400">{error}</div>}
+      {ioNotice && !error && <div className="text-sm text-muted-foreground font-mono">{ioNotice}</div>}
       {jobId && (
         <div className="text-sm text-emerald-400 font-mono">
           Queued job {jobId}.{" "}
-          <Link to="/jobs" className="underline text-primary">
+          <Link to={`/jobs?job=${encodeURIComponent(jobId)}`} className="underline text-primary">
             Open Jobs
           </Link>
         </div>
       )}
 
-      <div className="flex gap-2">
+      <div className="flex gap-2 items-center flex-wrap">
         <button
           type="button"
-          disabled={submitting || !agentId}
+          disabled={submitting || !agentId || !steps.some((s) => s.enabled)}
           onClick={() => void handleStart()}
           className={cn(
             "px-3 py-1.5 text-sm font-mono rounded border border-primary/40 bg-primary/20 text-primary",
             "hover:bg-primary/30 disabled:opacity-40",
           )}
         >
-          {submitting ? "Queuing…" : "Start recipe"}
+          {submitPhase === "creating" ? "Creating job…" : "Start recipe"}
         </button>
+        <button
+          type="button"
+          disabled={!steps.length}
+          onClick={handleSaveScript}
+          className="px-3 py-1.5 text-sm font-mono rounded border border-border bg-muted/40 text-muted-foreground hover:text-foreground disabled:opacity-40"
+          title="Save the current flow in this browser"
+        >
+          Save script
+        </button>
+        <button
+          type="button"
+          disabled={publishing || !tmpUploadIds.length}
+          onClick={() => void handlePublishUploads()}
+          className="px-3 py-1.5 text-sm font-mono rounded border border-border bg-muted/40 text-muted-foreground hover:text-foreground disabled:opacity-40"
+          title="Move tmp Custom User Files into the system catalog and rewrite script refs"
+        >
+          {publishing ? "Publishing…" : "Publish uploads"}
+        </button>
+        <button
+          type="button"
+          disabled={!steps.length}
+          onClick={handleExportScript}
+          className="px-3 py-1.5 text-sm font-mono rounded border border-border bg-muted/40 text-muted-foreground hover:text-foreground disabled:opacity-40"
+          title="Download the flow as a JSON file"
+        >
+          Export script
+        </button>
+        <button
+          type="button"
+          onClick={handleImportClick}
+          className="px-3 py-1.5 text-sm font-mono rounded border border-border bg-muted/40 text-muted-foreground hover:text-foreground"
+          title="Load a flow from a JSON file"
+        >
+          Import script
+        </button>
+        <input
+          ref={importInputRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => void handleImportFile(e.target.files?.[0] || null)}
+        />
         <button
           type="button"
           onClick={() => refreshAll()}

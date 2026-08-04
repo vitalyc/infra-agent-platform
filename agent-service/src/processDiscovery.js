@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
-const { buildDiscovery, alignDiscoveryTags } = require("./discoveryMeta");
+const { buildDiscovery, alignDiscoveryTags, resolveRecordSource, inventoryKey } = require("./discoveryMeta");
 
 const execFileAsync = promisify(execFile);
 
@@ -173,6 +173,22 @@ class ProcessDiscoveryMonitor {
     }
     const nowIso = new Date().toISOString();
     const currentlyManaged = new Map();
+    const snapshot = this.store.getInventorySnapshot(Date.now());
+    // PIDs already claimed by pm2 / app_register (or another scan key) must not
+    // get a second inventory row from process discovery.
+    const claimedPids = new Map();
+    for (const rec of snapshot) {
+      if (rec.pid == null || !(Number(rec.pid) > 0)) continue;
+      const source = resolveRecordSource(rec);
+      const entry = {
+        key: inventoryKey(rec.service_type, rec.instance_key),
+        source,
+      };
+      const prev = claimedPids.get(rec.pid);
+      if (!prev || (prev.source === "process_scan" && source !== "process_scan")) {
+        claimedPids.set(rec.pid, entry);
+      }
+    }
 
     for (const rule of this.rules) {
       const candidates = rule.match.process_name
@@ -185,7 +201,6 @@ class ProcessDiscoveryMonitor {
         if (verdict.ok) matches.push(p);
         else rejected.push({ proc: p, reasons: verdict.reasons });
       }
-      const count = matches.length;
       if (this.debug) {
         // eslint-disable-next-line no-console
         console.log(
@@ -199,11 +214,40 @@ class ProcessDiscoveryMonitor {
         }
       }
 
-      for (let idx = 0; idx < matches.length; idx += 1) {
-        const proc = matches[idx];
+      const keptMatches = [];
+      for (const proc of matches) {
         const instanceKey = toInstanceKey(proc, "exe_path");
-        const key = `${rule.service_type}::${String(instanceKey).toLowerCase()}`;
+        const key = inventoryKey(rule.service_type, instanceKey);
+        const owner = claimedPids.get(proc.pid);
+        // Never create/refresh a scan row when this PID is already owned by pm2 or
+        // app_register — including when they rewrote *this* key (source flip).
+        if (owner && owner.source !== "process_scan") {
+          if (this.debug) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[process-discovery][debug] skip pid=${proc.pid} rule=${rule.rule_id}: owned by ${owner.key} source=${owner.source}`,
+            );
+          }
+          continue;
+        }
+        if (owner && owner.key !== key) {
+          if (this.debug) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[process-discovery][debug] skip pid=${proc.pid} rule=${rule.rule_id}: already owned by ${owner.key} source=${owner.source}`,
+            );
+          }
+          continue;
+        }
+        keptMatches.push(proc);
         currentlyManaged.set(key, { service_type: rule.service_type, instance_key: instanceKey });
+        claimedPids.set(proc.pid, { key, source: "process_scan" });
+      }
+
+      const count = keptMatches.length;
+      for (let idx = 0; idx < keptMatches.length; idx += 1) {
+        const proc = keptMatches[idx];
+        const instanceKey = toInstanceKey(proc, "exe_path");
 
         const healthStatus = count < rule.min_instances || count > rule.max_instances ? "warn" : "ok";
         const healthReason =
@@ -270,6 +314,12 @@ class ProcessDiscoveryMonitor {
 
     for (const [oldKey, oldInstance] of this.previousManaged.entries()) {
       if (!currentlyManaged.has(oldKey)) {
+        // Only drop rows we still own as process_scan. If PM2 adopted this key,
+        // leave it alone (unregister would delete the pm2-enriched row).
+        const live = this.store.getInventorySnapshot(Date.now()).find(
+          (r) => inventoryKey(r.service_type, r.instance_key) === oldKey,
+        );
+        if (live && resolveRecordSource(live) !== "process_scan") continue;
         this.store.unregister({
           service_type: oldInstance.service_type,
           instance_key: oldInstance.instance_key,

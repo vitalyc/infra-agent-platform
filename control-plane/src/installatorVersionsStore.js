@@ -1,10 +1,8 @@
 /**
- * Live listing + on-demand zip of Installator version folders from
+ * Live listing + per-object proxy of Installator version folders from
  * s3://installator-data/versions/{name}/ (flat files: InjectoSetup.exe, patches, …).
  */
-const crypto = require("crypto");
 const { ListObjectsV2Command, GetObjectCommand } = require("@aws-sdk/client-s3");
-const AdmZip = require("adm-zip");
 
 function normalizePrefix(prefix) {
   return String(prefix || "")
@@ -26,17 +24,12 @@ function isSafeVersionName(name) {
   return true;
 }
 
-async function readS3Body(client, bucket, key) {
-  const resp = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-  const chunks = [];
-  for await (const chunk of resp.Body) {
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-
-function sha256Buffer(buf) {
-  return crypto.createHash("sha256").update(buf).digest("hex");
+/** Flat object basename inside a version folder. */
+function isSafeObjectBasename(name) {
+  const s = String(name || "").trim();
+  if (!s || s.length > 260) return false;
+  if (s.includes("..") || s.includes("/") || s.includes("\\") || s.includes("\0")) return false;
+  return true;
 }
 
 /**
@@ -52,16 +45,17 @@ function createInstallatorVersionsStore(opts) {
     return {
       enabled: false,
       isSafeVersionName,
+      isSafeObjectBasename,
       async listVersions() {
         throw new Error("installator_versions_not_configured");
       },
       async listVersionFiles() {
         throw new Error("installator_versions_not_configured");
       },
-      async getVersionArtifactMeta() {
+      async getVersionManifest() {
         throw new Error("installator_versions_not_configured");
       },
-      async readVersionZip() {
+      async openVersionObject() {
         throw new Error("installator_versions_not_configured");
       },
     };
@@ -71,8 +65,6 @@ function createInstallatorVersionsStore(opts) {
   let versionsPromise = null;
   /** version -> { scannedAt, files: string[], objects: { key, basename, etag, size }[] } */
   const filesCache = new Map();
-  /** version#fingerprint -> { buffer, sha256, size_bytes, scannedAt } */
-  const zipCache = new Map();
 
   function s3Uri() {
     return `s3://${bucket}/${rootPrefix}`;
@@ -175,54 +167,50 @@ function createInstallatorVersionsStore(opts) {
     return entry.files;
   }
 
-  async function buildVersionZip(version) {
-    const listing = await listVersionObjects(version);
+  async function getVersionManifest(version) {
+    const listing = await listVersionObjects(version, { force: true });
     if (!listing.objects.length) {
       const err = new Error("version_empty");
       err.code = "version_empty";
       throw err;
     }
-    const cacheKey = `${version}#${listing.fingerprint}`;
-    const cached = zipCache.get(cacheKey);
-    if (cached && Date.now() - cached.scannedAt < ttlMs) return cached;
-
-    const zip = new AdmZip();
-    for (const obj of listing.objects) {
-      const buf = await readS3Body(s3Client, bucket, obj.key);
-      zip.addFile(obj.basename, buf);
-    }
-    const buffer = zip.toBuffer();
-    const meta = {
-      buffer,
-      sha256: sha256Buffer(buffer),
-      size_bytes: buffer.length,
-      scannedAt: Date.now(),
-      fingerprint: listing.fingerprint,
-      file_count: listing.objects.length,
-    };
-    zipCache.set(cacheKey, meta);
-    if (zipCache.size > 40) {
-      const keys = [...zipCache.keys()];
-      for (let i = 0; i < keys.length - 30; i++) zipCache.delete(keys[i]);
-    }
-    return meta;
-  }
-
-  async function getVersionArtifactMeta(version) {
-    const zip = await buildVersionZip(version);
     return {
-      version,
-      kind: "zip",
-      sha256: zip.sha256,
-      size_bytes: zip.size_bytes,
-      file_count: zip.file_count,
-      source: s3Uri(),
-      artifact_path_suffix_template: `/api/v1/agents/{agent_id}/installator/versions/${encodeURIComponent(version)}/bundle.zip`,
+      kind: "s3_tree",
+      source: "installator_version",
+      name: version,
+      file_count: listing.objects.length,
+      source_uri: s3Uri(),
+      files: listing.objects.map((o) => ({
+        name: o.basename,
+        size_bytes: o.size,
+        etag: o.etag || null,
+        last_modified: o.last_modified,
+      })),
+      manifest_path_suffix_template: `/api/v1/agents/{agent_id}/installator/versions/${encodeURIComponent(version)}/manifest`,
+      object_path_suffix_template: `/api/v1/agents/{agent_id}/installator/versions/${encodeURIComponent(version)}/objects/{file}`,
     };
   }
 
-  async function readVersionZip(version) {
-    return buildVersionZip(version);
+  async function openVersionObject(version, fileName) {
+    if (!isSafeVersionName(version)) throw new Error("invalid_version");
+    if (!isSafeObjectBasename(fileName)) throw new Error("invalid_object");
+    const listing = await listVersionObjects(version);
+    const hit = listing.objects.find((o) => o.basename === fileName);
+    if (!hit) {
+      const err = new Error("object_not_found");
+      err.code = "object_not_found";
+      throw err;
+    }
+    const resp = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: hit.key }));
+    return {
+      basename: hit.basename,
+      key: hit.key,
+      size_bytes: hit.size,
+      etag: hit.etag || null,
+      contentType: resp.ContentType || "application/octet-stream",
+      contentLength: resp.ContentLength != null ? Number(resp.ContentLength) : hit.size,
+      body: resp.Body,
+    };
   }
 
   return {
@@ -231,10 +219,11 @@ function createInstallatorVersionsStore(opts) {
     prefix: rootPrefix,
     s3Uri,
     isSafeVersionName,
+    isSafeObjectBasename,
     listVersions,
     listVersionFiles,
-    getVersionArtifactMeta,
-    readVersionZip,
+    getVersionManifest,
+    openVersionObject,
   };
 }
 
@@ -248,5 +237,6 @@ function isPatchExeCandidate(fileName) {
 module.exports = {
   createInstallatorVersionsStore,
   isSafeVersionName,
+  isSafeObjectBasename,
   isPatchExeCandidate,
 };

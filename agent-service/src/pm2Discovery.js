@@ -1,6 +1,12 @@
 const { execPm2Jlist } = require("./pm2Client");
 const { pm2LogTargets } = require("./inventoryMerge");
-const { buildDiscovery, alignDiscoveryTags } = require("./discoveryMeta");
+const {
+  buildDiscovery,
+  alignDiscoveryTags,
+  resolveRecordSource,
+  correlationPriority,
+  inventoryKey,
+} = require("./discoveryMeta");
 
 function normalizePath(p) {
   return String(p || "")
@@ -47,14 +53,90 @@ function findCorrelatedRecord(snapshot, proc) {
   const cwdNorm = normalizePath(proc.cwd);
   const pid = proc.pid;
 
+  // Same PID: adopt app_register / existing pm2 rows. Do not adopt process_scan
+  // by PID — that would rename the service to the scan rule (e.g. jobber-tmp).
+  const pidHits = [];
   for (const rec of snapshot) {
-    if (rec.pid === pid) return rec;
+    if (pid != null && rec.pid === pid && resolveRecordSource(rec) !== "process_scan") {
+      pidHits.push(rec);
+    }
+  }
+  if (pidHits.length > 0) {
+    pidHits.sort((a, b) => correlationPriority(a) - correlationPriority(b));
+    return pidHits[0];
+  }
+
+  for (const rec of snapshot) {
     const recCwd = normalizePath(rec.meta && rec.meta.install_root ? rec.meta.install_root : rec.instance_key);
     const recPm2 = resolvePm2NameFromRecord(rec);
     if (recPm2 && recPm2 === pm2Name && recCwd === cwdNorm) return rec;
     if (String(rec.service_type || "").toLowerCase() === pm2Name && recCwd === cwdNorm) return rec;
   }
   return null;
+}
+
+/**
+ * Decide inventory identity for a PM2 process.
+ * Adopts app_register rows and same-named / cwd-keyed rows. Refuses mismatched
+ * service_type that only matched by PID (e.g. scan rule "jobber-tmp" with exe path key).
+ */
+function resolvePm2InventoryIdentity(correlated, proc) {
+  const pm2Name = String(proc.name || "").trim();
+  const native = {
+    service_type: pm2Name,
+    instance_key: resolveInstanceKey(proc),
+    correlated: false,
+  };
+  if (!correlated || !pm2Name) return native;
+
+  if (resolveRecordSource(correlated) === "app_register") {
+    return {
+      service_type: correlated.service_type,
+      instance_key: correlated.instance_key,
+      correlated: true,
+    };
+  }
+
+  const want = pm2Name.toLowerCase();
+  if (String(correlated.service_type || "").toLowerCase() === want) {
+    return {
+      service_type: correlated.service_type,
+      instance_key: correlated.instance_key,
+      correlated: true,
+    };
+  }
+
+  const recPm2 = resolvePm2NameFromRecord(correlated);
+  const cwdNorm = normalizePath(proc.cwd);
+  const recCwd = normalizePath(
+    correlated.meta && correlated.meta.install_root ? correlated.meta.install_root : correlated.instance_key,
+  );
+  // Name+cwd hit only counts when instance_key is the app cwd (not a scan exe path).
+  if (recPm2 === want && recCwd === cwdNorm && normalizePath(correlated.instance_key) === cwdNorm) {
+    return {
+      service_type: correlated.service_type,
+      instance_key: correlated.instance_key,
+      correlated: true,
+    };
+  }
+
+  return native;
+}
+
+/** Drop other inventory rows for the same OS PID (scan/pm2 duplicates only). */
+function dropSamePidOrphans(store, snapshot, kept, pid) {
+  if (!store || !pid || !kept) return;
+  const keptKey = inventoryKey(kept.service_type, kept.instance_key);
+  for (const rec of snapshot) {
+    if (rec.pid !== pid) continue;
+    if (inventoryKey(rec.service_type, rec.instance_key) === keptKey) continue;
+    const source = resolveRecordSource(rec);
+    if (source !== "process_scan" && source !== "pm2") continue;
+    store.unregister({
+      service_type: rec.service_type,
+      instance_key: rec.instance_key,
+    });
+  }
 }
 
 function buildPm2Counters(proc) {
@@ -132,14 +214,15 @@ class Pm2DiscoveryMonitor {
       if (String(proc.status || "").toLowerCase() === "stopped") continue;
 
       const correlated = findCorrelatedRecord(snapshot, proc);
-      const instanceKey = correlated ? correlated.instance_key : resolveInstanceKey(proc);
-      const serviceType = correlated ? correlated.service_type : pm2Name;
-      const mapKey = `${serviceType}::${String(instanceKey).toLowerCase()}`;
+      const identity = resolvePm2InventoryIdentity(correlated, proc);
+      const instanceKey = identity.instance_key;
+      const serviceType = identity.service_type;
+      const mapKey = inventoryKey(serviceType, instanceKey);
       currentlyManaged.set(mapKey, { service_type: serviceType, instance_key: instanceKey });
 
-      const prevMeta = correlated && correlated.meta ? correlated.meta : {};
+      const prevMeta = identity.correlated && correlated && correlated.meta ? correlated.meta : {};
       const prevTags = prevMeta.tags && typeof prevMeta.tags === "object" ? prevMeta.tags : {};
-      const integration = correlated ? "agent_integrated" : "pm2_only";
+      const integration = identity.correlated ? "agent_integrated" : "pm2_only";
       const logTargetsFromPm2 = pm2LogTargets(proc);
 
       const discovery = buildDiscovery({
@@ -197,6 +280,12 @@ class Pm2DiscoveryMonitor {
       };
 
       this.store.register(payload);
+      dropSamePidOrphans(
+        this.store,
+        snapshot,
+        { service_type: serviceType, instance_key: instanceKey },
+        proc.pid,
+      );
     }
 
     for (const [oldKey, oldInstance] of this.previousManaged.entries()) {
@@ -230,6 +319,8 @@ class Pm2DiscoveryMonitor {
 module.exports = {
   Pm2DiscoveryMonitor,
   findCorrelatedRecord,
+  resolvePm2InventoryIdentity,
+  dropSamePidOrphans,
   resolveInstanceKey,
   parseExcludeList,
 };

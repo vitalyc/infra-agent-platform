@@ -1,5 +1,5 @@
 /**
- * In-memory bridge between package_command jobs (waiting for approval)
+ * In-memory bridge between package_command / injecto_recipe jobs (waiting for approval)
  * and loopback HTTP from agent-ui.
  */
 
@@ -22,12 +22,30 @@ function approvalPromptFromJob(job) {
   return { title, description };
 }
 
+function isRecipeJob(job) {
+  const j = job && typeof job === "object" ? job : {};
+  if (String(j.type || "") === "injecto_recipe") return true;
+  return Array.isArray(j.steps) && j.steps.length > 0 && !j.package;
+}
+
+function recipeHasDownloadOnly(job) {
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  for (const s of steps) {
+    if (!s || s.enabled === false) continue;
+    if (String(s.op || "").trim() !== "package_command") continue;
+    if (s.entry && s.entry.run === false) return true;
+  }
+  return false;
+}
+
 class LocalUiBridge {
   constructor() {
     /** @type {Map<string, { job: object, settle: (v: string) => void, timeoutId: ReturnType<typeof setTimeout>, started: number, actionId: string }>} */
     this._waiters = new Map();
     /** @type {Map<string, string>} job_id -> actionId */
     this._byJobId = new Map();
+    /** @type {Map<string, number>} job_id -> minutes requested on the defer that just settled */
+    this._lastDeferMinutes = new Map();
     this._seq = 1;
     /** Global UI snooze: hide all pending cards until this time (ms); does not resolve approvals. */
     this._globalSnoozeUntil = 0;
@@ -45,7 +63,7 @@ class LocalUiBridge {
   /**
    * @param {object} job assignment payload (must include job_id, command_ref, …)
    * @param {number} timeoutMs
-   * @returns {Promise<'approve'|'cancel'|'defer'|'timeout'>}
+   * @returns {Promise<'approve'|'cancel'|'defer'|'prepare'|'timeout'|'operator_cancel'>}
    */
   waitForPackageJobApproval(job, timeoutMs) {
     const jobId = job && job.job_id ? String(job.job_id) : "";
@@ -71,7 +89,7 @@ class LocalUiBridge {
       const ts = new Date().toISOString();
       // eslint-disable-next-line no-console
       console.log(
-        `[agent-ui] ts=${ts} event=pending_action_created action=${actionId} job=${jobId} ref=${job.command_ref || ""}`,
+        `[agent-ui] ts=${ts} event=pending_action_created action=${actionId} job=${jobId} ref=${job.command_ref || ""} prepared=${Boolean(job && job.prepared)}`,
       );
     });
   }
@@ -100,14 +118,57 @@ class LocalUiBridge {
     return this._complete(String(actionId || ""), "cancel");
   }
 
-  defer(actionId) {
+  prepare(actionId) {
+    return this._complete(String(actionId || ""), "prepare");
+  }
+
+  /**
+   * @param {string} actionId
+   * @param {number|null} [minutes] operator-chosen snooze length; the job runner reads it back
+   *   via takeDeferMinutes() and falls back to its own default when omitted/invalid.
+   */
+  defer(actionId, minutes) {
+    const rec = this._waiters.get(String(actionId || ""));
+    if (rec) {
+      const jid = rec.job && rec.job.job_id ? String(rec.job.job_id) : "";
+      const m = Number(minutes);
+      if (jid && Number.isFinite(m) && m > 0) this._lastDeferMinutes.set(jid, m);
+    }
     return this._complete(String(actionId || ""), "defer");
+  }
+
+  /**
+   * Pop the minutes value (if any) the operator picked for this job's most recent defer.
+   * One-shot: cleared on read so a later defer of the same job_id doesn't reuse a stale value.
+   * @param {string} jobId
+   * @param {number} fallback
+   * @returns {number}
+   */
+  takeDeferMinutes(jobId, fallback) {
+    const jid = String(jobId || "");
+    if (this._lastDeferMinutes.has(jid)) {
+      const m = this._lastDeferMinutes.get(jid);
+      this._lastDeferMinutes.delete(jid);
+      return m;
+    }
+    return fallback;
+  }
+
+  /**
+   * DevOps cancelled this job from the portal while it was awaiting approval here.
+   * @param {string} jobId
+   * @returns {boolean}
+   */
+  cancelForOperator(jobId) {
+    const jid = String(jobId || "");
+    const actionId = this._byJobId.get(jid);
+    if (!actionId) return false;
+    return this._complete(actionId, "operator_cancel");
   }
 
   /**
    * Snooze the entire pending queue in the UI only; does not resolve any approval promise.
    * @param {number} minutes clamped 1..120
-   * @returns {{ ok: boolean, postponed_until?: string, postponed_minutes?: number, awaiting_count?: number, error?: string }}
    */
   postponeEntireQueue(minutes) {
     if (this._waiters.size === 0) return { ok: false, error: "queue_empty" };
@@ -127,15 +188,6 @@ class LocalUiBridge {
     return { ok: true, postponed_until: until, postponed_minutes: m, awaiting_count: n };
   }
 
-  /**
-   * @returns {{
-   *   actions: object[],
-   *   queue_snoozed_until: string | null,
-   *   queue_snoozed_minutes: number | null,
-   *   awaiting_count: number,
-   *   awaiting_fingerprint: string,
-   * }}
-   */
   getPendingState() {
     const now = Date.now();
     if (this._globalSnoozeUntil > 0 && now >= this._globalSnoozeUntil) {
@@ -175,26 +227,47 @@ class LocalUiBridge {
       const autoAcceptAt = new Date(rec.started + timeoutMs).toISOString();
       const secondsRemaining = Math.max(0, Math.ceil((rec.started + timeoutMs - now) / 1000));
       const autoAcceptOnTimeout = policy.user_approval_auto_accept_on_timeout !== false;
-      const summaryLines = [
-        prompt.description ? `About: ${prompt.description}` : null,
-        `Command: ${j.command_ref || "?"}`,
-        `Entry: ${entry.relative_path || "?"}`,
-        `Package: ${pkg.package_key || "?"}`,
-        `Disruptive: ${Boolean(j.disruptive)}`,
-        autoAcceptOnTimeout
-          ? `Auto-accept: ${secondsRemaining}s remaining (no response → run automatically)`
-          : `Expires: ${secondsRemaining}s remaining (no response → job fails)`,
-      ].filter(Boolean);
+      const recipe = isRecipeJob(j);
+      const prepared = Boolean(j.prepared);
+      const canPrepare =
+        j.can_prepare === true || (recipe && !prepared && recipeHasDownloadOnly(j));
+      const approvalSteps = Array.isArray(j.approval_steps)
+        ? j.approval_steps.map(String)
+        : [];
+
+      const summaryLines = recipe
+        ? [
+            `Command: ${j.command_ref || "injecto_recipe"}`,
+            `Disruptive: ${Boolean(j.disruptive)}`,
+            prepared ? "Status: prepared (downloads done — Approve to run)" : null,
+            autoAcceptOnTimeout
+              ? `Auto-accept: ${secondsRemaining}s remaining (no response → run automatically)`
+              : `Expires: ${secondsRemaining}s remaining (no response → job fails)`,
+          ].filter(Boolean)
+        : [
+            prompt.description ? `About: ${prompt.description}` : null,
+            `Command: ${j.command_ref || "?"}`,
+            `Entry: ${entry.relative_path || "?"}`,
+            `Package: ${pkg.package_key || "?"}`,
+            `Disruptive: ${Boolean(j.disruptive)}`,
+            autoAcceptOnTimeout
+              ? `Auto-accept: ${secondsRemaining}s remaining (no response → run automatically)`
+              : `Expires: ${secondsRemaining}s remaining (no response → job fails)`,
+          ].filter(Boolean);
+
       return {
         id: rec.actionId,
-        kind: "package_command",
+        kind: recipe ? "injecto_recipe" : "package_command",
         job_id: j.job_id || null,
         command_ref: j.command_ref || null,
-        package_key: pkg.package_key || null,
+        package_key: recipe ? null : pkg.package_key || null,
         disruptive: Boolean(j.disruptive),
-        title: prompt.title || "Package command pending approval",
+        title: prompt.title || (recipe ? "Injecto recipe pending approval" : "Package command pending approval"),
         description: prompt.description || null,
+        approval_steps: approvalSteps,
         summary: summaryLines.join("\n"),
+        can_prepare: canPrepare,
+        prepared,
         created_at: new Date(rec.started).toISOString(),
         approval_timeout_seconds: Math.floor(timeoutMs / 1000),
         auto_accept_at: autoAcceptAt,

@@ -1,8 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { findCorrelatedRecord, resolveInstanceKey } = require("../src/pm2Discovery");
+const { findCorrelatedRecord, dropSamePidOrphans, resolveInstanceKey, resolvePm2InventoryIdentity } = require("../src/pm2Discovery");
 const { applyServiceOverlay, mergeLogTargets } = require("../src/inventoryMerge");
 const { configFileName, normalizeOverlay } = require("../src/serviceConfigStore");
+const { InMemoryInventoryStore } = require("../src/store");
 
 test("resolveInstanceKey uses cwd for single instance", () => {
   assert.equal(resolveInstanceKey({ cwd: "C:\\app", instances: 1, exec_mode: "fork_mode" }), "C:\\app");
@@ -21,7 +22,7 @@ test("resolveInstanceKey adds inst suffix for cluster", () => {
   );
 });
 
-test("findCorrelatedRecord matches by pid", () => {
+test("findCorrelatedRecord matches by pid for app_register", () => {
   const snapshot = [
     {
       service_type: "RenderBox",
@@ -32,6 +33,55 @@ test("findCorrelatedRecord matches by pid", () => {
   ];
   const hit = findCorrelatedRecord(snapshot, { name: "other", pid: 4242, cwd: "C:\\else" });
   assert.equal(hit.service_type, "RenderBox");
+});
+
+test("findCorrelatedRecord does not adopt process_scan by pid", () => {
+  const snapshot = [
+    {
+      service_type: "jobber-tmp",
+      instance_key: "C:\\Program Files\\nodejs\\node.exe",
+      pid: 8868,
+      meta: {
+        tags: { discovery_mode: "process_scan", integration: "process_scan" },
+        discovery: { source: "process_scan", method: "win32_process_scan" },
+      },
+    },
+  ];
+  const hit = findCorrelatedRecord(snapshot, {
+    name: "augmentor-jobber",
+    pid: 8868,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(hit, null);
+});
+
+test("findCorrelatedRecord prefers app_register over pm2 for same pid", () => {
+  const snapshot = [
+    {
+      service_type: "augmentor-jobber",
+      instance_key: "C:\\ProgramData\\jobber",
+      pid: 8868,
+      meta: {
+        tags: { discovery_mode: "pm2", integration: "pm2_only", pm2_name: "augmentor-jobber" },
+        discovery: { source: "pm2" },
+      },
+    },
+    {
+      service_type: "Jobber",
+      instance_key: "C:\\ProgramData\\jobber",
+      pid: 8868,
+      meta: {
+        tags: { discovery_mode: "app_register", integration: "agent_integrated" },
+        discovery: { source: "app_register" },
+      },
+    },
+  ];
+  const hit = findCorrelatedRecord(snapshot, {
+    name: "augmentor-jobber",
+    pid: 8868,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(hit.service_type, "Jobber");
 });
 
 test("findCorrelatedRecord matches pm2_name and cwd", () => {
@@ -45,6 +95,106 @@ test("findCorrelatedRecord matches pm2_name and cwd", () => {
   ];
   const hit = findCorrelatedRecord(snapshot, { name: "renderbox", pid: 99, cwd: "C:\\rb" });
   assert.equal(hit.service_type, "RenderBox");
+});
+
+test("dropSamePidOrphans removes process_scan duplicate for same pid", () => {
+  const store = new InMemoryInventoryStore({});
+  store.register({
+    service_type: "jobber-tmp",
+    instance_key: "C:\\Program Files\\nodejs\\node.exe",
+    pid: 8868,
+    tags: { discovery_mode: "process_scan", integration: "process_scan" },
+    discovery: { source: "process_scan" },
+  });
+  store.register({
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 8868,
+    tags: { discovery_mode: "pm2", integration: "pm2_only", pm2_name: "augmentor-jobber" },
+    discovery: { source: "pm2" },
+  });
+  const snapshot = store.getInventorySnapshot();
+  assert.equal(snapshot.length, 2);
+
+  dropSamePidOrphans(
+    store,
+    snapshot,
+    { service_type: "augmentor-jobber", instance_key: "C:\\ProgramData\\jobber" },
+    8868,
+  );
+
+  const after = store.getInventorySnapshot();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].service_type, "augmentor-jobber");
+});
+
+test("resolvePm2InventoryIdentity re-keys scan-adopted row to pm2 name", () => {
+  const correlated = {
+    service_type: "jobber-tmp",
+    instance_key: "C:\\Program Files\\nodejs\\node.exe",
+    pid: 8868,
+    meta: {
+      tags: { discovery_mode: "pm2", integration: "pm2_only", pm2_name: "augmentor-jobber" },
+      discovery: { source: "pm2" },
+      install_root: "C:\\ProgramData\\jobber",
+    },
+  };
+  const identity = resolvePm2InventoryIdentity(correlated, {
+    name: "augmentor-jobber",
+    pid: 8868,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(identity.service_type, "augmentor-jobber");
+  assert.equal(identity.instance_key, "C:\\ProgramData\\jobber");
+  assert.equal(identity.correlated, false);
+});
+
+test("resolvePm2InventoryIdentity keeps app_register identity", () => {
+  const correlated = {
+    service_type: "Jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 8868,
+    meta: {
+      tags: { discovery_mode: "app_register" },
+      discovery: { source: "app_register" },
+      install_root: "C:\\ProgramData\\jobber",
+    },
+  };
+  const identity = resolvePm2InventoryIdentity(correlated, {
+    name: "augmentor-jobber",
+    pid: 8868,
+    cwd: "C:\\ProgramData\\jobber",
+  });
+  assert.equal(identity.service_type, "Jobber");
+  assert.equal(identity.correlated, true);
+});
+
+test("dropSamePidOrphans keeps app_register row", () => {
+  const store = new InMemoryInventoryStore({});
+  store.register({
+    service_type: "Jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 100,
+    tags: { discovery_mode: "app_register" },
+    discovery: { source: "app_register" },
+  });
+  store.register({
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: 100,
+    tags: { discovery_mode: "pm2", integration: "pm2_only" },
+    discovery: { source: "pm2" },
+  });
+  const snapshot = store.getInventorySnapshot();
+  dropSamePidOrphans(
+    store,
+    snapshot,
+    { service_type: "Jobber", instance_key: "C:\\ProgramData\\jobber" },
+    100,
+  );
+  const after = store.getInventorySnapshot();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].service_type, "Jobber");
 });
 
 test("applyServiceOverlay merges environment and log targets", () => {

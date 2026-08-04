@@ -20,8 +20,20 @@
 
 - show pending install/restart prompts
 - allow `approve`, `defer`, `cancel`
+- for **injecto_recipe**: show a concrete step list (downloads / runs / registry); allow **Prepare** (download-only prefetch) then a second Approve to run
 - allow restart abort before forced shutdown executes
 - show basic context for the pending action
+
+### Prepare vs Defer (recipes)
+
+| Action | Effect |
+|--------|--------|
+| **Approve** | Run the full recipe (or remaining steps after Prepare) |
+| **Prepare** | Materialize download-only steps now; keep extracts in-process; re-prompt Approve/Reject (no Defer on second prompt) |
+| **Defer** | Snooze/requeue with **no** download (same as before) |
+| **Reject** | `user_rejected` on control plane |
+
+Prepare does not persist cache across Defer/requeue — leaving the job process drops in-memory extract reuse.
 
 ## Interaction Model
 
@@ -98,7 +110,7 @@ For a fully native dialog (no browser at all), replace this launcher with a smal
 `agent-service` serves static assets and JSON from **`http://127.0.0.1:<AGENT_LOCAL_PORT>/v1/ui/`** (default port from `AGENT_LOCAL_PORT`, usually `42873`).
 
 - `GET /v1/ui/pending-actions` — returns `actions` (tasks blocked on **this** machine for approval), `queued_package_jobs` (same agent’s `package_command` jobs still **`queued`** on the control plane — agent runs **one** at a time, so these appear after the current approval), `awaiting_ui_count`, `queued_control_plane_count`, `total_package_backlog`, `awaiting_fingerprint` (all job ids for launcher), optional queue snooze fields, …
-- `POST /v1/ui/actions/{id}/approve|defer|cancel` — resolve one task (`cancel` = reject / `user_rejected` on control plane).
+- `POST /v1/ui/actions/{id}/approve|defer|cancel|prepare` — resolve one task (`cancel` = reject / `user_rejected` on control plane; `prepare` = recipe download-only prefetch, then a new pending action).
 - `POST /v1/ui/postpone-queue` — body `{ "minutes": 10 }` (1..120): hide **all** pending cards for that duration **without** resolving any job (operator snooze; control plane unchanged).
 
 The HTML shell lives in-repo at `agent-ui/public/` and is injected with bootstrap JSON at serve time.

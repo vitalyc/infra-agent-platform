@@ -19,11 +19,11 @@ Do not treat `virtualott.com/installator/…` as the long-term store — blobs l
 
 | Purpose | S3 |
 |---------|-----|
-| Injecto **versions** (setup + patches) | `s3://installator-data/versions/` (portal lists live; agent downloads on-demand zip) |
-| **Models** (ONNX / cook inputs) | `s3://tgi-prod-models/models/` |
+| Injecto **versions** (setup + patches) | `s3://installator-data/versions/` (portal lists live; agent syncs files via CP proxy) |
+| **Models** (ONNX / cook inputs) | `s3://tgi-prod-models/models/` (same live sync via CP) |
 | Other Installator assets (ML plugins, updates, scripts) | `s3://installator-data/` (non-`versions/` prefixes) |
 
-Download/Install in the portal recipe builder lists folders under `versions/` and cascades Patch to `*.exe` (excluding `InjectoSetup*`). Control-plane config: `CONTROL_PLANE_INSTALLATOR_DATA_S3_*`. Rename / ML helper packages still come from the commands catalog (`CONTROL_PLANE_COMMANDS_S3_*` or disk).
+Download/Install in the portal recipe builder lists folders under `versions/` and cascades Patch to `*.exe` (excluding `InjectoSetup*`). **Download model** lists folders under `models/`. Control-plane config: `CONTROL_PLANE_INSTALLATOR_DATA_S3_*`, `CONTROL_PLANE_MODELS_S3_*`. Rename / ML helper packages still come from the commands catalog (`CONTROL_PLANE_COMMANDS_S3_*` or disk).
 
 ## Pre-flight (lab host)
 
