@@ -36,11 +36,40 @@ cd C:\work\infra-agent-platform\control-plane
 node .\src\server.js
 ```
 
+Serves the **built** portal bundle from `public/portal/`. If you changed anything under
+`portal/src/`, run `npm run build:portal` or the bundle stays stale (see Develop below).
+
 Open UI:
 
 - [http://127.0.0.1:8090/](http://127.0.0.1:8090/)
 - Log viewer (new tab): **Logs** on Services / Environment rows, or [http://127.0.0.1:8090/log-viewer?agent_id=Host1&service_type=RenderBox&instance_key=...](http://127.0.0.1:8090/log-viewer) (query params required)
 - Health/config trace: [http://127.0.0.1:8090/health](http://127.0.0.1:8090/health)
+
+## Develop (hot reload)
+
+Two terminals. Server restarts on `src/**` changes; portal hot-reloads on `portal/src/**` changes.
+
+```powershell
+# terminal 1 — control-plane API on :8090, restarts itself on file change
+cd C:\work\infra-agent-platform\control-plane
+npm run dev
+
+# terminal 2 — Vite dev server on :5175 with HMR
+cd C:\work\infra-agent-platform\control-plane
+npm run dev:portal
+```
+
+Then work at **[http://127.0.0.1:5175/portal/](http://127.0.0.1:5175/portal/)** — not `:8090`.
+
+`:5175` serves the portal from source and proxies everything else to `:8090`
+(`/api`, `/auth`, `/products`, `/login`, `/log-viewer`, `/log-upload-viewer`, `/css`, `/js`,
+`/favicon.png` — see `portal/vite.config.ts`). Cookies work because browsers ignore the port,
+so the session set by `:8090` is sent to `:5175`.
+
+`:8090` keeps serving the last **built** bundle, so it will look stale during development —
+that is expected. `npm run build:portal` before committing or deploying.
+
+`npm run dev` requires Node ≥ 18.11 (`--watch`). agent-service has the same script.
 
 Key env vars:
 

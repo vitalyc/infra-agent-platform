@@ -14,6 +14,8 @@
     {
       "command_ref": "restart-host/linux",
       "display_name": "Restart host (Linux)",
+      "approval_title": "Restart this computer?",
+      "approval_description": "An operator requested a host reboot. After you approve, the machine will restart in about 60 seconds. Reject to cancel.",
       "entry_relative": "restart-host.sh",
       "disruptive": true
     }

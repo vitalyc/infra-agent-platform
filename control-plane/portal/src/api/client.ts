@@ -17,6 +17,8 @@ export type AuthSession = {
   scope: PortalScope;
 };
 
+export type HostType = "injecto" | "general";
+
 export type HostListItem = {
   agent_id: string;
   display_hostname: string | null;
@@ -26,6 +28,8 @@ export type HostListItem = {
   tags?: Record<string, unknown>;
   products?: string[];
   environments?: string[];
+  /** Derived workload class from injecto facts (not a product). */
+  host_type?: HostType;
   metrics: {
     cpu_percent: number | null;
     cpu_peak_percent?: number | null;
@@ -38,11 +42,27 @@ export type HostListItem = {
     disk?: { mount?: string; used_bytes?: number; total_bytes?: number }[];
     collected_at?: string | null;
   } | null;
-  gpu: null;
+  gpu: { count: number; labels: string[] } | null;
+  injecto?: {
+    present: boolean;
+    injecto_version: string | null;
+    medialook_version: string | null;
+    medialook_plugin: string | null;
+    bluefish_mode: string | null;
+    bluefish_version: string | null;
+    nvidia_gpu_count: number;
+    collected_at: string | null;
+  } | null;
   service_counts: { live: number; missing: number; dead: number };
   alert_counts?: { open: number; last_24h: number };
   last_seen_at: string | null;
   agent_version: string | null;
+};
+
+export type HostDetail = HostListItem & {
+  host_facts?: Record<string, unknown>;
+  host_status?: Record<string, unknown>;
+  log_upload_status?: Record<string, unknown> | null;
 };
 
 export type MetricTopService = {
@@ -204,10 +224,53 @@ export type PackageArtifactMeta = {
   artifact_path_suffix_template?: string;
 };
 
+/**
+ * Live transfer/execution progress. Overwritten in place by the agent every few seconds,
+ * so it is a current snapshot rather than a timeline.
+ */
+export type JobProgress = {
+  at?: string | null;
+  phase?: string | null;
+  done?: boolean;
+  step_id?: string | null;
+  step_index?: number | null;
+  steps_total?: number | null;
+  files_done?: number | null;
+  files_total?: number | null;
+  bytes_done?: number | null;
+  bytes_total?: number | null;
+  percent?: number | null;
+  current_file?: string | null;
+  current_file_bytes?: number | null;
+  current_file_total?: number | null;
+  rate_bytes_per_sec?: number | null;
+  eta_seconds?: number | null;
+  /** OS process id of the spawned entry, once running — lets an operator find it in Task Manager. */
+  pid?: number | null;
+};
+
 export type JobSnapshot = {
   job_id: string;
   type?: string;
   status: string;
+  progress?: JobProgress | null;
+  /**
+   * Set the moment an operator clicks Cancel (POST .../cancel), whether or not the job has
+   * actually stopped yet. A still-`queued` job jumps straight to `status: "cancelled"`; anything
+   * already in flight keeps its current `status` until the agent confirms — use this field to
+   * render "cancelling…" in that gap.
+   */
+  cancel_requested_at?: string | null;
+  cancelled?: boolean;
+  reason?: string | null;
+  /**
+   * Set while a deferred job is waiting to be re-offered to its agent — status is "queued" in
+   * the meantime, not a distinct "deferred" status (see control-plane's Store.deferJob). Null
+   * once elapsed or cleared via runJobNow.
+   */
+  retry_after?: string | null;
+  /** How many times this job has been deferred; not capped, since repeated defers are expected. */
+  defer_count?: number;
   command_ref?: string | null;
   package_key?: string | null;
   package_version?: string | null;
@@ -264,6 +327,10 @@ export function fetchAuthMe() {
 
 export function fetchHosts() {
   return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
+}
+
+export function fetchHostDetail(agentId: string) {
+  return apiFetch<HostDetail>(`/api/v1/hosts/${encodeURIComponent(agentId)}`);
 }
 
 export function fetchAlerts(params?: {
@@ -323,6 +390,34 @@ export function fetchJob(jobId: string) {
   return apiFetch<{ job: JobSnapshot }>(`/api/v1/ui/jobs/${encodeURIComponent(jobId)}`);
 }
 
+export type CancelJobResponse = {
+  ok: boolean;
+  status: string;
+  pending_agent_confirmation: boolean;
+  already_requested?: boolean;
+};
+
+export function cancelJob(jobId: string) {
+  return apiFetch<CancelJobResponse>(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: "POST",
+  });
+}
+
+export type RunJobNowResponse = {
+  ok: boolean;
+  status: string;
+  already_due: boolean;
+};
+
+/** Clears retry_after immediately so a deferred job is re-offered on the next assignment poll. */
+export function runJobNow(jobId: string) {
+  return apiFetch<RunJobNowResponse>(`/api/v1/jobs/${encodeURIComponent(jobId)}/run-now`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+}
+
 export function fetchPackages(agentId?: string) {
   const q = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
   return apiFetch<PackagesResponse>(`/api/v1/packages${q}`);
@@ -348,8 +443,116 @@ export function fetchPackageArtifactMeta(packageKey: string, platform?: string |
   );
 }
 
+export type InstallatorVersionsResponse = {
+  versions: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export type InstallatorVersionFilesResponse = {
+  version: string;
+  files: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export type InstallatorModelsResponse = {
+  models: string[];
+  source?: string;
+  server_time?: string;
+};
+
+export function fetchInstallatorVersions() {
+  return apiFetch<InstallatorVersionsResponse>("/api/v1/installator/versions");
+}
+
+export function fetchInstallatorVersionFiles(version: string) {
+  return apiFetch<InstallatorVersionFilesResponse>(
+    `/api/v1/installator/versions/${encodeURIComponent(version)}/files`,
+  );
+}
+
+export function fetchInstallatorModels() {
+  return apiFetch<InstallatorModelsResponse>("/api/v1/installator/models");
+}
+
 export function createPackageJob(body: Record<string, unknown>) {
   return apiFetch<{ job_id: string }>("/api/v1/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function createInjectoRecipeJob(body: Record<string, unknown>) {
+  return createPackageJob({ ...body, type: "injecto_recipe" });
+}
+
+export type ScriptUploadEntry = {
+  entry_relative_path: string;
+  display_name?: string;
+};
+
+export type ScriptUploadMeta = {
+  upload_id: string;
+  filename: string;
+  original_filename?: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+  entries: ScriptUploadEntry[];
+  published_package_key?: string | null;
+};
+
+export type ScriptUploadsListResponse = {
+  mode: string;
+  root: string;
+  uploads: ScriptUploadMeta[];
+  server_time?: string;
+};
+
+export type ScriptUploadPublishResponse = {
+  package_key: string;
+  platform: string;
+  catalog_scope?: string;
+  package_version?: string;
+  sha256: string;
+  size_bytes: number;
+  entries: ScriptUploadEntry[];
+  disruptive?: boolean;
+  artifact_path_suffix_template?: string;
+  server_time?: string;
+};
+
+export function fetchScriptUploads() {
+  return apiFetch<ScriptUploadsListResponse>("/api/v1/script-uploads");
+}
+
+export function fetchScriptUpload(uploadId: string) {
+  return apiFetch<ScriptUploadMeta>(`/api/v1/script-uploads/${encodeURIComponent(uploadId)}`);
+}
+
+export function uploadScriptFile(file: File) {
+  const q = new URLSearchParams({ filename: file.name });
+  return apiFetch<ScriptUploadMeta>(`/api/v1/script-uploads?${q}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+}
+
+export function publishScriptUpload(
+  uploadId: string,
+  body: {
+    package_key?: string;
+    overwrite?: boolean;
+    /** win | AL2023 | cross (root catalog). */
+    platform?: string;
+    package_version?: string;
+    disruptive?: boolean;
+  },
+) {
+  return apiFetch<ScriptUploadPublishResponse>(`/api/v1/script-uploads/${encodeURIComponent(uploadId)}/publish`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

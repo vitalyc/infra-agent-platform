@@ -106,9 +106,9 @@ Difference between sub-items = **view config** only (filters, columns, sort).
 
 | `id` | `title` | Default filters |
 |------|---------|-----------------|
-| `all` | All Hosts | env: all, product: all |
-| `renderbox-nodes` | RenderBox Nodes | env: all, product: `renderbox` |
-| `bb-machines` | BB Machines | env: all, product: `renderbox` + `highlights`, role: `jobber` (when role filter exists) |
+| `all` | All Hosts | env: all, product: all, host type: all |
+
+Product/host-type combinations (e.g. former RenderBox Nodes / BB Machines) are user-saved views, not shipped seeds.
 
 Seed presets are **not** stored in the views API (`owner: system`, read-only in UI).
 
@@ -138,6 +138,7 @@ type HostsView = {
   filters: {
     environments?: string[];  // omitted or [] = all
     products?: string[];
+    hostTypes?: string[];       // "injecto" | "general"; omitted or [] = all
     status?: string;            // host/service status filter, "all" default
     search?: string;            // optional saved search text
   };
@@ -410,7 +411,6 @@ Node server serves:
 ## 13. Open items (non-blocking)
 
 - Exact auth-service HTTP endpoints (login, refresh, verify)
-- BB Machines seed filter fields once role tagging is consistent in inventory
 - Grouping in HostsView schema (reserved)
 
 ---
@@ -420,7 +420,7 @@ Node server serves:
 - [ ] Login only through auth-service
 - [ ] Hosts list polls every 10–15s without services embedded
 - [ ] Expand row fetches services + jobs once per host per session
-- [ ] Seed presets: All Hosts, RenderBox Nodes, BB Machines
+- [ ] Seed presets: All Hosts (product/host-type views via Save as…)
 - [ ] Save as creates server-side view; appears in sidebar
 - [ ] GPU column shows `no data` when absent
 - [ ] `display_hostname` in host column

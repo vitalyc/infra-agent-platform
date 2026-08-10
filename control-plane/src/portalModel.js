@@ -146,24 +146,87 @@ function hostProductsFromTags(hostTags) {
   const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
   const products = new Set();
   for (const key of HOST_PRODUCT_TAG_KEYS) {
-    if (ht[key] != null && String(ht[key]).trim()) products.add(String(ht[key]));
+    const v = trimTag(ht[key]);
+    if (v) products.add(v);
   }
-  if (!products.size) products.add("unassigned");
-  return Array.from(products);
+  return products;
 }
 
 function hostEnvironmentsFromTags(hostTags) {
   const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
-  if (ht.environment != null && String(ht.environment).trim()) return [String(ht.environment)];
-  return ["unassigned"];
+  const envs = new Set();
+  const env = trimTag(ht.environment);
+  if (env) envs.add(env);
+  return envs;
 }
 
-function hostProducts(rec) {
-  return hostProductsFromTags(effectiveHostTags(rec));
+function serviceOwnProduct(service) {
+  const s = service || {};
+  const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
+  const group = s.group && typeof s.group === "object" ? s.group : {};
+  return trimTag(tags.product) || trimTag(group.product);
 }
 
-function hostEnvironments(rec) {
-  return hostEnvironmentsFromTags(effectiveHostTags(rec));
+function serviceOwnEnvironment(service) {
+  const s = service || {};
+  const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
+  return trimTag(tags.environment);
+}
+
+/**
+ * Host products = non-dead service products (first) ∪ host/EC2 tags.
+ * Application-level service tags take display priority; filter matches any value.
+ * Set preserves insertion order and uniqueness.
+ */
+function hostProducts(rec, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const products = new Set();
+
+  for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    if (effective.status === "dead") continue;
+    const product = serviceOwnProduct(s);
+    if (product) products.add(product);
+  }
+
+  for (const product of hostProductsFromTags(effectiveHostTags(rec))) {
+    products.add(product);
+  }
+
+  if (!products.size) products.add("unassigned");
+  return Array.from(products);
+}
+
+/**
+ * Host environments = non-dead service environments (first) ∪ host/EC2 tags.
+ * Uses each service's own tags.environment only (no host-env fallback per service).
+ */
+function hostEnvironments(rec, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const environments = new Set();
+
+  for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    if (effective.status === "dead") continue;
+    const env = serviceOwnEnvironment(s);
+    if (env) environments.add(env);
+  }
+
+  for (const env of hostEnvironmentsFromTags(effectiveHostTags(rec))) {
+    environments.add(env);
+  }
+
+  if (!environments.size) environments.add("unassigned");
+  return Array.from(environments);
+}
+
+/** Host workload class from injecto facts — not a product. */
+function deriveHostType(injecto) {
+  if (!injecto || typeof injecto !== "object") return "general";
+  if (injecto.present || injecto.injecto_version) return "injecto";
+  return "general";
 }
 
 function buildHostListItem(rec, opts) {
@@ -172,6 +235,20 @@ function buildHostListItem(rec, opts) {
   const hf = rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
+  const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
+  const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  const injectoSummary = injecto
+    ? {
+        present: Boolean(injecto.present),
+        injecto_version: injecto.injecto_version || null,
+        medialook_version: injecto.medialook_version || null,
+        medialook_plugin: injecto.medialook_plugin || null,
+        bluefish_mode: injecto.bluefish_mode || null,
+        bluefish_version: injecto.bluefish_version || null,
+        nvidia_gpu_count: nvidia.length,
+        collected_at: injecto.collected_at || null,
+      }
+    : null;
 
   return {
     agent_id: rec.agent_id,
@@ -181,11 +258,15 @@ function buildHostListItem(rec, opts) {
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
     tags: effectiveHostTags(rec),
     metrics: hostMetrics(rec.host_status, rec.metrics_peaks),
-    gpu: null,
+    gpu: nvidia.length
+      ? { count: nvidia.length, labels: nvidia.slice(0, 4) }
+      : null,
+    injecto: injectoSummary,
+    host_type: deriveHostType(injectoSummary),
     service_counts: serviceCounts(effectiveServices),
     alert_counts: metricEpisodes.alertCounts(rec.metric_events, nowMs),
-    products: hostProducts(rec),
-    environments: hostEnvironments(rec),
+    products: hostProducts(rec, opts),
+    environments: hostEnvironments(rec, opts),
     last_seen_at: rec.last_seen_at || null,
     agent_version: hf.agent_version || null,
   };
@@ -297,4 +378,5 @@ module.exports = {
   sharedPidSetForHost,
   hostProducts,
   hostEnvironments,
+  deriveHostType,
 };

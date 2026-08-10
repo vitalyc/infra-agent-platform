@@ -36,9 +36,29 @@ Static-ish host identity and network (refreshed each heartbeat).
 | `display_hostname` | string | Human-friendly name: EC2 tag `Name`, else `local-hostname`, else `hostname` |
 | `agent_version` | string | From `agent-service/package.json` |
 | `config_tags` | object | From agent `.env`: `AGENT_TAG_*`, `ENVIRONMENT` (raw; CP applies priority) |
+| `injecto` | object \| omitted | Windows Injecto host facts (see below); omitted on Linux |
 | `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address }` |
 | `network.primary_ip` | string \| null | First interface address |
 | `network.ec2` | object \| null | EC2 instance metadata when running on AWS (see below) |
+
+#### `injecto` (Windows, when collector runs)
+
+Collected by `agent-service/src/injectoCollector.js` each heartbeat (best-effort).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `present` | boolean | True when Injecto/MediaLook/Bluefish/NVIDIA signals were found |
+| `injecto_version` | string \| null | `ProductVersion` of InjectoClient exe |
+| `injecto_client_path` | string \| null | Path used for version probe |
+| `medialook_version` | string \| null | FileVersion of Medialooks.MFormats.x64.dll |
+| `medialook_plugin` | string \| null | ProductVersion of Medialooks.Device.BF.x64.dll |
+| `bluefish_mode` | string | `FIFO` \| `FRAME_STORE` \| `unknown` (from HKCU Injecto `UseBFFifo`) |
+| `bluefish_version` | string \| null | FileVersion of BlueToolbox.exe |
+| `nvidia_gpus` | string[] | `DeviceName DriverVersion` from WMI DISPLAY drivers |
+| `registry` | object | Selected Injecto HKCU values (`use_bf_fifo`, `preset`, …) |
+| `console_user_sid` | string \| null | SID of interactive user (explorer owner) |
+| `collected_at` | ISO string | Collection timestamp |
+| `errors` | array | Soft probe failures `{ code, detail }` |
 
 #### `network.ec2` (on AWS only)
 

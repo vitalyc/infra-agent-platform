@@ -16,8 +16,7 @@ export function AppHeaderBar() {
     clearProducts,
   } = usePortalFilters();
 
-  const hasFilters =
-    showFilters && (envOptions.length > 0 || productOptions.length > 0);
+  const hasFilters = showFilters && (envOptions.length > 0 || productOptions.length > 0);
   const hasTitle = Boolean(pageTitle?.title);
 
   if (!hasFilters && !hasTitle) return null;

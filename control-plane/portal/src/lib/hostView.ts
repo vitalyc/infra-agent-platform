@@ -24,6 +24,12 @@ export const HOSTS_COLUMN_IDS = [
   "metricsAt",
   "hostTags",
   "tagName",
+  "injectoVer",
+  "mediaLook",
+  "mlPlugin",
+  "blfishMode",
+  "blfishDriver",
+  "nvidiaCount",
 ] as const;
 
 export const HOSTS_COLUMN_LABELS: Record<(typeof HOSTS_COLUMN_IDS)[number], string> = {
@@ -50,6 +56,12 @@ export const HOSTS_COLUMN_LABELS: Record<(typeof HOSTS_COLUMN_IDS)[number], stri
   metricsAt: "Metrics Collected",
   hostTags: "Host Tags",
   tagName: "Name (tag)",
+  injectoVer: "Injecto Ver",
+  mediaLook: "MediaLook",
+  mlPlugin: "ML Plugin",
+  blfishMode: "Bluefish Mode",
+  blfishDriver: "Bluefish Driver",
+  nvidiaCount: "NVIDIA GPUs",
 };
 
 export function visibilityFromColumnIds(columnIds: string[]): VisibilityState {

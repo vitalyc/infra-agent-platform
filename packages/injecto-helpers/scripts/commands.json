@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "package_key": "injecto-helpers",
+  "package_version": "2.0.0",
+  "commands": [
+    {
+      "command_ref": "injecto-helpers/rename-current",
+      "display_name": "Rename current Injecto install folder",
+      "approval_title": "Rename C:\\Injecto ?",
+      "approval_description": "Stops Injecto processes and renames C:\\Injecto to a versioned backup folder.",
+      "entry_relative": "rename-current.ps1",
+      "disruptive": true
+    },
+    {
+      "command_ref": "injecto-helpers/smoke",
+      "display_name": "Injecto helpers smoke (echo)",
+      "entry_relative": "smoke.cmd",
+      "disruptive": false
+    }
+  ]
+}

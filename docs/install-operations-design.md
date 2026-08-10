@@ -173,7 +173,7 @@ Transitions and **whether download starts before user approval** should be a **p
 
 - Persist jobs and events (storage choice aligned with existing control-plane patterns). **Implemented (MVP slice):** jobs stored in the same JSON state file as agents; `GET /api/v1/agents/{agent_id}/assignments`, `POST /api/v1/jobs` (operator auth), `POST /api/v1/jobs/{id}/state|logs|result`, `GET /api/v1/debug/jobs`, `GET /api/v1/ui/jobs`, authenticated `GET /api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip` for local smoke.
 - Package catalog on disk: **default** repo-root **`commands/`** (`CONTROL_PLANE_COMMANDS_DIR`), `GET /api/v1/packages`, `GET /api/v1/packages/{key}/commands`, `GET /api/v1/packages/{key}/artifact-meta`, agent download `GET /api/v1/agents/{agent_id}/command-bundles/{key}.zip`. Optional **`commands.json`** in packages still recommended but not required for root-level exes/bats.
-- Package upload + index generation (or manifest parse). **Not done** for arbitrary operator uploads — add zips to `commands/` on the server host (or point `CONTROL_PLANE_COMMANDS_DIR` at shared storage).
+- Package upload + index generation (or manifest parse). **Partial (POC):** Script Maker **Custom User File** uploads land in tmp staging (`CONTROL_PLANE_SCRIPT_UPLOADS_*`), then **Publish** copies into `commands/win/{package_key}.zip` (disk or S3 catalog). Agent downloads tmp via `GET /api/v1/agents/{id}/script-uploads/{upload_id}.zip`. Abandoned tmp cleanup is external (lifecycle / ops script).
 - Minimal operator UI: list commands, assign job to `agent_id`, view stream and final status. **Partially** — use `debug/jobs` and state file inspection until UI exists.
 
 ### Phase C — agent-service MVP
@@ -194,7 +194,7 @@ Transitions and **whether download starts before user approval** should be a **p
 
 ## Try it locally (smoke)
 
-Prerequisites: Node.js, two terminals, `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` and `CONTROL_PLANE_DEBUG_TOKEN` from control-plane `.env` (defaults exist in `control-plane/src/config.js`).
+Prerequisites: Node.js, two terminals, `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` and `CONTROL_PLANE_DEBUG_TOKEN` set in control-plane `.env`. `CONTROL_PLANE_DEBUG_TOKEN` has **no default** — while it is unset, `/api/v1/debug/*` returns `404 debug_routes_disabled`. Startup logs which mode is active.
 
 **From the UI (signed in):** open **Hosts**, use **Smoke job** on a row, then **Queue job** in the dialog. The page calls `GET /api/v1/fixtures/package-command-smoke/meta` and `POST /api/v1/jobs` with your session (Cognito cookies or debug bearer if you use that mode).
 
@@ -244,12 +244,30 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/api/v1/jobs" `
 
 If the committed zip changes, recompute **SHA256** of `fixtures/package-command-smoke.zip` and update the curl example. Jobs with **`require_user_approval: true`** only move to `awaiting_user` until `agent-ui` exists (no execution yet).
 
+## Injecto recipe jobs (`injecto_recipe`)
+
+Replaces the legacy Installator multi-step package builder.
+
+- **Builder:** control-plane portal `/injecto/install` (not agent-ui).
+- **Job type:** `injecto_recipe` with ordered `steps[]`.
+- **Step ops:**
+  - `package_command` — materialize catalog zip and run entry (same runner internals as single package jobs).
+  - `registry_set` — enqueue HKCU write for the interactive **session-tasks** helper (`agent-ui/launcher/session-tasks.mjs`).
+- **Approval:** one agent-ui gate for the whole recipe (`require_user_approval`).
+- **Failure:** stop on first failed step; remaining steps skipped.
+- **Host inventory:** `host_facts.injecto` from `agent-service` collector (GPU, versions, Bluefish mode).
+- **Artifact origins (legacy S3):** versions `s3://installator-data/versions/` (live-listed by control-plane for Download/Install + Patch), models `s3://tgi-prod-models/models/`, other installer assets under `s3://installator-data/` — see `docs/injecto-cutover.md`.
+
+See `docs/injecto-cutover.md` for fleet migration off InstallatorService.
+
 ## Related documents
 
 - Repository overview: `architecture.md` (Jobs and Windows user-aware behavior).  
 - `agent-service/docs/architecture.md` — job runner and session awareness.  
 - `agent-ui/docs/architecture.md` — local endpoints and UX principles.  
 - `control-plane/docs/agent-api.md` — agent + operator contracts; on-disk **`commands/`** catalog and bundle download are implemented for MVP.
+- `docs/injecto-cutover.md` — Installator replacement cutover.
+- `docs/injecto-live-metrics.md` — Injecto app heartbeat for FPS/temps.
 
 ## Open questions
 

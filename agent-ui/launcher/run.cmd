@@ -1,7 +1,8 @@
 @echo off
 REM Startup / manual entry: spawn launcher with NO console, then exit.
+REM Named run.cmd (not start.cmd) because CMD's built-in START command shadows start.cmd.
 REM Users used to close the visible cmd window and kill the launcher.
-REM For a visible debug console: start.cmd --foreground
+REM For a visible debug console: run.cmd --foreground
 cd /d "%~dp0"
 if /I "%~1"=="--foreground" goto :foreground
 

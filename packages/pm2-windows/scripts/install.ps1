@@ -42,15 +42,18 @@ function Ensure-NodeOnPath {
 }
 
 function Ensure-NpmOnPath {
-  $npm = Get-Command npm -ErrorAction SilentlyContinue
+  # Always resolve the Windows CMD shim explicitly. `Get-Command npm` may
+  # resolve npm.ps1 first in PowerShell, which can break npm argument parsing.
+  $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
   if ($npm) { return $npm.Source }
+
   $nodeDir = Split-Path (Ensure-NodeOnPath) -Parent
   $npmCmd = Join-Path $nodeDir "npm.cmd"
   if (Test-Path -LiteralPath $npmCmd) {
     $env:Path = "$nodeDir;$env:Path"
     return $npmCmd
   }
-  throw "npm not found. Reinstall Node.js or add npm to PATH."
+  throw "npm.cmd not found. Reinstall Node.js or add the Node.js directory to PATH."
 }
 
 function Ensure-Pm2Layout {
@@ -127,9 +130,10 @@ function Install-Pm2Package {
     Write-Host "Installing $Pm2Package under $NpmPrefix ..."
   }
 
-  # Use npm.cmd explicitly: `& npm` resolves to npm.ps1 and breaks argument parsing ("Unknown command: pm").
+  # npm.cmd is a Windows CMD shim. Run it through cmd.exe explicitly so
+  # PowerShell never substitutes npm.ps1 or changes shim argument handling.
   $npmCmd = Ensure-NpmOnPath
-  & $npmCmd install --global $Pm2Package --prefix $NpmPrefix --cache $NpmCache --no-audit --no-fund
+  & $env:ComSpec /d /s /c "`"$npmCmd`" install --global `"$Pm2Package`" --prefix `"$NpmPrefix`" --cache `"$NpmCache`" --no-audit --no-fund"
   if ($LASTEXITCODE -ne 0) {
     throw "npm install -g $Pm2Package --prefix $NpmPrefix failed with exit code $LASTEXITCODE"
   }
@@ -142,15 +146,28 @@ function Install-Pm2Package {
 
 function Verify-Pm2Cli {
   $pm2Cmd = Join-Path $NpmPrefix "pm2.cmd"
-  $versionLines = @(& $pm2Cmd --version 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    throw "pm2 --version failed: $($versionLines -join ' ')"
+  if (-not (Test-Path -LiteralPath $pm2Cmd)) {
+    throw "pm2.cmd not found at $pm2Cmd"
   }
-  $version = ($versionLines | Select-Object -First 1).ToString().Trim()
-  if (-not $version) {
-    throw "pm2 --version returned empty output"
+
+  Write-Host "Testing PM2 CLI: $pm2Cmd"
+
+  # pm2.cmd is a Windows CMD shim. Run it through cmd.exe explicitly.
+  # Do not require captured stdout to contain the version: on some Windows/PowerShell
+  # combinations the command succeeds but its output is not captured reliably.
+  $versionLines = @(& $env:ComSpec /d /s /c "`"$pm2Cmd`" --version" 2>&1)
+  $pm2ExitCode = $LASTEXITCODE
+
+  if ($pm2ExitCode -ne 0) {
+    throw "PM2 CLI test failed with exit code ${pm2ExitCode}: $($versionLines -join ' ')"
   }
-  Write-Host "[OK] pm2 version: $version ($pm2Cmd)"
+
+  $version = (($versionLines | Where-Object { $_ -ne $null } | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ }) | Select-Object -First 1)
+  if ($version) {
+    Write-Host "[OK] pm2 version: $version ($pm2Cmd)"
+  } else {
+    Write-Host "[OK] PM2 CLI returned exit code 0 ($pm2Cmd)"
+  }
   Write-Host "[OK] PM2_HOME: $Pm2Home"
 }
 
