@@ -42,15 +42,18 @@ function Ensure-NodeOnPath {
 }
 
 function Ensure-NpmOnPath {
-  $npm = Get-Command npm -ErrorAction SilentlyContinue
+  # Always resolve the Windows CMD shim explicitly. `Get-Command npm` may
+  # resolve npm.ps1 first in PowerShell, which can break npm argument parsing.
+  $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
   if ($npm) { return $npm.Source }
+
   $nodeDir = Split-Path (Ensure-NodeOnPath) -Parent
   $npmCmd = Join-Path $nodeDir "npm.cmd"
   if (Test-Path -LiteralPath $npmCmd) {
     $env:Path = "$nodeDir;$env:Path"
     return $npmCmd
   }
-  throw "npm not found. Reinstall Node.js or add npm to PATH."
+  throw "npm.cmd not found. Reinstall Node.js or add the Node.js directory to PATH."
 }
 
 function Ensure-Pm2Layout {
@@ -127,9 +130,10 @@ function Install-Pm2Package {
     Write-Host "Installing $Pm2Package under $NpmPrefix ..."
   }
 
-  # Use npm.cmd explicitly: `& npm` resolves to npm.ps1 and breaks argument parsing ("Unknown command: pm").
+  # npm.cmd is a Windows CMD shim. Run it through cmd.exe explicitly so
+  # PowerShell never substitutes npm.ps1 or changes shim argument handling.
   $npmCmd = Ensure-NpmOnPath
-  & $npmCmd install --global $Pm2Package --prefix $NpmPrefix --cache $NpmCache --no-audit --no-fund
+  & $env:ComSpec /d /s /c "`"$npmCmd`" install --global `"$Pm2Package`" --prefix `"$NpmPrefix`" --cache `"$NpmCache`" --no-audit --no-fund"
   if ($LASTEXITCODE -ne 0) {
     throw "npm install -g $Pm2Package --prefix $NpmPrefix failed with exit code $LASTEXITCODE"
   }
