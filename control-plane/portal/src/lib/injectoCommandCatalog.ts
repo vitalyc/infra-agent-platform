@@ -1,4 +1,4 @@
-/** Command palette + flow step types for Injecto Script Maker. */
+/** Command palette + flow step types for Script + Package Maker (Injecto pack optional). */
 
 export const PRESETS = [
   "Basketball NBA (3D)",
@@ -86,58 +86,100 @@ export type CommandDef = {
   label: string;
   description: string;
   defaultParams: FlowStepParams;
+  /** When true, only shown for Injecto/Windows hosts. */
+  injectoOnly?: boolean;
 };
 
-export const COMMAND_PALETTE: CommandDef[] = [
+/** Global Script + Package Maker steps (any OS). */
+export const CORE_COMMAND_PALETTE: CommandDef[] = [
   {
     kind: "download",
     label: "Download",
-    description: "Materialize Installator version, catalog package, model, or Custom User File (no run)",
+    description: "Materialize a catalog package or Custom User File (.bat/.ps1/.sh/.zip) — no run yet",
+    defaultParams: { downloadSource: "package", packageRef: "" },
+  },
+  {
+    kind: "run",
+    label: "Run",
+    description: "Run an entry from a prior Download in this script (.sh / .ps1 / .bat / .exe)",
+    defaultParams: { source: "package", version: "", file: "", packageRef: "", uploadId: "", argv: "" },
+  },
+];
+
+/** Injecto Windows pack — Installator, registry, helpers. Hidden on Linux / non-Injecto. */
+export const INJECTO_COMMAND_PALETTE: CommandDef[] = [
+  {
+    kind: "download",
+    label: "Download (Injecto)",
+    description: "Materialize Installator version, model, catalog package, or Custom User File",
     defaultParams: { downloadSource: "version", version: "" },
+    injectoOnly: true,
   },
   {
     kind: "installator_install",
     label: "Install InjectoSetup",
     description: "Run InjectoSetup.exe from a version already added via Download",
     defaultParams: { version: "" },
-  },
-  {
-    kind: "run",
-    label: "Run",
-    description: "Run bat/cmd/exe/ps1 from a prior Download in this script",
-    defaultParams: { source: "version", version: "", file: "", packageRef: "", uploadId: "", argv: "" },
+    injectoOnly: true,
   },
   {
     kind: "package_rename",
     label: "Rename current version",
     description: "Catalog helper package (injecto-helpers)",
     defaultParams: { packageRef: "" },
+    injectoOnly: true,
   },
   {
     kind: "package_ml",
     label: "Install ML Plugin",
     description: "Catalog package for MediaLook plugin",
     defaultParams: { packageRef: "" },
+    injectoOnly: true,
   },
   {
     kind: "registry_ai",
     label: "Set AI Mode",
     description: "HKCU EnableAIKeying",
     defaultParams: { option: "None" },
+    injectoOnly: true,
   },
   {
     kind: "registry_preset",
     label: "Set Preset",
     description: "HKCU Preset / PresetType",
     defaultParams: { option: PRESETS[0] },
+    injectoOnly: true,
   },
   {
     kind: "registry_bf",
     label: "Set BF Mode",
     description: "Bluefish FIFO / FrameStore registry values",
     defaultParams: { option: "FrameStore" },
+    injectoOnly: true,
   },
 ];
+
+/** Full palette (core + Injecto). Prefer paletteForContext() in the UI. */
+export const COMMAND_PALETTE: CommandDef[] = [
+  ...CORE_COMMAND_PALETTE,
+  ...INJECTO_COMMAND_PALETTE.filter((c) => c.kind !== "download"),
+];
+
+export function paletteForContext(opts: { showInjectoPack: boolean }): {
+  core: CommandDef[];
+  injecto: CommandDef[];
+} {
+  return {
+    core: CORE_COMMAND_PALETTE,
+    injecto: opts.showInjectoPack ? INJECTO_COMMAND_PALETTE.filter((c) => c.kind !== "download") : [],
+  };
+}
+
+/** Download source options available for the selected host context. */
+export function downloadSourcesForContext(opts: { showInjectoPack: boolean }): DownloadSource[] {
+  if (opts.showInjectoPack) return ["version", "package", "model", "custom"];
+  return ["package", "custom"];
+}
 
 function isEnabledDownload(step: FlowStep | undefined): step is FlowStep {
   return Boolean(step && step.enabled && step.kind === "download");
@@ -243,7 +285,10 @@ export function stepUsesDownloadedVersion(step: FlowStep): boolean {
 let _seq = 0;
 
 export function createFlowStep(kind: CommandKind): FlowStep {
-  const def = COMMAND_PALETTE.find((c) => c.kind === kind);
+  const def =
+    CORE_COMMAND_PALETTE.find((c) => c.kind === kind) ||
+    INJECTO_COMMAND_PALETTE.find((c) => c.kind === kind) ||
+    COMMAND_PALETTE.find((c) => c.kind === kind);
   if (!def) throw new Error(`unknown_command_kind:${kind}`);
   _seq += 1;
   return {
@@ -255,7 +300,7 @@ export function createFlowStep(kind: CommandKind): FlowStep {
   };
 }
 
-/** Run combo: exe/bat/cmd/ps1; Install owns InjectoSetup*; skip txt. */
+/** Run combo: exe/bat/cmd/ps1/sh; Install owns InjectoSetup*; skip txt. */
 export function isRunnableCandidate(fileName: string): boolean {
   const name = String(fileName || "");
   const lower = name.toLowerCase();
@@ -264,7 +309,9 @@ export function isRunnableCandidate(fileName: string): boolean {
     lower.endsWith(".exe") ||
     lower.endsWith(".bat") ||
     lower.endsWith(".cmd") ||
-    lower.endsWith(".ps1")
+    lower.endsWith(".ps1") ||
+    lower.endsWith(".sh") ||
+    lower.endsWith(".bash")
   );
 }
 
@@ -289,4 +336,12 @@ export function collectTmpUploadIds(steps: FlowStep[]): string[] {
     out.push(id);
   }
   return out;
+}
+
+/** True when the flow uses Injecto-only step kinds (registry / setup / rename / ml). */
+export function flowUsesInjectoOnlySteps(steps: FlowStep[]): boolean {
+  const injectoKinds = new Set(
+    INJECTO_COMMAND_PALETTE.filter((c) => c.kind !== "download").map((c) => c.kind),
+  );
+  return steps.some((s) => s.enabled && injectoKinds.has(s.kind));
 }

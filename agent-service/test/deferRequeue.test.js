@@ -87,6 +87,7 @@ async function main() {
       localUiBridge,
       workDir,
       deferDefaultMinutes: 10,
+      forceUserApproval: true,
     });
 
     await new Promise((r) => setTimeout(r, 50));
@@ -127,6 +128,7 @@ async function main() {
       localUiBridge,
       workDir,
       deferDefaultMinutes: 20,
+      forceUserApproval: true,
     });
 
     await new Promise((r) => setTimeout(r, 50));
@@ -169,6 +171,7 @@ async function main() {
       localUiBridge,
       workDir,
       deferDefaultMinutes: 30,
+      forceUserApproval: true,
     });
 
     await new Promise((r) => setTimeout(r, 50));

@@ -207,7 +207,7 @@ Response `200`:
 
 If there are no jobs, `pending_jobs` is an empty array.
 
-`cancelled_job_ids` lists job IDs, targeted at this agent, that an operator has requested to cancel via `POST /api/v1/jobs/{job_id}/cancel` (see section 6c) **while already in flight** (`awaiting_user`, `downloading`, or `running` — a still-`queued` job is simply finalized server-side and never appears here or in `pending_jobs` again). The normal assignment poll on the agent stops being consulted once a job is in flight (single-in-flight-job-per-agent design), so an agent that wants to honor cancellation mid-run needs a second, lightweight poll of this same endpoint that is *not* gated by "job in flight" — check `cancelled_job_ids` for the job it is currently running/awaiting approval for. A job only leaves `cancelled_job_ids` once the agent has confirmed via `POST /api/v1/jobs/{job_id}/result` with `state: "cancelled"`.
+`cancelled_job_ids` lists job IDs, targeted at this agent, that an operator has requested to cancel via `POST /api/v1/jobs/{job_id}/cancel` (see section 6c) **while already in flight** (`downloading` / `running`, or a still-live `awaiting_user` waiter). A still-`queued` job is finalized server-side immediately and never appears here. An `awaiting_user` cancel is also finalized server-side immediately (no process has started), but the id remains in `cancelled_job_ids` for a short grace window so a still-live approval waiter can exit via `cancelSignal` instead of waiting out the auto-accept timer. The normal assignment poll on the agent stops being consulted once a job is in flight (single-in-flight-job-per-agent design), so an agent that wants to honor cancellation mid-run needs a second, lightweight poll of this same endpoint that is *not* gated by "job in flight" — check `cancelled_job_ids` for the job it is currently running/awaiting approval for. A job only leaves `cancelled_job_ids` once it is no longer active (agent confirmed, or the grace window for an immediate `awaiting_user` cancel elapsed).
 
 `active_job_pids` lists the last-reported OS process id (see the `pid` field on section 6b's progress payload) for every job of this agent's that is still in an active status (`awaiting_user`/`downloading`/`running`), regardless of cancel state. This exists for one specific failure mode: an agent-service restart mid-job loses all in-memory tracking of that job (no runner instance is running anymore, so nothing will ever post a terminal result for it), while control-plane still shows it as active — potentially "cancelling" forever if an operator had also requested a cancel. On every poll, an agent should check each entry here against the job it currently has an in-memory runner for (by `job_id`); for any entry it doesn't recognize, check whether that `pid` is still alive. If not, post a terminal result for it directly (`state: "failed"` or `"cancelled"`, `reason: "job_pid_not_found"`) to self-heal the stuck job — there is no other way for control-plane to learn the process is gone.
 
@@ -263,7 +263,7 @@ Field notes:
 - **`package.artifact`**: `kind` is `zip` in the first implementation; folder / multi-file artifacts may add `kind: "bundle"` later with a manifest URL list.
 - **`entry.relative_path`**: must resolve under the package root after extraction; only `.exe`, `.bat`, `.cmd` are allowed for `kind` `exe` / `bat_cmd`.
 - **`policy.materialize_before_user_approval`**: default **`false`** for disruptive installs so bytes are not fetched until the user approves in `agent-ui`.
-- **`policy.require_user_approval`**: when `true` on Windows, the agent moves the job to `awaiting_user`, exposes a pending action on the local UI API, and waits for approve/cancel before `downloading`.
+- **`policy.require_user_approval`**: when `true` on Windows, the agent moves the job to `awaiting_user`, exposes a pending action on the local UI API, and waits for approve/cancel before `downloading`. On Linux/non-Windows the agent ignores this flag (no interactive `agent-ui`) and proceeds immediately.
 
 Ack / lease (recommended for implementation):
 
@@ -437,20 +437,25 @@ What happens depends on where the job currently is:
 - **`queued`** (never dispatched to any agent yet): finalized to `cancelled` immediately. There is
   nobody to wait on, so this is synchronous — the response already reflects the final state, and
   the job disappears from that agent's `pending_jobs` on its very next assignments poll.
-- **`awaiting_user` / `downloading` / `running`** (already delivered to an agent): only
-  `cancel_requested_at` is stamped; `status` is left alone. The agent is the only party that can
-  safely kill an in-flight child process or unblock an approval wait — see the `cancelled_job_ids`
-  field on the assignments response (section 4) for how it learns about this. The job is only
-  truly done once the agent confirms via its normal `POST /api/v1/jobs/{job_id}/result` call with
-  `state: "cancelled"`.
+- **`awaiting_user`** (delivered, but no install process spawned yet): also finalized to
+  `cancelled` immediately. The approval waiter is RAM-only; if the agent restarted (or has no
+  `agent-ui`, e.g. Linux), waiting for agent confirmation would wedge the host forever under
+  single-in-flight. A still-live waiter is unblocked via `cancelled_job_ids` (grace window after
+  terminalization — see section 4).
+- **`downloading` / `running`** (process may be live): only `cancel_requested_at` is stamped;
+  `status` is left alone. The agent is the only party that can safely kill an in-flight child
+  process — see the `cancelled_job_ids` field on the assignments response (section 4) for how it
+  learns about this. The job is only truly done once the agent confirms via its normal
+  `POST /api/v1/jobs/{job_id}/result` call with `state: "cancelled"`.
 - Already terminal: `409 job_already_terminal`.
 - Unknown `job_id`: `404 unknown_job`.
 - Calling it again on a job that's already mid-cancel is a no-op (`already_requested: true`), not
   an error — the operator may click Cancel more than once while waiting for the agent to catch up.
 
-This mirrors the platform's postpone-not-interrupt policy: an operator can always *ask* a running
-job to stop, but the stop itself only happens at a point the agent chooses (between steps, not
-mid-syscall) — never a UI lie about an install having actually halted.
+This mirrors the platform's postpone-not-interrupt policy for **running** installs: an operator can
+always *ask* a running job to stop, but the stop itself only happens at a point the agent chooses
+(between steps, not mid-syscall) — never a UI lie about an install having actually halted.
+Approval waits are different: nothing has started, so cancel is immediate.
 
 Response `200`:
 
@@ -567,7 +572,7 @@ These routes are called from the **control plane UI** or automation using **oper
 - `GET {BASE}/api/v1/packages/{package_key}/commands` — runnable entries (zip root scan or one-level directory scan).
 - `GET {BASE}/api/v1/packages/{package_key}/artifact-meta` — `sha256` + `size_bytes` for zip packages (for building job JSON).
 - `GET {BASE}/api/v1/agents/{agent_id}/command-bundles/{package_key}.zip` — agent-authenticated download of `commands/{package_key}.zip`.
-- `GET {BASE}/api/v1/agents/{agent_id}/script-uploads/{upload_id}.zip` — agent-authenticated download of a Script Maker tmp Custom User File (staging before Publish into `commands/win/`).
+- `GET {BASE}/api/v1/agents/{agent_id}/script-uploads/{upload_id}.zip` — agent-authenticated download of a Script Maker tmp Custom User File (staging before Publish into `commands/win/`, `commands/AL2023/`, or cross-platform `commands/*.zip`).
 - `GET {BASE}/api/v1/ui/jobs?limit=` — recent jobs for operators (same auth as `/api/v1/hosts/summary`).
 - `POST {BASE}/api/v1/jobs` — create a `package_command` job (body as in subsection below).
 

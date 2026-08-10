@@ -15,15 +15,17 @@ import {
 import {
   AI_MODES,
   BF_MODES,
-  COMMAND_PALETTE,
   PRESETS,
   availableRunSourcesBefore,
   collectTmpUploadIds,
   createFlowStep,
+  downloadSourcesForContext,
   downloadedCustomsBefore,
   downloadedPackagesBefore,
   downloadedVersionsBefore,
+  flowUsesInjectoOnlySteps,
   isRunnableCandidate,
+  paletteForContext,
   stepUsesDownloadedVersion,
   type CommandKind,
   type DownloadSource,
@@ -42,6 +44,7 @@ import {
 } from "../lib/injectoScriptIo";
 import {
   formatPackageCommandOptionLabel,
+  isWindowsHostPlatform,
   loadPackageCommandOptions,
   type PackageCommandOption,
 } from "../lib/packageJob";
@@ -219,9 +222,10 @@ function StepParamsEditor(props: {
   scriptUploads: ScriptUploadMeta[];
   loadingUploads: boolean;
   onRefreshUploads: () => void;
+  showInjectoPack: boolean;
   onPatch: (patch: Partial<FlowStepParams>) => void;
 }) {
-  const { step, onPatch, ensureRunnables, downloadedVersions } = props;
+  const { step, onPatch, ensureRunnables, downloadedVersions, showInjectoPack } = props;
   const p = step.params;
   const version = String(p.version || "");
   const model = String(p.model || "");
@@ -294,12 +298,15 @@ function StepParamsEditor(props: {
   }
 
   if (step.kind === "download") {
-    const src: DownloadSource =
+    const allowedSources = downloadSourcesForContext({ showInjectoPack });
+    const rawSrc: DownloadSource =
       p.downloadSource === "package" ||
       p.downloadSource === "custom" ||
-      p.downloadSource === "model"
+      p.downloadSource === "model" ||
+      p.downloadSource === "version"
         ? p.downloadSource
-        : "version";
+        : "package";
+    const src: DownloadSource = allowedSources.includes(rawSrc) ? rawSrc : allowedSources[0] || "package";
     const selectedUpload = props.scriptUploads.find((u) => u.upload_id === p.uploadId);
     const entryOptions =
       selectedUpload?.entries?.map((e) => e.entry_relative_path) ||
@@ -328,10 +335,10 @@ function StepParamsEditor(props: {
               });
             }}
           >
-            <option value="version">Installator version</option>
-            <option value="package">Catalog package</option>
-            <option value="model">Model</option>
-            <option value="custom">Custom User File</option>
+            {allowedSources.includes("version") && <option value="version">Installator version</option>}
+            {allowedSources.includes("package") && <option value="package">Catalog package</option>}
+            {allowedSources.includes("model") && <option value="model">Model</option>}
+            {allowedSources.includes("custom") && <option value="custom">Custom User File</option>}
           </select>
         </div>
 
@@ -405,7 +412,7 @@ function StepParamsEditor(props: {
                 <input
                   ref={customFileRef}
                   type="file"
-                  accept=".bat,.cmd,.ps1,.exe,.zip"
+                  accept=".bat,.cmd,.ps1,.exe,.sh,.bash,.zip"
                   className="hidden"
                   onChange={(e) => void handleLocalUpload(e.target.files?.[0] || null)}
                 />
@@ -746,7 +753,7 @@ function updateFlow(updater: (prev: FlowStep[]) => FlowStep[]) {
 }
 
 export function InjectoInstallPage() {
-  usePageTitle("Injecto Script Maker");
+  usePageTitle("Script Maker", "Build multi-step scripts and publish packages for any host OS");
   const [hosts, setHosts] = useState<HostListItem[]>([]);
   const [agentId, setAgentId] = useState("");
   const [steps, setSteps] = useState<FlowStep[]>([]);
@@ -768,13 +775,30 @@ export function InjectoInstallPage() {
   const [scriptUploads, setScriptUploads] = useState<ScriptUploadMeta[]>([]);
   const [loadingUploads, setLoadingUploads] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [publishPlatform, setPublishPlatform] = useState("win");
+  const [publishVersion, setPublishVersion] = useState("1.0.0");
+  const [publishDisruptive, setPublishDisruptive] = useState(true);
+  const [requireApproval, setRequireApproval] = useState(true);
   const importInputRef = useRef<HTMLInputElement>(null);
   const draftRestoredRef = useRef(false);
 
-  const injectoHosts = useMemo(() => hosts.filter(isInjectoHost), [hosts]);
   const selectedHost = hosts.find((h) => h.agent_id === agentId) || null;
   const hostPlatform = String(selectedHost?.commands_platform || selectedHost?.os_family || "win");
+  const windowsHost = isWindowsHostPlatform(hostPlatform);
+  const showInjectoPack = windowsHost && Boolean(selectedHost && isInjectoHost(selectedHost));
+  const palette = useMemo(() => paletteForContext({ showInjectoPack }), [showInjectoPack]);
   const tmpUploadIds = useMemo(() => collectTmpUploadIds(steps), [steps]);
+
+  useEffect(() => {
+    if (windowsHost) {
+      setPublishPlatform("win");
+      setRequireApproval(true);
+    } else {
+      const plat = String(hostPlatform || "").trim();
+      setPublishPlatform(plat === "AL2023" || /linux/i.test(plat) ? "AL2023" : "cross");
+      setRequireApproval(false);
+    }
+  }, [windowsHost, hostPlatform]);
 
   useEffect(() => {
     if (draftRestoredRef.current) return;
@@ -792,8 +816,8 @@ export function InjectoInstallPage() {
         setHosts(r.hosts || []);
         setAgentId((prev) => {
           if (prev) return prev;
-          const first = (r.hosts || []).find(isInjectoHost);
-          return first ? first.agent_id : "";
+          const list = r.hosts || [];
+          return list[0]?.agent_id || "";
         });
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
@@ -914,7 +938,11 @@ export function InjectoInstallPage() {
 
   async function handleStart() {
     if (!agentId) {
-      setError("Select a target Injecto host.");
+      setError("Select a target host.");
+      return;
+    }
+    if (flowUsesInjectoOnlySteps(steps) && !showInjectoPack) {
+      setError("This script has Injecto-only steps; select a Windows Injecto host or remove those steps.");
       return;
     }
     setSubmitting(true);
@@ -926,19 +954,24 @@ export function InjectoInstallPage() {
         agentId,
         pkgOptions,
       });
+      const approvalOn = windowsHost && requireApproval;
       const resp = await createInjectoRecipeJob({
         type: "injecto_recipe",
         recipe_name: recipeName || undefined,
         targets: { agent_ids: [agentId] },
         steps: outSteps,
         policy: {
-          require_user_approval: true,
-          user_approval_prompt: {
-            title: recipeName || "Injecto install recipe",
-            description: "See step list on the agent approval prompt.",
-          },
+          require_user_approval: approvalOn,
+          ...(approvalOn
+            ? {
+                user_approval_prompt: {
+                  title: recipeName || "Script recipe",
+                  description: "See step list on the agent approval prompt.",
+                },
+              }
+            : {}),
         },
-        disruptive: true,
+        disruptive: publishDisruptive || flowUsesInjectoOnlySteps(steps),
       });
       setJobId(resp.job_id);
     } catch (e) {
@@ -1031,14 +1064,20 @@ export function InjectoInstallPage() {
           return;
         }
         let result;
+        const publishBody = {
+          package_key: packageKey.trim(),
+          platform: publishPlatform,
+          package_version: publishVersion.trim() || "1.0.0",
+          disruptive: publishDisruptive,
+        };
         try {
-          result = await publishScriptUpload(uploadId, { package_key: packageKey.trim() });
+          result = await publishScriptUpload(uploadId, publishBody);
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           if (msg === "package_exists") {
             const ok = window.confirm(`Package “${packageKey.trim()}” already exists. Overwrite?`);
             if (!ok) return;
-            result = await publishScriptUpload(uploadId, { package_key: packageKey.trim(), overwrite: true });
+            result = await publishScriptUpload(uploadId, { ...publishBody, overwrite: true });
           } else {
             throw e;
           }
@@ -1047,7 +1086,9 @@ export function InjectoInstallPage() {
           (result.entries && result.entries[0] && result.entries[0].entry_relative_path) ||
           undefined;
         next = rewriteUploadToPackage(next, uploadId, result.package_key, entryHint);
-        published.push(result.package_key);
+        published.push(
+          `${result.package_key}@${result.package_version || publishVersion} (${result.catalog_scope || result.platform})`,
+        );
       }
       setSteps(sanitizeFlow(next));
       saveScriptDraft(buildScriptDocument({ name: recipeName, steps: next, agentId }));
@@ -1097,9 +1138,10 @@ export function InjectoInstallPage() {
     <div className="p-4 max-w-5xl mx-auto space-y-4">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h1 className="text-lg font-semibold">Injecto Script Maker</h1>
+          <h1 className="text-lg font-semibold">Script + Package Maker</h1>
           <p className="text-xs text-muted-foreground mt-1">
-            Build a sequential install flow from commands. Local user approves once in agent-ui.
+            Build a sequential script for any host. Publish custom uploads into the commands catalog. One-shot catalog
+            runs stay on Hosts → Deploy Package.
           </p>
         </div>
         <Link to="/hosts/all" className="text-[11px] font-mono text-muted-foreground hover:text-foreground no-underline">
@@ -1116,12 +1158,16 @@ export function InjectoInstallPage() {
             onChange={(e) => setAgentId(e.target.value)}
           >
             <option value="">Select…</option>
-            {(injectoHosts.length ? injectoHosts : hosts).map((h) => (
-              <option key={h.agent_id} value={h.agent_id}>
-                {h.display_hostname || h.agent_id}
-                {h.injecto?.injecto_version ? ` · ${h.injecto.injecto_version}` : ""}
-              </option>
-            ))}
+            {hosts.map((h) => {
+              const plat = String(h.commands_platform || h.os_family || "").trim();
+              return (
+                <option key={h.agent_id} value={h.agent_id}>
+                  {h.display_hostname || h.agent_id}
+                  {plat ? ` · ${plat}` : ""}
+                  {h.injecto?.injecto_version ? ` · Injecto ${h.injecto.injecto_version}` : ""}
+                </option>
+              );
+            })}
           </select>
         </label>
         <label className="text-xs space-y-1">
@@ -1130,24 +1176,32 @@ export function InjectoInstallPage() {
             className="w-full bg-muted/40 border border-border rounded px-2 py-1.5 text-sm font-mono"
             value={recipeName}
             onChange={(e) => setRecipeName(e.target.value)}
-            placeholder="e.g. Zeev1 weekend patch"
+            placeholder="e.g. weekend patch / disk cleanup chain"
           />
         </label>
       </div>
 
-      {selectedHost?.injecto && (
-        <div className="text-[11px] font-mono text-muted-foreground border border-border/40 rounded px-3 py-2 bg-muted/20">
-          Host: {selectedHost.injecto.injecto_version || "—"} · ML {selectedHost.injecto.medialook_version || "—"} · BF{" "}
-          {selectedHost.injecto.bluefish_mode || "—"} · GPUs {selectedHost.injecto.nvidia_gpu_count ?? 0}
+      {selectedHost && (
+        <div className="text-[11px] font-mono text-muted-foreground border border-border/40 rounded px-3 py-2 bg-muted/20 flex flex-wrap gap-x-3 gap-y-1">
+          <span>
+            Platform: {hostPlatform || "—"}
+            {windowsHost ? " (Windows)" : " (no agent-ui approval)"}
+          </span>
+          {selectedHost.injecto?.present || selectedHost.injecto?.injecto_version ? (
+            <span>
+              Injecto {selectedHost.injecto.injecto_version || "—"} · ML {selectedHost.injecto.medialook_version || "—"} ·
+              BF {selectedHost.injecto.bluefish_mode || "—"} · GPUs {selectedHost.injecto.nvidia_gpu_count ?? 0}
+            </span>
+          ) : null}
         </div>
       )}
 
       <div className="space-y-2">
         <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground">Add command</div>
         <div className="flex flex-wrap gap-1.5">
-          {COMMAND_PALETTE.map((cmd) => (
+          {palette.core.map((cmd) => (
             <button
-              key={cmd.kind}
+              key={`core-${cmd.kind}`}
               type="button"
               title={cmd.description}
               onClick={() => addCommand(cmd.kind)}
@@ -1160,6 +1214,29 @@ export function InjectoInstallPage() {
             </button>
           ))}
         </div>
+        {palette.injecto.length > 0 && (
+          <>
+            <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground pt-1">
+              Injecto pack (Windows)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {palette.injecto.map((cmd) => (
+                <button
+                  key={`injecto-${cmd.kind}`}
+                  type="button"
+                  title={cmd.description}
+                  onClick={() => addCommand(cmd.kind)}
+                  className={cn(
+                    "px-2 py-1 text-[11px] font-mono rounded border border-border/60 bg-muted/25",
+                    "text-foreground/90 hover:bg-muted/50 hover:border-border",
+                  )}
+                >
+                  + {cmd.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
 
       <div className="space-y-2">
@@ -1236,6 +1313,7 @@ export function InjectoInstallPage() {
                   scriptUploads={scriptUploads}
                   loadingUploads={loadingUploads}
                   onRefreshUploads={() => void reloadUploads()}
+                  showInjectoPack={showInjectoPack}
                   onPatch={(patch) => patchParams(step.id, patch)}
                 />
               </li>
@@ -1254,6 +1332,56 @@ export function InjectoInstallPage() {
           </Link>
         </div>
       )}
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 border border-border/40 rounded-md p-3 bg-muted/10">
+        <label className="text-xs space-y-1">
+          <span className="text-muted-foreground font-mono">Publish platform</span>
+          <select
+            className={selectClass}
+            value={publishPlatform}
+            onChange={(e) => setPublishPlatform(e.target.value)}
+          >
+            <option value="win">win (commands/win/)</option>
+            <option value="AL2023">AL2023 (commands/AL2023/)</option>
+            <option value="cross">cross-platform (commands/*.zip)</option>
+          </select>
+        </label>
+        <label className="text-xs space-y-1">
+          <span className="text-muted-foreground font-mono">Package version</span>
+          <input
+            className={selectClass}
+            value={publishVersion}
+            onChange={(e) => setPublishVersion(e.target.value)}
+            placeholder="1.0.0"
+          />
+        </label>
+        <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer pt-5">
+          <input
+            type="checkbox"
+            className="mt-0.5 accent-primary"
+            checked={publishDisruptive}
+            onChange={(e) => setPublishDisruptive(e.target.checked)}
+          />
+          <span>
+            Mark published package disruptive (written into <code className="text-primary/80">commands.json</code>)
+          </span>
+        </label>
+        {windowsHost ? (
+          <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer pt-5">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-primary"
+              checked={requireApproval}
+              onChange={(e) => setRequireApproval(e.target.checked)}
+            />
+            <span>Require agent-ui approval before run</span>
+          </label>
+        ) : (
+          <p className="text-xs text-muted-foreground pt-5">
+            Approval skipped on this OS (no agent-ui popup).
+          </p>
+        )}
+      </div>
 
       <div className="flex gap-2 items-center flex-wrap">
         <button
@@ -1281,7 +1409,7 @@ export function InjectoInstallPage() {
           disabled={publishing || !tmpUploadIds.length}
           onClick={() => void handlePublishUploads()}
           className="px-3 py-1.5 text-sm font-mono rounded border border-border bg-muted/40 text-muted-foreground hover:text-foreground disabled:opacity-40"
-          title="Move tmp Custom User Files into the system catalog and rewrite script refs"
+          title="Move tmp Custom User Files into the system catalog (platform + commands.json) and rewrite script refs"
         >
           {publishing ? "Publishing…" : "Publish uploads"}
         </button>

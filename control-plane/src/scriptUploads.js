@@ -1,5 +1,6 @@
 /**
- * Script Maker Custom User File staging (tmp) + publish into commands/win catalog.
+ * Script Maker Custom User File staging (tmp) + publish into the commands catalog
+ * (platform subdir win|AL2023, or cross-platform root).
  */
 
 const fs = require("fs");
@@ -18,7 +19,13 @@ const commandsCatalog = require("./commandsCatalog");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
 const SAFE_UPLOAD_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-const ALLOWED_EXT = new Set([".bat", ".cmd", ".ps1", ".exe", ".zip"]);
+/** Single-file uploads and zip members scanned as runnables. */
+const ALLOWED_EXT = new Set([".bat", ".cmd", ".ps1", ".exe", ".sh", ".bash", ".zip"]);
+
+/** Publish into commands/win or commands/AL2023. */
+const PUBLISH_PLATFORM_KEYS = new Set(commandsPlatform.KNOWN_PLATFORMS);
+/** Publish into commands/*.zip (visible to both OS when entries match). */
+const PUBLISH_CROSS = "cross";
 
 function normalizePrefix(prefix) {
   return String(prefix || "")
@@ -63,12 +70,40 @@ function extOf(filename) {
   return m ? m[1] : "";
 }
 
-function listRunnableEntries(zipBuf, platformKey = commandsPlatform.PLATFORM_WIN) {
-  const cmds = commandsCatalog.listCommandsInZipBuffer(zipBuf, "upload", platformKey);
-  return cmds.map((c) => ({
-    entry_relative_path: c.entry_relative_path,
-    display_name: c.display_name || c.entry_relative_path,
-  }));
+/**
+ * Normalize publish destination.
+ * @param {string|null|undefined} raw
+ * @returns {{ platform: string, catalog_scope: 'platform'|'cross_platform' }}
+ */
+function normalizePublishTarget(raw) {
+  const v = String(raw || "").trim();
+  if (!v || v === PUBLISH_CROSS || v === "root" || v === "cross_platform" || v === "*") {
+    return { platform: PUBLISH_CROSS, catalog_scope: "cross_platform" };
+  }
+  if (PUBLISH_PLATFORM_KEYS.has(v)) {
+    return { platform: v, catalog_scope: "platform" };
+  }
+  const err = new Error("invalid_publish_platform");
+  err.code = "invalid_publish_platform";
+  throw err;
+}
+
+function listRunnableEntries(zipBuf, platformKey) {
+  if (platformKey) {
+    const cmds = commandsCatalog.listCommandsInZipBuffer(zipBuf, "upload", platformKey);
+    return cmds.map((c) => ({
+      entry_relative_path: c.entry_relative_path,
+      display_name: c.display_name || c.entry_relative_path,
+    }));
+  }
+  // Upload-time scan: accept Windows + Linux runnables so .sh custom files work before publish platform is chosen.
+  const byPath = new Map();
+  for (const pk of commandsPlatform.KNOWN_PLATFORMS) {
+    for (const e of listRunnableEntries(zipBuf, pk)) {
+      byPath.set(e.entry_relative_path, e);
+    }
+  }
+  return Array.from(byPath.values());
 }
 
 function wrapAsZip(filename, body) {
@@ -93,6 +128,62 @@ function wrapAsZip(filename, body) {
   };
 }
 
+/**
+ * Minimal commands.json for published Script Maker packages.
+ * @param {{ packageKey: string, packageVersion?: string|null, entries: Array<{entry_relative_path: string, display_name?: string}>, disruptive?: boolean }} opts
+ */
+function buildCommandsManifest(opts) {
+  const packageKey = String(opts.packageKey || "").trim();
+  const packageVersion =
+    opts.packageVersion != null && String(opts.packageVersion).trim()
+      ? String(opts.packageVersion).trim().slice(0, 128)
+      : "1.0.0";
+  const disruptive = opts.disruptive !== false;
+  const entries = Array.isArray(opts.entries) ? opts.entries : [];
+  const commands = entries
+    .map((e) => {
+      const entry = String(e.entry_relative_path || "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+/, "");
+      if (!entry || entry.includes("..") || entry.includes("/")) return null;
+      const stem = entry.replace(/\.[^.]+$/, "") || entry;
+      const safeStem = stem.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "run";
+      return {
+        command_ref: `${packageKey}/${safeStem}`,
+        display_name: e.display_name ? String(e.display_name).slice(0, 256) : entry,
+        entry_relative: entry,
+        disruptive,
+      };
+    })
+    .filter(Boolean);
+  if (!commands.length) {
+    const err = new Error("zip_has_no_runnables");
+    err.code = "zip_has_no_runnables";
+    throw err;
+  }
+  return {
+    schema_version: 1,
+    package_key: packageKey,
+    package_version: packageVersion,
+    commands,
+  };
+}
+
+/**
+ * Ensure zip contains commands.json (overwrite if present). Returns new buffer + sha256.
+ * @param {Buffer} zipBuf
+ * @param {object} manifest
+ */
+function embedManifestInZip(zipBuf, manifest) {
+  const zip = new AdmZip(zipBuf);
+  const json = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  const existing = zip.getEntries().find((e) => String(e.entryName || "").replace(/\\/g, "/") === "commands.json");
+  if (existing) zip.deleteFile(existing);
+  zip.addFile("commands.json", json);
+  const out = zip.toBuffer();
+  return { zipBuf: out, sha256: sha256Buffer(out), size_bytes: out.length };
+}
+
 async function readS3Body(client, bucket, key) {
   const resp = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   const chunks = [];
@@ -113,10 +204,32 @@ function metaFromParts(parts) {
   };
 }
 
-function createDiskScriptUploads({ uploadsDir, commandsDir, publishPlatform }) {
+function catalogDestDisk(commandsRoot, target, packageKey) {
+  if (target.catalog_scope === "cross_platform") {
+    return path.join(commandsRoot, `${packageKey}.zip`);
+  }
+  const platformDir = path.join(commandsRoot, target.platform);
+  fs.mkdirSync(platformDir, { recursive: true });
+  return path.join(platformDir, `${packageKey}.zip`);
+}
+
+function catalogDestS3Key(commandsPrefix, target, packageKey) {
+  if (target.catalog_scope === "cross_platform") {
+    return joinPrefix(commandsPrefix, `${packageKey}.zip`);
+  }
+  return joinPrefix(commandsPrefix, `${target.platform}/${packageKey}.zip`);
+}
+
+function artifactPathTemplate(target, packageKey) {
+  if (target.catalog_scope === "cross_platform") {
+    return `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(packageKey)}.zip`;
+  }
+  return `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(target.platform)}/${encodeURIComponent(packageKey)}.zip`;
+}
+
+function createDiskScriptUploads({ uploadsDir, commandsDir }) {
   const root = path.resolve(String(uploadsDir || "").trim());
   const commandsRoot = path.resolve(String(commandsDir || "").trim());
-  const platform = String(publishPlatform || commandsPlatform.PLATFORM_WIN).trim() || commandsPlatform.PLATFORM_WIN;
 
   function ensureRoot() {
     fs.mkdirSync(root, { recursive: true });
@@ -188,7 +301,7 @@ function createDiskScriptUploads({ uploadsDir, commandsDir, publishPlatform }) {
       if (!meta || !fs.existsSync(zp)) return null;
       return { buffer: fs.readFileSync(zp), meta };
     },
-    async publish({ uploadId, packageKey, overwrite }) {
+    async publish({ uploadId, packageKey, overwrite, platform, packageVersion, disruptive }) {
       const meta = readMeta(uploadId);
       if (!meta) {
         const err = new Error("unknown_upload");
@@ -201,19 +314,32 @@ function createDiskScriptUploads({ uploadsDir, commandsDir, publishPlatform }) {
         err.code = "invalid_package_key";
         throw err;
       }
-      const platformDir = path.join(commandsRoot, platform);
-      fs.mkdirSync(platformDir, { recursive: true });
-      const dest = path.join(platformDir, `${key}.zip`);
+      const target = normalizePublishTarget(platform);
+      const dest = catalogDestDisk(commandsRoot, target, key);
       if (fs.existsSync(dest) && !overwrite) {
         const err = new Error("package_exists");
         err.code = "package_exists";
         throw err;
       }
-      const buf = fs.readFileSync(zipPath(uploadId));
-      fs.writeFileSync(dest, buf);
+      const rawBuf = fs.readFileSync(zipPath(uploadId));
+      const scanPlatform =
+        target.catalog_scope === "platform" ? target.platform : null;
+      const entries = listRunnableEntries(rawBuf, scanPlatform);
+      if (!entries.length) {
+        const err = new Error("zip_has_no_runnables");
+        err.code = "zip_has_no_runnables";
+        throw err;
+      }
+      const manifest = buildCommandsManifest({
+        packageKey: key,
+        packageVersion,
+        entries,
+        disruptive,
+      });
+      const embedded = embedManifestInZip(rawBuf, manifest);
+      fs.writeFileSync(dest, embedded.zipBuf);
       meta.published_package_key = key;
       fs.writeFileSync(metaPath(uploadId), JSON.stringify(meta, null, 2), "utf8");
-      // Move semantics: remove staging zip+meta after successful publish.
       try {
         fs.unlinkSync(zipPath(uploadId));
         fs.unlinkSync(metaPath(uploadId));
@@ -222,31 +348,30 @@ function createDiskScriptUploads({ uploadsDir, commandsDir, publishPlatform }) {
       }
       return {
         package_key: key,
-        platform,
-        sha256: meta.sha256,
-        size_bytes: meta.size_bytes,
-        entries: meta.entries,
-        catalog_scope: "platform",
+        platform: target.platform,
+        catalog_scope: target.catalog_scope,
+        package_version: manifest.package_version,
+        sha256: embedded.sha256,
+        size_bytes: embedded.size_bytes,
+        entries,
+        disruptive: disruptive !== false,
+        artifact_path_suffix_template: artifactPathTemplate(target, key),
       };
     },
   };
 }
 
-function createS3ScriptUploads({ s3Client, bucket, tmpPrefix, commandsPrefix, publishPlatform }) {
+function createS3ScriptUploads({ s3Client, bucket, tmpPrefix, commandsPrefix }) {
   const client = s3Client;
   const bkt = String(bucket || "").trim();
   const tmp = normalizePrefix(tmpPrefix || "tmp/script-uploads");
   const cmds = normalizePrefix(commandsPrefix || "commands");
-  const platform = String(publishPlatform || commandsPlatform.PLATFORM_WIN).trim() || commandsPlatform.PLATFORM_WIN;
 
   function zipKey(id) {
     return joinPrefix(tmp, `${id}.zip`);
   }
   function metaKey(id) {
     return joinPrefix(tmp, `${id}.json`);
-  }
-  function catalogKey(packageKey) {
-    return joinPrefix(cmds, `${platform}/${packageKey}.zip`);
   }
 
   async function readMeta(id) {
@@ -334,7 +459,7 @@ function createS3ScriptUploads({ s3Client, bucket, tmpPrefix, commandsPrefix, pu
         return null;
       }
     },
-    async publish({ uploadId, packageKey, overwrite }) {
+    async publish({ uploadId, packageKey, overwrite, platform, packageVersion, disruptive }) {
       const meta = await readMeta(uploadId);
       if (!meta) {
         const err = new Error("unknown_upload");
@@ -347,7 +472,8 @@ function createS3ScriptUploads({ s3Client, bucket, tmpPrefix, commandsPrefix, pu
         err.code = "invalid_package_key";
         throw err;
       }
-      const dest = catalogKey(key);
+      const target = normalizePublishTarget(platform);
+      const dest = catalogDestS3Key(cmds, target, key);
       if (!overwrite) {
         try {
           await client.send(new HeadObjectCommand({ Bucket: bkt, Key: dest }));
@@ -361,11 +487,28 @@ function createS3ScriptUploads({ s3Client, bucket, tmpPrefix, commandsPrefix, pu
           if (status !== 404 && name !== "NotFound" && name !== "NoSuchKey") throw e;
         }
       }
+      const rawBuf = await readS3Body(client, bkt, zipKey(uploadId));
+      const scanPlatform =
+        target.catalog_scope === "platform" ? target.platform : null;
+      const entries = listRunnableEntries(rawBuf, scanPlatform);
+      if (!entries.length) {
+        const err = new Error("zip_has_no_runnables");
+        err.code = "zip_has_no_runnables";
+        throw err;
+      }
+      const manifest = buildCommandsManifest({
+        packageKey: key,
+        packageVersion,
+        entries,
+        disruptive,
+      });
+      const embedded = embedManifestInZip(rawBuf, manifest);
       await client.send(
-        new CopyObjectCommand({
+        new PutObjectCommand({
           Bucket: bkt,
-          CopySource: encodeURIComponent(`${bkt}/${zipKey(uploadId)}`).replace(/%2F/g, "/"),
           Key: dest,
+          Body: embedded.zipBuf,
+          ContentType: "application/zip",
         }),
       );
       try {
@@ -376,11 +519,14 @@ function createS3ScriptUploads({ s3Client, bucket, tmpPrefix, commandsPrefix, pu
       }
       return {
         package_key: key,
-        platform,
-        sha256: meta.sha256,
-        size_bytes: meta.size_bytes,
-        entries: meta.entries,
-        catalog_scope: "platform",
+        platform: target.platform,
+        catalog_scope: target.catalog_scope,
+        package_version: manifest.package_version,
+        sha256: embedded.sha256,
+        size_bytes: embedded.size_bytes,
+        entries,
+        disruptive: disruptive !== false,
+        artifact_path_suffix_template: artifactPathTemplate(target, key),
       };
     },
   };
@@ -394,13 +540,11 @@ function createScriptUploadsStore(config, s3Client) {
       bucket,
       tmpPrefix: config.CONTROL_PLANE_SCRIPT_UPLOADS_S3_PREFIX,
       commandsPrefix: config.CONTROL_PLANE_COMMANDS_S3_PREFIX,
-      publishPlatform: commandsPlatform.PLATFORM_WIN,
     });
   }
   return createDiskScriptUploads({
     uploadsDir: config.CONTROL_PLANE_SCRIPT_UPLOADS_DIR,
     commandsDir: config.CONTROL_PLANE_COMMANDS_DIR,
-    publishPlatform: commandsPlatform.PLATFORM_WIN,
   });
 }
 
@@ -412,4 +556,8 @@ module.exports = {
   slugPackageKey,
   isSafeUploadId,
   ALLOWED_EXT,
+  normalizePublishTarget,
+  buildCommandsManifest,
+  embedManifestInZip,
+  PUBLISH_CROSS,
 };

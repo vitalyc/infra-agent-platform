@@ -28,7 +28,7 @@ Download/Install in the portal recipe builder lists folders under `versions/` an
 ## Pre-flight (lab host)
 
 1. Install/update **agent-service** (Windows NSSM) with `AGENT_TAG_PRODUCT=injecto`.
-2. Install **agent-ui** launcher (`start.cmd`) at user logon — starts approve poller **and** `session-tasks.mjs`.
+2. Install **agent-ui** launcher (`run.cmd`) at user logon — starts approve poller **and** `session-tasks.mjs`.
 3. Build helpers: `packages\injecto-helpers\build.ps1` → ensure zip is in catalog (for Rename step).
 4. Confirm at least one folder exists under `s3://installator-data/versions/{name}/` with `InjectoSetup.exe` (+ optional patch exes).
 5. Confirm heartbeat shows `host_facts.injecto` (`GET …/v1/debug/heartbeat-payload` on agent).

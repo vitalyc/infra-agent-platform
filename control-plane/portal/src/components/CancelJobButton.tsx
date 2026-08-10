@@ -10,17 +10,18 @@ type CancelJobButtonProps = {
 };
 
 /**
- * Operator-facing Cancel action (see docs/agent-api.md section 6c). A still-`queued` job is
- * finalized immediately; anything already delivered to an agent only gets flagged — the agent is
- * the only party that can safely kill an in-flight process or unblock an approval wait, so the
- * job stays in its current status (with `cancel_requested_at` set) until it confirms.
+ * Operator-facing Cancel action (see docs/agent-api.md section 6c). A still-`queued` or
+ * `awaiting_user` job is finalized immediately (nothing spawned yet). Anything already
+ * downloading/running only gets flagged — the agent is the only party that can safely kill an
+ * in-flight process, so the job stays in its current status (with `cancel_requested_at` set)
+ * until it confirms.
  */
 export function CancelJobButton({ job, onCancelled }: CancelJobButtonProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isQueued = job.status === "queued";
+  const cancelsImmediately = job.status === "queued" || job.status === "awaiting_user";
 
   async function confirm() {
     setBusy(true);
@@ -82,10 +83,12 @@ export function CancelJobButton({ job, onCancelled }: CancelJobButtonProps) {
           }
         >
           <div className="space-y-3 text-sm text-muted-foreground leading-relaxed">
-            {isQueued ? (
+            {cancelsImmediately ? (
               <p>
-                <span className="font-mono text-foreground">{job.job_id}</span> hasn't been sent to the host yet, so
-                this takes effect immediately.
+                <span className="font-mono text-foreground">{job.job_id}</span>
+                {job.status === "queued"
+                  ? " hasn't been sent to the host yet, so this takes effect immediately."
+                  : " is only waiting for approval — nothing has started on the host, so this takes effect immediately."}
               </p>
             ) : (
               <>

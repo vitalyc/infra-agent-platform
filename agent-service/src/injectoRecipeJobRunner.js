@@ -206,7 +206,16 @@ async function runInjectoRecipeJob(opts) {
   if (!jobId) throw new Error("job_id_required");
 
   const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
-  const requireApproval = Boolean(policy.require_user_approval);
+  // agent-ui is Windows-only; forceUserApproval keeps unit tests portable across CI OS.
+  const requireApproval =
+    Boolean(policy.require_user_approval) &&
+    (process.platform === "win32" || Boolean(opts.forceUserApproval));
+  if (Boolean(policy.require_user_approval) && !requireApproval) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[injecto-recipe] job=${jobId} skip require_user_approval on ${process.platform} (agent-ui is Windows-only)`,
+    );
+  }
   const approvalTimeoutSec =
     policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600;
   const approvalTimeoutMs = Math.max(5000, approvalTimeoutSec * 1000);

@@ -593,6 +593,7 @@ function killProcessTree(child, signal) {
  * @param {number} opts.timeoutMs
  * @param {object|null} [opts.localUiBridge]
  * @param {boolean} [opts.skipUserApproval] - skip approval gate (recipe sub-steps)
+ * @param {boolean} [opts.forceUserApproval] - run approval gate even on non-Windows (unit tests)
  * @param {boolean} [opts.skipTerminalResult] - do not POST final /result (parent recipe owns terminal state)
  * @param {string|null} [opts.reuseExtractRoot] - skip download/extract; use this dir (recipe cache)
  * @param {object} [opts.progressContext] - {step_id, step_index, steps_total} for recipe sub-steps
@@ -610,6 +611,9 @@ async function runPackageCommandJob(opts) {
   const requestJson = opts.requestJson;
   const localUiBridge = opts.localUiBridge || null;
   const skipUserApproval = Boolean(opts.skipUserApproval);
+  // agent-ui is Windows-only; Linux would otherwise sit in awaiting_user with nobody to answer
+  // (and an in-memory timeout that dies on agent restart). Tests may force the gate on any OS.
+  const supportsInteractiveApproval = process.platform === "win32" || Boolean(opts.forceUserApproval);
   const skipTerminalResult = Boolean(opts.skipTerminalResult);
   // Recipe parent owns job status; avoid leaving shared job stuck in "downloading".
   const skipStateUpdates =
@@ -715,7 +719,13 @@ async function runPackageCommandJob(opts) {
     `[package-jobs] run start job=${jobId} ref=${job.command_ref || ""} agent=${agentId} work_base=${workBase}`,
   );
   const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
-  if (policy.require_user_approval && !skipUserApproval) {
+  if (policy.require_user_approval && !skipUserApproval && !supportsInteractiveApproval) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[package-jobs] job=${jobId} skip require_user_approval on ${process.platform} (agent-ui is Windows-only)`,
+    );
+  }
+  if (policy.require_user_approval && !skipUserApproval && supportsInteractiveApproval) {
     await postState("awaiting_user", { reason: "awaiting_agent_ui" });
     const approvalTimeoutSec =
       policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600;
@@ -746,15 +756,21 @@ async function runPackageCommandJob(opts) {
       // Dismiss the now-pointless agent-ui prompt (and clean up the bridge's own waiter state) —
       // otherwise the popup would keep showing a job the portal already reports as cancelled.
       localUiBridge.cancelForOperator(jobId);
-      await postResult({
-        job_id: jobId,
-        agent_id: agentId,
-        state: "cancelled",
-        exit_code: null,
-        duration_seconds: 0,
-        cancelled: true,
-        reason: "cancelled_by_operator",
-      });
+      try {
+        await postResult({
+          job_id: jobId,
+          agent_id: agentId,
+          state: "cancelled",
+          exit_code: null,
+          duration_seconds: 0,
+          cancelled: true,
+          reason: "cancelled_by_operator",
+        });
+      } catch (e) {
+        // Control-plane may already have finalized awaiting_user cancels immediately.
+        const msg = e && e.message ? String(e.message) : String(e);
+        if (!/job_already_terminal/i.test(msg)) throw e;
+      }
       // eslint-disable-next-line no-console
       console.log(`[package-jobs] job=${jobId} cancelled by operator while awaiting approval`);
       return { cancelled: true, reason: "cancelled_by_operator" };

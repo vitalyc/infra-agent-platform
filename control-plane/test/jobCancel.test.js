@@ -159,6 +159,35 @@ async function main() {
       );
     }
 
+    // --- 2a) cancelling awaiting_user finalizes immediately (no process spawned yet) ----------
+    {
+      const { control_token: controlToken } = await enroll("agent-cancel-await");
+      const { job_id: jobId } = await createJob("agent-cancel-await");
+
+      const stateResp = await fetch(`${BASE}/api/v1/jobs/${jobId}/state`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${controlToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ agent_id: "agent-cancel-await", state: "awaiting_user" }),
+      });
+      assert.equal(stateResp.status, 200);
+
+      const { status, body } = await cancelJob(jobId);
+      assert.equal(status, 200);
+      assert.equal(body.status, "cancelled");
+      assert.equal(body.pending_agent_confirmation, false, "awaiting_user needs no agent confirmation");
+
+      const job = await getUiJob(jobId);
+      assert.equal(job.status, "cancelled");
+      assert.equal(job.reason, "cancelled_by_operator");
+
+      // Still-live approval waiters must see the id so cancelSignal can fire.
+      const assignments = await getAssignments("agent-cancel-await", controlToken);
+      assert.ok(
+        assignments.cancelled_job_ids.includes(jobId),
+        "recently cancelled awaiting_user jobs stay in cancelled_job_ids briefly",
+      );
+    }
+
     // --- 2) cancelling an in-flight job only flags it; agent must confirm ----------------------
     {
       const { control_token: controlToken } = await enroll("agent-cancel-b");

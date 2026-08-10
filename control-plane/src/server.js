@@ -790,6 +790,17 @@ class Store {
       // packageJobInFlight, unlike the normal assignment poll) can pick it up mid-execution.
       if (job.cancel_requested_at && JOB_ACTIVE_STATUSES.has(job.status)) {
         cancelledJobIds.push(job.job_id);
+      } else if (
+        // awaiting_user/queued cancels finalize immediately (no process to kill). Keep them
+        // visible briefly so a still-live approval waiter can race cancelSignal and exit.
+        job.cancel_immediate &&
+        job.cancel_requested_at &&
+        job.status === "cancelled"
+      ) {
+        const cancelMs = Date.parse(job.cancel_requested_at);
+        if (Number.isFinite(cancelMs) && Date.now() - cancelMs < 15 * 60 * 1000) {
+          cancelledJobIds.push(job.job_id);
+        }
       }
       // Last known OS pid for any active job of this agent's, regardless of cancel state. An
       // agent that restarts mid-job loses all in-memory tracking of it (no runner instance, no
@@ -965,13 +976,18 @@ class Store {
    * Operator-initiated cancel request (from the portal, not the agent).
    *
    * A `queued` job was never dispatched to any agent, so it can be finalized as `cancelled`
-   * immediately — there is nobody to wait on. Anything already delivered (`awaiting_user`,
-   * `downloading`, `running`) only gets `cancel_requested_at` stamped: the agent is the only
-   * party that can actually kill an in-flight process or unblock an approval wait, and it must
+   * immediately — there is nobody to wait on.
+   *
+   * `awaiting_user` is also finalized immediately: no install process has been spawned yet, and
+   * the approval waiter is RAM-only. If the agent restarted (or never had agent-ui — e.g. Linux),
+   * leaving the job flagged for agent confirmation wedges the host forever (single-in-flight).
+   * A still-live waiter is unblocked via `cancelled_job_ids` (see getAssignmentsForAgent), which
+   * keeps recently operator-cancelled jobs visible for a short grace window after terminalization.
+   *
+   * Anything already past approval (`downloading`, `running`) only gets `cancel_requested_at`
+   * stamped: the agent is the only party that can actually kill an in-flight process, and it must
    * confirm via its normal `POST /jobs/{id}/result` call (state "cancelled") before the job is
-   * truly done. This mirrors the operator-can-postpone-but-not-interrupt policy: an operator can
-   * always *ask* for a running job to stop, but the stop itself only happens at a safe point the
-   * agent chooses (between steps, not mid-syscall).
+   * truly done.
    */
   requestJobCancel(jobId) {
     const job = this.jobs.get(jobId);
@@ -979,16 +995,23 @@ class Store {
     if (JOB_TERMINAL_STATUSES.has(job.status)) throw new Error("job_already_terminal");
     const nowIso = new Date().toISOString();
 
-    if (job.status === "queued") {
+    if (job.status === "queued" || job.status === "awaiting_user") {
+      const previousStatus = job.status;
       job.status = "cancelled";
       job.cancelled = true;
       job.reason = "cancelled_by_operator";
       job.cancel_requested_at = nowIso;
+      // Lets getAssignmentsForAgent keep this id in cancelled_job_ids briefly so a still-live
+      // approval waiter can exit; not set for downloading/running cancels (agent must confirm).
+      job.cancel_immediate = true;
       job.result_at = nowIso;
       job.updated_at = nowIso;
       this.markDirty();
       // eslint-disable-next-line no-console
-      console.log(`[jobs] ${jobId} cancel requested while queued -> cancelled immediately (never dispatched)`);
+      console.log(
+        `[jobs] ${jobId} cancel requested while ${previousStatus} -> cancelled immediately` +
+          (previousStatus === "queued" ? " (never dispatched)" : " (no process spawned yet)"),
+      );
       return { ok: true, status: "cancelled", pending_agent_confirmation: false };
     }
 
@@ -2477,19 +2500,41 @@ async function main() {
         }
         const packageKey = String(payload.package_key || "").trim() || undefined;
         const overwrite = payload.overwrite === true;
+        const publishPlatform =
+          payload.platform != null && String(payload.platform).trim()
+            ? String(payload.platform).trim()
+            : undefined;
+        const packageVersion =
+          payload.package_version != null && String(payload.package_version).trim()
+            ? String(payload.package_version).trim()
+            : undefined;
+        const disruptive = payload.disruptive !== false;
         try {
-          const published = await scriptUploads.publish({ uploadId, packageKey, overwrite });
+          const published = await scriptUploads.publish({
+            uploadId,
+            packageKey,
+            overwrite,
+            platform: publishPlatform,
+            packageVersion,
+            disruptive,
+          });
           if (typeof packageCatalog.invalidateIndex === "function") packageCatalog.invalidateIndex();
           return sendJson(res, 200, {
             ...published,
             suggested_package_key: slugPackageKey(published.package_key),
-            artifact_path_suffix_template: `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(published.platform)}/${encodeURIComponent(published.package_key)}.zip`,
+            artifact_path_suffix_template:
+              published.artifact_path_suffix_template ||
+              (published.catalog_scope === "cross_platform"
+                ? `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(published.package_key)}.zip`
+                : `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(published.platform)}/${encodeURIComponent(published.package_key)}.zip`),
             server_time: new Date().toISOString(),
           });
         } catch (e) {
           const code = e && (e.code || e.message) ? String(e.code || e.message) : "publish_failed";
           if (code === "unknown_upload") return sendJson(res, 404, { error: code });
-          if (code === "invalid_package_key") return sendJson(res, 400, { error: code });
+          if (code === "invalid_package_key" || code === "invalid_publish_platform" || code === "zip_has_no_runnables") {
+            return sendJson(res, 400, { error: code });
+          }
           if (code === "package_exists") return sendJson(res, 409, { error: code });
           return sendJson(res, 500, { error: code });
         }

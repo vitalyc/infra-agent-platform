@@ -12,8 +12,17 @@ import {
 } from "../api/client";
 import { LogTextActions } from "./LogTextActions";
 import { InvalidateHostButton } from "./InvalidateHostButton";
+import { CancelJobButton } from "./CancelJobButton";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
-import { formatJobWhen, jobStatusClass, jobStatusDotClass, jobStatusTextClass, jobTitle } from "../lib/jobFormat";
+import {
+  canCancelJob,
+  formatJobWhen,
+  isCancelPending,
+  jobStatusClass,
+  jobStatusDotClass,
+  jobStatusTextClass,
+  jobTitle,
+} from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
 import { queueRestartHostJob } from "../lib/packageJob";
 import { destructiveButtonClass, cn } from "../lib/statusUi";
@@ -21,7 +30,15 @@ import { buildPortalHostLogsUrl } from "../lib/logsUrl";
 
 const HOST_JOB_POLL_MS = 8000;
 
-function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJobId?: string | null }) {
+function HostJobHistory({
+  jobs,
+  initialJobId,
+  onJobCancelled,
+}: {
+  jobs: JobSnapshot[];
+  initialJobId?: string | null;
+  onJobCancelled?: () => void;
+}) {
   const [selectedId, setSelectedId] = useState<string | null>(initialJobId ?? jobs[0]?.job_id ?? null);
   const [detail, setDetail] = useState<JobSnapshot | null>(null);
 
@@ -105,7 +122,14 @@ function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJo
         {active ? (
           <>
             <div className="px-3 py-2 border-b border-border/40 shrink-0">
-              <div className="text-[11px] font-mono font-semibold text-foreground">{jobTitle(active)}</div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-[11px] font-mono font-semibold text-foreground min-w-0">{jobTitle(active)}</div>
+                {canCancelJob(active) && (
+                  <div className="shrink-0">
+                    <CancelJobButton job={active} onCancelled={onJobCancelled} />
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-muted-foreground/60 flex-wrap">
                 <span className={cn("inline-flex px-1.5 py-0.5 rounded border uppercase", jobStatusClass(active.status))}>
                   {active.status}
@@ -114,6 +138,9 @@ function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJo
                 <span>{active.job_id}</span>
                 <span>·</span>
                 <span>{formatJobWhen(active.updated_at || active.created_at)}</span>
+                {isCancelPending(active) ? (
+                  <span className="text-amber-600 dark:text-amber-400 animate-pulse">· cancelling…</span>
+                ) : null}
               </div>
             </div>
             <div className="relative flex-1 min-h-0 min-w-0">
@@ -240,13 +267,14 @@ export function ExpandedHostPanel({
     const platformHint = hostPlatform || host.os_family || "unknown OS";
     const ok = window.confirm(
       `Restart host ${hostname} (${agentId}, ${platformHint})?\n\n` +
-        "On Windows the local user must approve in agent-ui (Reject cancels). " +
-        "The machine reboots about 60 seconds after the command runs.",
+        "On Windows the local user must approve in agent-ui (Defer postpones, Reject cancels). " +
+        "The machine reboots about 60 seconds after they approve.",
     );
     if (!ok) return;
     setRestarting(true);
     setError(null);
     try {
+      // requireUserApproval defaults to true on Windows inside queueRestartHostJob
       const jobId = await queueRestartHostJob({ agentId, hostPlatform });
       setTab("jobs");
       reloadJobs();
@@ -396,7 +424,9 @@ export function ExpandedHostPanel({
             {jobs && jobs.length === 0 && (
               <div className="text-xs text-muted-foreground/40 font-mono py-3">No deployment jobs found for this host.</div>
             )}
-            {jobs && jobs.length > 0 && <HostJobHistory jobs={jobs} initialJobId={focusJobId} />}
+            {jobs && jobs.length > 0 && (
+              <HostJobHistory jobs={jobs} initialJobId={focusJobId} onJobCancelled={reloadJobs} />
+            )}
           </>
         )}
 

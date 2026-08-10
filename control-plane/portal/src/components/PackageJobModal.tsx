@@ -7,6 +7,7 @@ import {
   formatPackageCommandOptionLabel,
   formatPackageListItemLabel,
   formatPackageVersionLabel,
+  isWindowsHostPlatform,
   type PackageCommandOption,
 } from "../lib/packageJob";
 import type { PackageListItem } from "../api/client";
@@ -38,6 +39,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   }, [targets]);
 
   const mixedPlatforms = platformKeys.length > 1;
+  // agent-ui popup only exists on Windows; Linux/headless has no interactive approval surface.
+  const approvalSupported = isWindowsHostPlatform(hostPlatform || platformKeys[0] || "");
 
   const [loading, setLoading] = useState(true);
   const [catalogPlatform, setCatalogPlatform] = useState<string | null>(null);
@@ -45,10 +48,14 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   const [packages, setPackages] = useState<PackageListItem[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState("");
-  const [requireApproval, setRequireApproval] = useState(true);
+  const [requireApproval, setRequireApproval] = useState(approvalSupported);
   const [queueing, setQueueing] = useState(false);
   const [queuedJobId, setQueuedJobId] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRequireApproval(approvalSupported);
+  }, [approvalSupported]);
 
   const selectedChoice =
     selectedIdx !== "" && Number.isFinite(Number(selectedIdx)) && options[Number(selectedIdx)]
@@ -126,7 +133,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         hosts: agentIds,
         hostPlatform,
         choice,
-        requireUserApproval: requireApproval,
+        requireUserApproval: approvalSupported && requireApproval,
       });
       setQueuedJobId(jobId || null);
       onQueued?.(agentIds, jobId);
@@ -187,7 +194,12 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           <code className="text-primary/80">commands/AL2023/</code> or <code className="text-primary/80">commands/win/</code>.
           The agent downloads the bundle with its control token and runs the selected entry. Requires{" "}
           <code className="text-primary/80">agent-service</code> with{" "}
-          <code className="text-primary/80">CONTROL_PLANE_BASE_URL</code> and package job polling.
+          <code className="text-primary/80">CONTROL_PLANE_BASE_URL</code> and package job polling. For multi-step
+          scripts or publishing custom zips, use{" "}
+          <Link to="/injecto/install" className="text-primary hover:underline">
+            Script Maker
+          </Link>
+          ; this dialog stays the one-shot catalog runner.
         </p>
 
         <div>
@@ -244,19 +256,26 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </div>
         )}
 
-        <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer">
-          <input
-            type="checkbox"
-            className="mt-0.5 accent-primary"
-            checked={requireApproval}
-            onChange={(e) => setRequireApproval(e.target.checked)}
-          />
-          <span>
-            Require approval on host (<code className="text-primary/80">agent-ui</code> at{" "}
-            <code className="text-primary/80">http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>). Host user has ~10 minutes to
-            respond; otherwise the job auto-accepts and runs.
-          </span>
-        </label>
+        {approvalSupported ? (
+          <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-primary"
+              checked={requireApproval}
+              onChange={(e) => setRequireApproval(e.target.checked)}
+            />
+            <span>
+              Require approval on host (<code className="text-primary/80">agent-ui</code> at{" "}
+              <code className="text-primary/80">http://127.0.0.1:&lt;AGENT_LOCAL_PORT&gt;/v1/ui/</code>). Host user has ~10
+              minutes to respond; otherwise the job auto-accepts and runs.
+            </span>
+          </label>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            User approval is skipped on this host OS — <code className="text-primary/80">agent-ui</code> popups are
+            Windows-only. The job runs as soon as the agent picks it up.
+          </p>
+        )}
 
         <div className="text-xs border border-border rounded-md p-3 bg-muted/20 min-h-[4rem] max-h-52 overflow-auto font-mono">
           {loading && <div className="text-muted-foreground">Loading command catalog…</div>}

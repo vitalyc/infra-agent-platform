@@ -53,6 +53,7 @@ const { LocalUiBridge } = require(path.join(__dirname, "..", "src", "localUiBrid
     localUiBridge,
     workDir,
     cancelSignal,
+    forceUserApproval: true,
   });
 
   // Let the job actually register its approval wait with the bridge before we act on it.

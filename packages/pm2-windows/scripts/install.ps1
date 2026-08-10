@@ -142,15 +142,28 @@ function Install-Pm2Package {
 
 function Verify-Pm2Cli {
   $pm2Cmd = Join-Path $NpmPrefix "pm2.cmd"
-  $versionLines = @(& $pm2Cmd --version 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    throw "pm2 --version failed: $($versionLines -join ' ')"
+  if (-not (Test-Path -LiteralPath $pm2Cmd)) {
+    throw "pm2.cmd not found at $pm2Cmd"
   }
-  $version = ($versionLines | Select-Object -First 1).ToString().Trim()
-  if (-not $version) {
-    throw "pm2 --version returned empty output"
+
+  Write-Host "Testing PM2 CLI: $pm2Cmd"
+
+  # pm2.cmd is a Windows CMD shim. Run it through cmd.exe explicitly.
+  # Do not require captured stdout to contain the version: on some Windows/PowerShell
+  # combinations the command succeeds but its output is not captured reliably.
+  $versionLines = @(& $env:ComSpec /d /s /c "`"$pm2Cmd`" --version" 2>&1)
+  $pm2ExitCode = $LASTEXITCODE
+
+  if ($pm2ExitCode -ne 0) {
+    throw "PM2 CLI test failed with exit code ${pm2ExitCode}: $($versionLines -join ' ')"
   }
-  Write-Host "[OK] pm2 version: $version ($pm2Cmd)"
+
+  $version = (($versionLines | Where-Object { $_ -ne $null } | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ }) | Select-Object -First 1)
+  if ($version) {
+    Write-Host "[OK] pm2 version: $version ($pm2Cmd)"
+  } else {
+    Write-Host "[OK] PM2 CLI returned exit code 0 ($pm2Cmd)"
+  }
   Write-Host "[OK] PM2_HOME: $Pm2Home"
 }
 

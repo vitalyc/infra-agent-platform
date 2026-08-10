@@ -514,10 +514,12 @@ export type ScriptUploadsListResponse = {
 export type ScriptUploadPublishResponse = {
   package_key: string;
   platform: string;
+  catalog_scope?: string;
+  package_version?: string;
   sha256: string;
   size_bytes: number;
   entries: ScriptUploadEntry[];
-  catalog_scope?: string;
+  disruptive?: boolean;
   artifact_path_suffix_template?: string;
   server_time?: string;
 };
@@ -539,7 +541,17 @@ export function uploadScriptFile(file: File) {
   });
 }
 
-export function publishScriptUpload(uploadId: string, body: { package_key?: string; overwrite?: boolean }) {
+export function publishScriptUpload(
+  uploadId: string,
+  body: {
+    package_key?: string;
+    overwrite?: boolean;
+    /** win | AL2023 | cross (root catalog). */
+    platform?: string;
+    package_version?: string;
+    disruptive?: boolean;
+  },
+) {
   return apiFetch<ScriptUploadPublishResponse>(`/api/v1/script-uploads/${encodeURIComponent(uploadId)}/publish`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
