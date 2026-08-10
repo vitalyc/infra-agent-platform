@@ -4,6 +4,7 @@ import { deleteAgent } from "../api/client";
 import {
   cn,
   destructiveButtonClass,
+  destructiveButtonDisabledClass,
   destructiveConfirmButtonClass,
 } from "../lib/statusUi";
 import { PortalModal } from "./ui/portalUi";
@@ -104,6 +105,145 @@ export function InvalidateHostButton({
             </p>
             <p>If the host is gone or unreachable, it will disappear from this list.</p>
             {error && <p className="text-red-600 dark:text-red-400 font-mono text-xs">{error}</p>}
+          </div>
+        </PortalModal>
+      )}
+    </>
+  );
+}
+
+export type InvalidateHostsTarget = {
+  agentId: string;
+  displayName?: string | null;
+};
+
+type InvalidateSelectedHostsButtonProps = {
+  hosts: InvalidateHostsTarget[];
+  onInvalidated?: (agentIds: string[]) => void;
+};
+
+/** Toolbar action: invalidate every currently selected host (same DELETE as single-host Invalidate). */
+export function InvalidateSelectedHostsButton({ hosts, onInvalidated }: InvalidateSelectedHostsButtonProps) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const count = hosts.length;
+  const disabled = count === 0;
+
+  async function confirm() {
+    if (!hosts.length) return;
+    setBusy(true);
+    setError(null);
+    setProgress({ done: 0, total: hosts.length });
+    const succeeded: string[] = [];
+    const failures: string[] = [];
+    try {
+      for (let i = 0; i < hosts.length; i++) {
+        const h = hosts[i];
+        try {
+          await deleteAgent(h.agentId);
+          succeeded.push(h.agentId);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          failures.push(`${h.displayName || h.agentId}: ${msg}`);
+        }
+        setProgress({ done: i + 1, total: hosts.length });
+      }
+      if (succeeded.length) onInvalidated?.(succeeded);
+      if (failures.length) {
+        setError(
+          `Invalidated ${succeeded.length}/${hosts.length}. Failed:\n${failures.slice(0, 8).join("\n")}` +
+            (failures.length > 8 ? `\n…and ${failures.length - 8} more` : ""),
+        );
+      } else {
+        setOpen(false);
+      }
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        disabled={disabled}
+        title={
+          disabled
+            ? "Select hosts to invalidate"
+            : `Invalidate ${count} selected host(s) — clears control-plane records`
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          setError(null);
+          setOpen(true);
+        }}
+        className={cn(
+          "flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-all",
+          disabled ? destructiveButtonDisabledClass : destructiveButtonClass,
+        )}
+      >
+        Invalidate selected
+      </button>
+
+      {open && (
+        <PortalModal
+          title={`Invalidate ${count} host${count === 1 ? "" : "s"}?`}
+          onClose={() => {
+            if (!busy) setOpen(false);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setOpen(false)}
+                className="px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || count === 0}
+                onClick={() => void confirm()}
+                className={cn(
+                  "px-3 py-1.5 text-sm font-medium rounded-md transition-colors disabled:opacity-50",
+                  destructiveConfirmButtonClass,
+                )}
+              >
+                {busy
+                  ? progress
+                    ? `Invalidating… ${progress.done}/${progress.total}`
+                    : "Invalidating…"
+                  : `Invalidate ${count}`}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-sm text-muted-foreground leading-relaxed">
+            <p>
+              This clears control-plane records for the{" "}
+              <span className="font-mono text-foreground">{count}</span> selected host
+              {count === 1 ? "" : "s"} and removes all services registered on them.
+            </p>
+            <div className="max-h-40 overflow-auto rounded border border-border/50 bg-muted/20 p-2 font-mono text-[11px] text-foreground/80">
+              {hosts.map((h) => (
+                <div key={h.agentId}>
+                  {h.displayName || h.agentId}
+                  {h.displayName ? ` · ${h.agentId}` : ""}
+                </div>
+              ))}
+            </div>
+            <p>
+              Agents that are still running will re-enroll on the next heartbeat. Gone or unreachable hosts will
+              disappear from this list.
+            </p>
+            {error && (
+              <p className="text-red-600 dark:text-red-400 font-mono text-xs whitespace-pre-wrap">{error}</p>
+            )}
           </div>
         </PortalModal>
       )}
