@@ -609,15 +609,17 @@ export function updateServicesView(viewId: string, payload: Partial<ServicesView
 }
 
 export function deleteHostsView(viewId: string) {
-  return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
-    method: "DELETE",
-  });
+  return apiFetch<{ id: string; deleted: boolean }>(
+    `/api/v1/ui/views/${encodeURIComponent(viewId)}?type=hosts`,
+    { method: "DELETE" },
+  );
 }
 
 export function deleteServicesView(viewId: string) {
-  return apiFetch<{ id: string; deleted: boolean }>(`/api/v1/ui/views/${encodeURIComponent(viewId)}`, {
-    method: "DELETE",
-  });
+  return apiFetch<{ id: string; deleted: boolean }>(
+    `/api/v1/ui/views/${encodeURIComponent(viewId)}?type=services`,
+    { method: "DELETE" },
+  );
 }
 
 export function updateServiceConfig(

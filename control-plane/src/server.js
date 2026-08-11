@@ -1639,7 +1639,7 @@ class Store {
       if (seed) return seed;
     }
     const uid = String(userId || "");
-    const saved = this.uiViews.find((v) => v && v.id === id && v.ownerUserId === uid);
+    const saved = portalViews.findSavedView(this.uiViews, uid, id, pt || null);
     if (saved) return saved;
     if (!pt) {
       const hostsSeed = portalViews.HOSTS_SEED_PRESETS[id];
@@ -1659,7 +1659,7 @@ class Store {
     if (seeds[view.id]) {
       view = { ...view, id: `${view.id}-${Date.now()}` };
     }
-    if (this.uiViews.some((v) => v && v.id === view.id && v.ownerUserId === uid)) {
+    if (portalViews.findSavedView(this.uiViews, uid, view.id, pageType)) {
       throw new Error("view_id_conflict");
     }
     this.uiViews.push(view);
@@ -1670,10 +1670,11 @@ class Store {
   updateUiView(viewId, userId, payload) {
     const id = String(viewId || "");
     const uid = String(userId || "");
-    const idx = this.uiViews.findIndex((v) => v && v.id === id && v.ownerUserId === uid);
+    const pageTypeHint = String(payload?.pageType || "");
+    const idx = portalViews.findSavedViewIndex(this.uiViews, uid, id, pageTypeHint || null);
     if (idx < 0) throw new Error("unknown_view");
     const existing = this.uiViews[idx];
-    const pageType = String(payload?.pageType || existing?.pageType || "hosts");
+    const pageType = String(pageTypeHint || existing?.pageType || "hosts");
     if (portalViews.isReadOnlySeed(pageType, id)) throw new Error("view_read_only");
     const normalize =
       pageType === "services" ? portalViews.normalizeServicesViewPayload : portalViews.normalizeHostsViewPayload;
@@ -1685,14 +1686,23 @@ class Store {
     return view;
   }
 
-  deleteUiView(viewId, userId) {
+  deleteUiView(viewId, userId, pageType) {
     const id = String(viewId || "");
-    if (portalViews.HOSTS_SEED_PRESETS[id] || portalViews.SERVICES_SEED_PRESETS[id]) {
-      throw new Error("view_read_only");
-    }
+    const pt = String(pageType || "");
+    const readOnly =
+      pt === "services"
+        ? portalViews.SERVICES_SEED_PRESETS[id]
+        : pt === "hosts"
+          ? portalViews.HOSTS_SEED_PRESETS[id]
+          : portalViews.HOSTS_SEED_PRESETS[id] || portalViews.SERVICES_SEED_PRESETS[id];
+    if (readOnly) throw new Error("view_read_only");
     const uid = String(userId || "");
     const before = this.uiViews.length;
-    this.uiViews = this.uiViews.filter((v) => !(v && v.id === id && v.ownerUserId === uid));
+    this.uiViews = this.uiViews.filter((v) => {
+      if (!v || v.id !== id || v.ownerUserId !== uid) return true;
+      if (pt && v.pageType !== pt) return true;
+      return false;
+    });
     if (this.uiViews.length === before) throw new Error("unknown_view");
     this.markDirty();
     return { id, deleted: true };
@@ -3180,8 +3190,9 @@ async function main() {
         }
         if (method === "DELETE") {
           if (!(await authorizeUiRequest(req, res))) return;
+          const pageType = String(url.searchParams.get("type") || "");
           try {
-            const result = store.deleteUiView(viewId, req.portalUserId);
+            const result = store.deleteUiView(viewId, req.portalUserId, pageType);
             return sendJson(res, 200, { ...result, server_time: new Date().toISOString() });
           } catch (e) {
             const msg = e && e.message ? e.message : String(e);
