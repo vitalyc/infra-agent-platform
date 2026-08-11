@@ -166,6 +166,30 @@ function isReadOnlySeed(pageType, viewId) {
   return Boolean(seedPresetsForPageType(pageType)[String(viewId || "")]);
 }
 
+function findSavedView(views, ownerUserId, viewId, pageType) {
+  const uid = String(ownerUserId || "");
+  const id = String(viewId || "");
+  const pt = pageType != null && pageType !== "" ? String(pageType) : null;
+  return (
+    views.find((v) => {
+      if (!v || v.id !== id || v.ownerUserId !== uid) return false;
+      if (pt != null && v.pageType !== pt) return false;
+      return true;
+    }) || null
+  );
+}
+
+function findSavedViewIndex(views, ownerUserId, viewId, pageType) {
+  const uid = String(ownerUserId || "");
+  const id = String(viewId || "");
+  const pt = pageType != null && pageType !== "" ? String(pageType) : null;
+  return views.findIndex((v) => {
+    if (!v || v.id !== id || v.ownerUserId !== uid) return false;
+    if (pt != null && v.pageType !== pt) return false;
+    return true;
+  });
+}
+
 function normalizeServicesViewPayload(payload, ownerUserId, existing) {
   const prev = existing && typeof existing === "object" ? existing : {};
   const body = payload && typeof payload === "object" ? payload : {};
@@ -202,6 +226,8 @@ module.exports = {
   slugifyViewTitle,
   seedPresetsForPageType,
   isReadOnlySeed,
+  findSavedView,
+  findSavedViewIndex,
   normalizeHostsViewPayload,
   normalizeServicesViewPayload,
 };
