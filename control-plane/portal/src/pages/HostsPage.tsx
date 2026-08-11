@@ -142,12 +142,11 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
         return (
 
           <div className="font-mono leading-tight">
-            <div className="text-[11px] font-medium text-foreground group-hover:text-primary group-data-[focused]:text-foreground transition-colors">
-              {h.agent_id}
-            </div>
-            <div className="text-[10px] text-muted-foreground/50 group-data-[focused]:text-primary/80 transition-colors">
-              {h.display_hostname || "—"}
-            </div>
+
+            <div className="text-[11px] font-medium text-foreground group-hover:text-primary transition-colors">{h.agent_id}</div>
+
+            <div className="text-[10px] text-muted-foreground/50">{h.display_hostname || "—"}</div>
+
           </div>
 
         );
@@ -862,8 +861,6 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
 
 
-  const hasExpandedFocus = expandedIds.size > 0;
-
   return (
 
     <div className="space-y-4">
@@ -1164,16 +1161,15 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                   <Fragment key={row.id}>
 
                     <tr
-                      data-focused={isOpen ? "" : undefined}
+
                       className={cn(
-                        "border-b border-border/50 transition-all group",
-                        isOpen
-                          ? "bg-primary/[0.08] border-b-0"
-                          : isChecked
-                            ? "bg-primary/5 hover:bg-primary/10"
-                            : "hover:bg-muted/20",
-                        hasExpandedFocus && !isOpen && "opacity-[0.38] hover:opacity-70",
+
+                        "border-b border-border/50 transition-colors group",
+
+                        isOpen ? "bg-muted/10 border-b-0" : isChecked ? "bg-primary/5 hover:bg-primary/10" : "hover:bg-muted/20",
+
                       )}
+
                     >
 
                       {row.getVisibleCells().map((cell) => {
@@ -1186,7 +1182,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                               key={cell.id}
                               className={cn(
                                 "w-10 pl-3 pr-2 py-2.5",
-                                isOpen && "border-l-2 border-l-primary",
+                                isOpen && "border-l-2 border-l-sky-400",
                               )}
                             >
 
@@ -1226,7 +1222,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                                 <ChevronRight
                                   className={cn(
                                     "w-3.5 h-3.5 text-muted-foreground/30 group-hover:text-muted-foreground/70 transition-all",
-                                    isOpen && "rotate-90 text-primary group-hover:text-primary",
+                                    isOpen && "rotate-90",
                                   )}
                                 />
                               </button>
@@ -1251,7 +1247,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                       <tr key={`${row.id}-expanded`}>
 
-                        <td colSpan={row.getVisibleCells().length} className="p-0 border-l-2 border-l-primary">
+                        <td colSpan={row.getVisibleCells().length} className="p-0 border-l-2 border-l-sky-400">
 
                           <ExpandedHostPanel
 

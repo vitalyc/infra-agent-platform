@@ -595,7 +595,7 @@ export function ServiceInstanceTable({
   if (embedded) {
     return (
       <>
-        <div className="rounded-md border border-border/50 overflow-x-auto overflow-y-visible">{shell}</div>
+        <div className="rounded-md border border-border/50 bg-background overflow-x-auto overflow-y-visible">{shell}</div>
         {modals}
       </>
     );
