@@ -1182,7 +1182,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
                               key={cell.id}
                               className={cn(
                                 "w-10 pl-3 pr-2 py-2.5",
-                                isOpen && "border-l-2 border-l-sky-400",
+                                isOpen && "border-l-2 border-l-primary",
                               )}
                             >
 
@@ -1247,7 +1247,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                       <tr key={`${row.id}-expanded`}>
 
-                        <td colSpan={row.getVisibleCells().length} className="p-0 border-l-2 border-l-sky-400">
+                        <td colSpan={row.getVisibleCells().length} className="p-0 border-l-2 border-l-primary">
 
                           <ExpandedHostPanel
 
