@@ -287,7 +287,7 @@ export function ExpandedHostPanel({
   }
 
   return (
-    <div className="bg-card border-t border-border/30">
+    <div className="bg-primary/[0.08] border-t border-primary/10">
       <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span className="text-xs font-mono text-primary">{agentId}</span>
