@@ -54,12 +54,21 @@ function findCorrelatedRecord(snapshot, proc) {
   const pm2Name = String(proc.name || "").trim().toLowerCase();
   const cwdNorm = normalizePath(proc.cwd);
   const pid = proc.pid;
+  const pidNorm = pid != null ? Number(pid) : null;
 
   // Same PID: adopt app_register / existing pm2 rows. Do not adopt process_scan
   // by PID — that would rename the service to the scan rule (e.g. jobber-tmp).
   const pidHits = [];
   for (const rec of snapshot) {
-    if (pid != null && rec.pid === pid && resolveRecordSource(rec) !== "process_scan") {
+    const recPidNorm = rec.pid != null ? Number(rec.pid) : null;
+    if (
+      pidNorm != null &&
+      Number.isFinite(pidNorm) &&
+      recPidNorm != null &&
+      Number.isFinite(recPidNorm) &&
+      recPidNorm === pidNorm &&
+      resolveRecordSource(rec) !== "process_scan"
+    ) {
       pidHits.push(rec);
     }
   }
@@ -139,13 +148,16 @@ function resolvePm2InventoryIdentity(correlated, proc) {
  * PM2 rows even when falsely tagged agent_integrated / app_register.
  */
 function dropSamePidOrphans(store, snapshot, kept, pid) {
-  if (!store || !pid || !kept) return;
+  if (!store || pid == null || !kept) return;
+  const pidNorm = Number(pid);
+  if (!Number.isFinite(pidNorm) || pidNorm <= 0) return;
   const keptKey = inventoryKey(kept.service_type, kept.instance_key);
   const keptRec =
     snapshot.find((r) => inventoryKey(r.service_type, r.instance_key) === keptKey) || kept;
   const keptIsTrueApp = isTrueAppRegister(keptRec);
   for (const rec of snapshot) {
-    if (rec.pid !== pid) continue;
+    const recPidNorm = rec.pid != null ? Number(rec.pid) : null;
+    if (recPidNorm == null || !Number.isFinite(recPidNorm) || recPidNorm !== pidNorm) continue;
     if (inventoryKey(rec.service_type, rec.instance_key) === keptKey) continue;
     // Protect real app rows if PM2 is still managing under a different key.
     if (isTrueAppRegister(rec) && !keptIsTrueApp) continue;

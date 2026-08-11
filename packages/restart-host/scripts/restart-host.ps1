@@ -12,15 +12,20 @@ if ($env:RESTART_HOST_DELAY_SECONDS) {
 Write-Host "[restart-host] Scheduling Windows reboot in ${DelaySec}s (infra-agent package command)"
 Write-Host "[restart-host] Job will exit 0 after schedule so control-plane can record succeeded before shutdown."
 
-# Call via cmd so /c "comment" stays one argument (PowerShell & /c can truncate the dialog text).
+# Call shutdown.exe directly. Do NOT wrap via cmd + Start-Process -ArgumentList @("/c", $cmdLine):
+# PowerShell re-quotes the whole $cmdLine and cmd fails with "The system cannot find the path specified."
 $shutdown = Join-Path $env:SystemRoot "System32\shutdown.exe"
 if (-not (Test-Path -LiteralPath $shutdown)) {
   throw "shutdown.exe not found at $shutdown"
 }
 
 $comment = "Operator requested restart via infra-agent. Reboot in ${DelaySec}s."
-$cmdLine = "`"$shutdown`" /r /t $DelaySec /f /c `"$comment`""
-$p = Start-Process -FilePath $env:ComSpec -ArgumentList @("/d", "/c", $cmdLine) -Wait -PassThru -NoNewWindow
+$p = Start-Process -FilePath $shutdown -ArgumentList @(
+  "/r",
+  "/t", "$DelaySec",
+  "/f",
+  "/c", $comment
+) -Wait -PassThru -NoNewWindow
 $exitCode = $p.ExitCode
 if ($null -eq $exitCode) { $exitCode = 0 }
 if ($exitCode -ne 0) {

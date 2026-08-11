@@ -83,8 +83,23 @@ function assessJobStale(job, nowMs) {
     return { stale: false, stale_reason: null };
   }
   const now = Number.isFinite(nowMs) ? Number(nowMs) : Date.now();
-  const timeoutSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
+  const status = String(job.status || "");
   const createdMs = Date.parse(job.created_at || "");
+
+  // awaiting_user is intentionally silent until agent-ui responds (or auto-accepts). Do not use
+  // the download/run timeout_seconds or the no-log heuristic here — approval can outlast both.
+  if (status === "awaiting_user") {
+    const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
+    const approvalSec =
+      policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600;
+    const windowSec = Number.isFinite(approvalSec) && approvalSec > 0 ? approvalSec : 600;
+    if (Number.isFinite(createdMs) && now - createdMs > (windowSec + 120) * 1000) {
+      return { stale: true, stale_reason: "exceeded_timeout" };
+    }
+    return { stale: false, stale_reason: null };
+  }
+
+  const timeoutSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
   if (Number.isFinite(createdMs) && now - createdMs > (timeoutSec + 60) * 1000) {
     return { stale: true, stale_reason: "exceeded_timeout" };
   }

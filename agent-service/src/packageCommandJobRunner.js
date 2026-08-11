@@ -701,11 +701,17 @@ async function runPackageCommandJob(opts) {
   const progressIntervalMs = Number(opts.progressIntervalMs || 3000);
   const reportProgress = createProgressReporter(postProgress, progressIntervalMs);
 
-  /** Wall-clock budget for the whole job, including download (which previously had none). */
+  /**
+   * Wall-clock budget for download + run only. Must start *after* agent-ui approval: portal jobs
+   * use user_approval_timeout_seconds (often 600) with a shorter timeout_seconds for the work
+   * itself; counting the wait against the budget made auto-accept immediately fail with
+   * download_deadline_exceeded and no install logs.
+   */
   const jobBudgetSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
   const jobBudgetMs = Math.max(60_000, Math.min(jobBudgetSec * 1000, 24 * 3600 * 1000));
-  const budgetStartedAt = Date.now();
+  let budgetStartedAt = 0;
   function checkDeadline() {
+    if (!budgetStartedAt) return;
     if (Date.now() - budgetStartedAt > jobBudgetMs) {
       const err = new Error(`download_deadline_exceeded_${Math.floor(jobBudgetMs / 1000)}s`);
       err.code = "download_deadline_exceeded";
@@ -824,6 +830,7 @@ async function runPackageCommandJob(opts) {
     // approve → continue
   }
 
+  budgetStartedAt = Date.now();
   const t0 = Date.now();
   const artifact = job.package && job.package.artifact ? job.package.artifact : {};
   const artifactKind = String(artifact.kind || "zip").trim() || "zip";

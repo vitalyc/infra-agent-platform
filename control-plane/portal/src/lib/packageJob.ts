@@ -181,6 +181,7 @@ export async function queuePackageCommandJob(opts: {
     policy: requireUserApproval
       ? {
           require_user_approval: true,
+          // Agent-ui wait is separate from timeout_seconds (download+run budget starts after approve).
           user_approval_timeout_seconds: 600,
           user_approval_auto_accept_on_timeout: true,
           user_approval_prompt: {
@@ -189,7 +190,8 @@ export async function queuePackageCommandJob(opts: {
           },
         }
       : { require_user_approval: false },
-    timeout_seconds: 300,
+    // Download + install (e.g. npm ci) — not including agent-ui approval wait.
+    timeout_seconds: 3600,
     disruptive: Boolean(choice.disruptive),
   };
   const result = await createPackageJob(body);

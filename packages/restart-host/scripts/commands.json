@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "package_key": "restart-host",
-  "package_version": "1.0.0",
+  "package_version": "1.0.1",
   "commands": [
     {
       "command_ref": "restart-host/windows",

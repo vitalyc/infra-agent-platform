@@ -186,4 +186,28 @@ const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
   assert.equal(r.stale_reason, "no_log_activity");
 }
 
+{
+  // agent-ui wait: silent for minutes is normal; do not flag no_log or use the short run timeout.
+  const job = {
+    status: "awaiting_user",
+    created_at: iso(5 * 60 * 1000),
+    last_log_at: iso(5 * 60 * 1000),
+    timeout_seconds: 300,
+    policy: { user_approval_timeout_seconds: 600 },
+  };
+  assert.equal(assessJobStale(job, NOW).stale, false, "awaiting_user within approval window is not stale");
+}
+
+{
+  const job = {
+    status: "awaiting_user",
+    created_at: iso(15 * 60 * 1000),
+    timeout_seconds: 300,
+    policy: { user_approval_timeout_seconds: 600 },
+  };
+  const r = assessJobStale(job, NOW);
+  assert.equal(r.stale, true, "awaiting_user past approval window + grace is stale");
+  assert.equal(r.stale_reason, "exceeded_timeout");
+}
+
 console.log("jobProgress.test.js: all assertions passed");

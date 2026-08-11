@@ -35,6 +35,19 @@ test("findCorrelatedRecord matches by pid for app_register", () => {
   assert.equal(hit.service_type, "RenderBox");
 });
 
+test("findCorrelatedRecord matches by pid across pid types", () => {
+  const snapshot = [
+    {
+      service_type: "RenderBox",
+      instance_key: "C:\\rb",
+      pid: "4242",
+      meta: { tags: {} },
+    },
+  ];
+  const hit = findCorrelatedRecord(snapshot, { name: "other", pid: 4242, cwd: "C:\\else" });
+  assert.equal(hit.service_type, "RenderBox");
+});
+
 test("findCorrelatedRecord does not adopt process_scan by pid", () => {
   const snapshot = [
     {
@@ -112,6 +125,37 @@ test("dropSamePidOrphans removes process_scan duplicate for same pid", () => {
     pid: 8868,
     tags: { discovery_mode: "pm2", integration: "pm2_only", pm2_name: "augmentor-jobber" },
     discovery: { source: "pm2" },
+  });
+  const snapshot = store.getInventorySnapshot();
+  assert.equal(snapshot.length, 2);
+
+  dropSamePidOrphans(
+    store,
+    snapshot,
+    { service_type: "augmentor-jobber", instance_key: "C:\\ProgramData\\jobber" },
+    8868,
+  );
+
+  const after = store.getInventorySnapshot();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].service_type, "augmentor-jobber");
+});
+
+test("dropSamePidOrphans treats pid types as equal", () => {
+  const store = new InMemoryInventoryStore({});
+  store.register({
+    service_type: "jobber-tmp",
+    instance_key: "C:\\Program Files\\nodejs\\node.exe",
+    pid: 8868,
+    tags: { discovery_mode: "process_scan", integration: "process_scan" },
+    discovery: { source: "process_scan" },
+  });
+  store.register({
+    service_type: "augmentor-jobber",
+    instance_key: "C:\\ProgramData\\jobber",
+    pid: "8868",
+    tags: { discovery_mode: "app_register", integration: "agent_integrated", pm2_name: "augmentor-jobber" },
+    discovery: { source: "app_register" },
   });
   const snapshot = store.getInventorySnapshot();
   assert.equal(snapshot.length, 2);

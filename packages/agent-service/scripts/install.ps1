@@ -245,7 +245,9 @@ function Register-AgentUiLogonTask {
   $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $tr = "$psExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StartPs1`""
   $null = Invoke-Schtasks @("/Delete", "/TN", $taskName, "/F")
-  if (-not (Invoke-Schtasks @("/Create", "/TN", $taskName, "/TR", $tr, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"))) {
+  # /RU INTERACTIVE avoids SID resolution at registration time, which fails in remote PS sessions
+  # (schtasks with no /RU defaults to the calling account, whose SID can't be mapped over WinRM).
+  if (-not (Invoke-Schtasks @("/Create", "/TN", $taskName, "/TR", $tr, "/SC", "ONLOGON", "/RU", "INTERACTIVE", "/RL", "LIMITED", "/F"))) {
     Write-Warning "Could not register logon scheduled task ${taskName} (Startup shortcut still registered)."
     return
   }
