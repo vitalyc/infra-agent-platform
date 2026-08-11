@@ -12,21 +12,24 @@ if ($env:RESTART_HOST_DELAY_SECONDS) {
 Write-Host "[restart-host] Scheduling Windows reboot in ${DelaySec}s (infra-agent package command)"
 Write-Host "[restart-host] Job will exit 0 after schedule so control-plane can record succeeded before shutdown."
 
-# Call shutdown.exe directly. Do NOT wrap via cmd + Start-Process -ArgumentList @("/c", $cmdLine):
-# PowerShell re-quotes the whole $cmdLine and cmd fails with "The system cannot find the path specified."
+# Use the call operator (&), not Start-Process -ArgumentList:
+# Start-Process splits "/c" comment text on spaces, so shutdown.exe sees extra tokens, prints
+# Usage, and exits 1. & keeps the comment as one argv element.
 $shutdown = Join-Path $env:SystemRoot "System32\shutdown.exe"
 if (-not (Test-Path -LiteralPath $shutdown)) {
   throw "shutdown.exe not found at $shutdown"
 }
 
 $comment = "Operator requested restart via infra-agent. Reboot in ${DelaySec}s."
-$p = Start-Process -FilePath $shutdown -ArgumentList @(
-  "/r",
-  "/t", "$DelaySec",
-  "/f",
-  "/c", $comment
-) -Wait -PassThru -NoNewWindow
-$exitCode = $p.ExitCode
+# Native stderr (e.g. from a failed schedule) must not abort before we read $LASTEXITCODE.
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+  & $shutdown /r /t $DelaySec /f /c $comment
+  $exitCode = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $prevEap
+}
 if ($null -eq $exitCode) { $exitCode = 0 }
 if ($exitCode -ne 0) {
   throw "shutdown.exe exited with code $exitCode"
