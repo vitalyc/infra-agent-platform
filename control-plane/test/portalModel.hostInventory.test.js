@@ -160,4 +160,29 @@ function liveHost(overrides = {}) {
   assert.deepEqual(item.environments, ["prod"]);
 }
 
+{
+  const item = portalModel.buildHostListItem(
+    liveHost({
+      agent_id: "custom-agent",
+      host_facts: {
+        hostname: "jobber-ASG",
+        network: {
+          ec2: {
+            instance_id: "i-0518346919a974e63",
+            tags_available: true,
+            tags: {},
+          },
+        },
+      },
+    }),
+    baseOpts,
+  );
+  assert.equal(item.ec2_instance_id, "i-0518346919a974e63");
+}
+
+{
+  const item = portalModel.buildHostListItem(liveHost({ agent_id: "DESKTOP-1" }), baseOpts);
+  assert.equal(item.ec2_instance_id, null);
+}
+
 console.log("portalModel.hostProducts/environments union: ok");

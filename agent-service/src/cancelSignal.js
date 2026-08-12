@@ -10,11 +10,13 @@
  * `POST /jobs/{id}/result` confirms cancellation, so the *next* assignments poll after a restart
  * simply re-delivers it.
  *
- * Two consumers (see server.js / packageCommandJobRunner.js / injectoRecipeJobRunner.js):
+ * Consumers (see server.js / packageCommandJobRunner.js / injectoRecipeJobRunner.js):
  *  - Approval-wait phase: race `waitForCancel(jobId)` against the operator-approval promise, so a
  *    cancel request can unblock a job that's stuck waiting on agent-ui with nobody there to answer
  *    (operators can postpone/reject a pending prompt, but there was previously no way for DevOps
  *    to reach in and cancel a prompt nobody is answering).
+ *  - Download phase: materializeS3Tree / zip fetch invoke `isCancelled(jobId)` on every chunk (via
+ *    checkInterrupt) so a multi-GB transfer aborts promptly instead of finishing the current file.
  *  - Execution phase: a fast poll (not gated by the single-in-flight-job flag, unlike the normal
  *    assignment poll) calls `reconcile()` with the server's `cancelled_job_ids`; the job runner's
  *    own ~1s execution ticker checks `isCancelled(jobId)` and kills the child process tree the

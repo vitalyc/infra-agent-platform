@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   createInjectoRecipeJob,
   fetchHosts,
@@ -752,10 +752,153 @@ function updateFlow(updater: (prev: FlowStep[]) => FlowStep[]) {
   return (prev: FlowStep[]) => sanitizeFlow(updater(prev));
 }
 
+function hostInstanceId(h: HostListItem): string {
+  const ec2 = String(h.ec2_instance_id || "").trim();
+  if (ec2) return ec2;
+  return String(h.agent_id || "").trim();
+}
+
+function formatHostOptionLabel(h: HostListItem): string {
+  const name = String(h.display_hostname || "").trim();
+  const instanceId = hostInstanceId(h);
+  const plat = String(h.commands_platform || h.os_family || "").trim();
+  const parts: string[] = [];
+  if (name) parts.push(name);
+  if (instanceId && instanceId !== name) parts.push(instanceId);
+  if (!parts.length && instanceId) parts.push(instanceId);
+  if (plat) parts.push(plat);
+  if (h.injecto?.injecto_version) parts.push(`Injecto ${h.injecto.injecto_version}`);
+  return parts.join(" · ") || h.agent_id;
+}
+
+function hostMatchesSearch(h: HostListItem, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const hay = [
+    h.display_hostname,
+    h.agent_id,
+    h.ec2_instance_id,
+    h.commands_platform,
+    h.os_family,
+    h.injecto?.injecto_version,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return hay.includes(q);
+}
+
+function TargetHostPicker({
+  hosts,
+  value,
+  onChange,
+}: {
+  hosts: HostListItem[];
+  value: string;
+  onChange: (agentId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const selected = hosts.find((h) => h.agent_id === value) || null;
+  const filtered = useMemo(() => hosts.filter((h) => hostMatchesSearch(h, query)), [hosts, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (rootRef.current?.contains(e.target as Node)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    const t = window.setTimeout(() => searchRef.current?.focus(), 0);
+    return () => window.clearTimeout(t);
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={cn(
+          "w-full bg-muted/40 border border-border rounded px-2 py-1.5 text-sm font-mono text-left",
+          "flex items-center justify-between gap-2 hover:border-border/80",
+        )}
+      >
+        <span className={cn("truncate", !selected && "text-muted-foreground")}>
+          {selected ? formatHostOptionLabel(selected) : "Select…"}
+        </span>
+        <span className="text-muted-foreground/60 shrink-0 text-[10px]">{open ? "▲" : "▼"}</span>
+      </button>
+      {open && (
+        <div className="absolute z-40 mt-1 w-full min-w-[min(100%,28rem)] max-w-[40rem] rounded border border-border bg-card shadow-xl overflow-hidden">
+          <div className="p-2 border-b border-border/60 bg-muted/20">
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search hostname, instance id…"
+              className="w-full bg-muted/40 border border-border rounded px-2 py-1.5 text-sm font-mono"
+            />
+          </div>
+          <ul role="listbox" className="max-h-64 overflow-y-auto py-1">
+            {filtered.length === 0 ? (
+              <li className="px-3 py-2 text-xs font-mono text-muted-foreground">No hosts match</li>
+            ) : (
+              filtered.map((h) => {
+                const active = h.agent_id === value;
+                return (
+                  <li key={h.agent_id}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        onChange(h.agent_id);
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        "w-full text-left px-3 py-1.5 text-sm font-mono truncate",
+                        active ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/50",
+                      )}
+                    >
+                      {formatHostOptionLabel(h)}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+          <div className="px-3 py-1.5 border-t border-border/50 text-[10px] font-mono text-muted-foreground">
+            {filtered.length}/{hosts.length} hosts
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function InjectoInstallPage() {
   usePageTitle("Script Maker", "Build multi-step scripts and publish packages for any host OS");
+  const [searchParams] = useSearchParams();
+  const agentIdFromUrl = (searchParams.get("agent_id") || "").trim();
   const [hosts, setHosts] = useState<HostListItem[]>([]);
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useState(agentIdFromUrl);
   const [steps, setSteps] = useState<FlowStep[]>([]);
   const [pkgOptions, setPkgOptions] = useState<PackageCommandOption[]>([]);
   const [versions, setVersions] = useState<string[]>([]);
@@ -781,6 +924,7 @@ export function InjectoInstallPage() {
   const [requireApproval, setRequireApproval] = useState(true);
   const importInputRef = useRef<HTMLInputElement>(null);
   const draftRestoredRef = useRef(false);
+  const [draftHydrated, setDraftHydrated] = useState(false);
 
   const selectedHost = hosts.find((h) => h.agent_id === agentId) || null;
   const hostPlatform = String(selectedHost?.commands_platform || selectedHost?.os_family || "win");
@@ -801,27 +945,43 @@ export function InjectoInstallPage() {
   }, [windowsHost, hostPlatform]);
 
   useEffect(() => {
+    if (agentIdFromUrl) setAgentId(agentIdFromUrl);
+  }, [agentIdFromUrl]);
+
+  useEffect(() => {
     if (draftRestoredRef.current) return;
     draftRestoredRef.current = true;
     const draft = loadScriptDraft();
-    if (!draft) return;
-    if (draft.name) setRecipeName(draft.name);
-    if (draft.steps.length) setSteps(sanitizeFlow(draft.steps));
-    if (draft.agentId) setAgentId(draft.agentId);
-  }, []);
+    if (draft) {
+      if (draft.name) setRecipeName(draft.name);
+      if (draft.steps.length) setSteps(sanitizeFlow(draft.steps));
+      if (!agentIdFromUrl && draft.agentId) setAgentId(draft.agentId);
+    }
+    setDraftHydrated(true);
+  }, [agentIdFromUrl]);
+
+  useEffect(() => {
+    if (!draftHydrated) return;
+    try {
+      saveScriptDraft(buildScriptDocument({ name: recipeName, steps, agentId }));
+    } catch {
+      // localStorage may be unavailable; ignore
+    }
+  }, [draftHydrated, recipeName, steps, agentId]);
 
   useEffect(() => {
     fetchHosts()
       .then((r) => {
         setHosts(r.hosts || []);
         setAgentId((prev) => {
+          if (agentIdFromUrl) return agentIdFromUrl;
           if (prev) return prev;
           const list = r.hosts || [];
           return list[0]?.agent_id || "";
         });
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, []);
+  }, [agentIdFromUrl]);
 
   const reloadPackages = useCallback(async () => {
     if (!agentId) return;
@@ -1008,28 +1168,6 @@ export function InjectoInstallPage() {
     }
   }
 
-  function handleSaveScript() {
-    try {
-      if (!steps.length) {
-        setError("Add at least one command before saving.");
-        return;
-      }
-      const doc = buildScriptDocument({ name: recipeName, steps, agentId });
-      saveScriptDraft(doc);
-      setError(null);
-      const tmpNote =
-        tmpUploadIds.length > 0
-          ? ` Warning: ${tmpUploadIds.length} Custom User File(s) still in tmp — Publish to move them into the catalog.`
-          : "";
-      setIoNotice(
-        (recipeName.trim() ? `Saved “${recipeName.trim()}” in this browser.` : "Saved script draft in this browser.") +
-          tmpNote,
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   async function handlePublishUploads() {
     const ids = collectTmpUploadIds(steps);
     if (!ids.length) {
@@ -1149,28 +1287,29 @@ export function InjectoInstallPage() {
         </Link>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs space-y-1">
+      <div className="space-y-3">
+        <label className="text-xs space-y-1 block">
           <span className="text-muted-foreground font-mono">Target host</span>
-          <select
-            className="w-full bg-muted/40 border border-border rounded px-2 py-1.5 text-sm font-mono"
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-          >
-            <option value="">Select…</option>
-            {hosts.map((h) => {
-              const plat = String(h.commands_platform || h.os_family || "").trim();
-              return (
-                <option key={h.agent_id} value={h.agent_id}>
-                  {h.display_hostname || h.agent_id}
-                  {plat ? ` · ${plat}` : ""}
-                  {h.injecto?.injecto_version ? ` · Injecto ${h.injecto.injecto_version}` : ""}
-                </option>
-              );
-            })}
-          </select>
+          <TargetHostPicker hosts={hosts} value={agentId} onChange={setAgentId} />
         </label>
-        <label className="text-xs space-y-1">
+
+        {selectedHost && (
+          <div className="text-[11px] font-mono text-muted-foreground border border-border/40 rounded px-3 py-2 bg-muted/20 flex flex-wrap gap-x-3 gap-y-1">
+            <span>
+              Platform: {hostPlatform || "—"}
+              {windowsHost ? " (Windows)" : " (no agent-ui approval)"}
+            </span>
+            <span>Instance: {hostInstanceId(selectedHost) || "—"}</span>
+            {selectedHost.injecto?.present || selectedHost.injecto?.injecto_version ? (
+              <span>
+                Injecto {selectedHost.injecto.injecto_version || "—"} · ML {selectedHost.injecto.medialook_version || "—"} ·
+                BF {selectedHost.injecto.bluefish_mode || "—"} · GPUs {selectedHost.injecto.nvidia_gpu_count ?? 0}
+              </span>
+            ) : null}
+          </div>
+        )}
+
+        <label className="text-xs space-y-1 block max-w-xl">
           <span className="text-muted-foreground font-mono">Recipe name (optional)</span>
           <input
             className="w-full bg-muted/40 border border-border rounded px-2 py-1.5 text-sm font-mono"
@@ -1180,21 +1319,6 @@ export function InjectoInstallPage() {
           />
         </label>
       </div>
-
-      {selectedHost && (
-        <div className="text-[11px] font-mono text-muted-foreground border border-border/40 rounded px-3 py-2 bg-muted/20 flex flex-wrap gap-x-3 gap-y-1">
-          <span>
-            Platform: {hostPlatform || "—"}
-            {windowsHost ? " (Windows)" : " (no agent-ui approval)"}
-          </span>
-          {selectedHost.injecto?.present || selectedHost.injecto?.injecto_version ? (
-            <span>
-              Injecto {selectedHost.injecto.injecto_version || "—"} · ML {selectedHost.injecto.medialook_version || "—"} ·
-              BF {selectedHost.injecto.bluefish_mode || "—"} · GPUs {selectedHost.injecto.nvidia_gpu_count ?? 0}
-            </span>
-          ) : null}
-        </div>
-      )}
 
       <div className="space-y-2">
         <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground">Add command</div>
@@ -1394,15 +1518,6 @@ export function InjectoInstallPage() {
           )}
         >
           {submitPhase === "creating" ? "Creating job…" : "Start recipe"}
-        </button>
-        <button
-          type="button"
-          disabled={!steps.length}
-          onClick={handleSaveScript}
-          className="px-3 py-1.5 text-sm font-mono rounded border border-border bg-muted/40 text-muted-foreground hover:text-foreground disabled:opacity-40"
-          title="Save the current flow in this browser"
-        >
-          Save script
         </button>
         <button
           type="button"

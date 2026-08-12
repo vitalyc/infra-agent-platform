@@ -22,6 +22,8 @@ export type HostType = "injecto" | "general";
 export type HostListItem = {
   agent_id: string;
   display_hostname: string | null;
+  /** EC2 instance id from host_facts.network.ec2 when available (e.g. i-0518…). */
+  ec2_instance_id?: string | null;
   agent_status: string;
   os_family: string | null;
   commands_platform: string | null;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   fetchHostDetail,
   fetchHostJobs,
@@ -14,6 +14,7 @@ import { LogTextActions } from "./LogTextActions";
 import { InvalidateHostButton } from "./InvalidateHostButton";
 import { CancelJobButton } from "./CancelJobButton";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import {
   canCancelJob,
   formatJobWhen,
@@ -25,10 +26,14 @@ import {
 } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
 import { queueRestartHostJob } from "../lib/packageJob";
-import { destructiveButtonClass, cn } from "../lib/statusUi";
+import { cn } from "../lib/statusUi";
 import { buildPortalHostLogsUrl } from "../lib/logsUrl";
 
 const HOST_JOB_POLL_MS = 8000;
+
+function scriptMakerUrl(agentId: string) {
+  return `/injecto/install?agent_id=${encodeURIComponent(agentId)}`;
+}
 
 function HostJobHistory({
   jobs,
@@ -179,12 +184,14 @@ export function ExpandedHostPanel({
   onRestartHostQueued,
   onInvalidated,
 }: ExpandedHostPanelProps) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<"services" | "jobs" | "injecto">(defaultTab === "jobs" ? "jobs" : "services");
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
   const [detail, setDetail] = useState<HostDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [invalidateOpen, setInvalidateOpen] = useState(false);
 
   const agentId = host.agent_id;
   const hostname = host.display_hostname || host.agent_id;
@@ -286,6 +293,33 @@ export function ExpandedHostPanel({
     }
   }
 
+  const hostMenuItems: ActionMenuItem[] = [
+    {
+      label: "Deploy Package",
+      disabled: !onOpenPackageJob,
+      title: onOpenPackageJob ? "Queue a command package for this host OS" : undefined,
+      onClick: () => onOpenPackageJob?.(),
+    },
+    {
+      label: "Script Maker",
+      title: "Open Script Maker with this host selected",
+      onClick: () => navigate(scriptMakerUrl(agentId)),
+    },
+    {
+      label: restarting ? "Restarting…" : "Restart Host",
+      danger: true,
+      disabled: restarting,
+      title: "Queue restart-host package",
+      onClick: () => void handleRestartHost(),
+    },
+    {
+      label: "Invalidate",
+      danger: true,
+      title: "Remove host record and all services from control-plane",
+      onClick: () => setInvalidateOpen(true),
+    },
+  ];
+
   return (
     <div className="bg-card border-t border-border/30">
       <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-2 flex-wrap">
@@ -352,46 +386,20 @@ export function ExpandedHostPanel({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-          <button
-            type="button"
-            onClick={onOpenPackageJob}
-            disabled={!onOpenPackageJob}
-            title="Queue a command package for this host OS"
-            className="px-2.5 py-1 text-[11px] font-mono bg-primary/20 border border-primary/30 rounded text-primary hover:bg-primary/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            ↑ Deploy Package
-          </button>
+        <div className="flex items-center gap-1.5 shrink-0">
           <Link
             to={buildPortalHostLogsUrl(agentId)}
             className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded hover:bg-muted/60 transition-colors text-muted-foreground hover:text-foreground no-underline"
           >
             View Logs
           </Link>
-          <button
-            type="button"
-            disabled
-            title="Phase 1 — coming soon"
-            className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded text-muted-foreground/40 cursor-not-allowed"
-          >
-            Refresh Agent
-          </button>
-          <button
-            type="button"
-            disabled={restarting}
-            title="Queue restart-host package"
-            onClick={() => void handleRestartHost()}
-            className={cn(
-              "px-2.5 py-1 text-[11px] font-mono rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
-              destructiveButtonClass,
-            )}
-          >
-            {restarting ? "Restarting…" : "Restart Host"}
-          </button>
+          <ActionMenu items={hostMenuItems} />
           <InvalidateHostButton
             agentId={agentId}
             displayName={hostname}
-            variant="panel"
+            hideTrigger
+            open={invalidateOpen}
+            onOpenChange={setInvalidateOpen}
             onInvalidated={onInvalidated}
           />
         </div>
@@ -430,9 +438,7 @@ export function ExpandedHostPanel({
           </>
         )}
 
-        {tab === "injecto" && (
-          <InjectoHostPanel summary={injectoSummary} facts={injectoFacts} />
-        )}
+        {tab === "injecto" && <InjectoHostPanel summary={injectoSummary} facts={injectoFacts} />}
       </div>
     </div>
   );
@@ -466,11 +472,6 @@ function InjectoHostPanel({
           <div className="text-xs font-mono text-foreground break-words">{r.value}</div>
         </div>
       ))}
-      <div className="sm:col-span-2 pt-1">
-        <Link to="/injecto/install" className="text-[11px] font-mono text-primary hover:underline no-underline">
-          Open Injecto install recipe builder →
-        </Link>
-      </div>
     </div>
   );
 }

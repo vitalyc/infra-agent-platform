@@ -35,6 +35,12 @@ assert.equal(isRetryableTransferError(new Error("sha256_mismatch")), true);
   assert.equal(isRetryableTransferError(e), false);
 }
 {
+  // Operator cancel mid-download must abort immediately, not burn the retry budget.
+  const e = new Error("cancelled_by_operator");
+  e.code = "cancelled_by_operator";
+  assert.equal(isRetryableTransferError(e), false);
+}
+{
   const e = new Error("download_http_404");
   e.statusCode = 404;
   assert.equal(isRetryableTransferError(e), false, "a real 404 is not a network blip");

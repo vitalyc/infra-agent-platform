@@ -237,6 +237,9 @@ function buildHostListItem(rec, opts) {
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
   const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
   const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
+  const ec2InstanceId = typeof ec2.instance_id === "string" && ec2.instance_id.trim() ? ec2.instance_id.trim() : null;
   const injectoSummary = injecto
     ? {
         present: Boolean(injecto.present),
@@ -253,6 +256,7 @@ function buildHostListItem(rec, opts) {
   return {
     agent_id: rec.agent_id,
     display_hostname: displayHostname(hf),
+    ec2_instance_id: ec2InstanceId,
     agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),

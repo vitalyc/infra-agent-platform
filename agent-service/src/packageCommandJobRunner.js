@@ -322,12 +322,17 @@ function objectUrlFromManifestUrl(manifestUrl, fileName) {
  */
 function isRetryableTransferError(err) {
   if (!err) return false;
-  if (err.code === "download_deadline_exceeded") return false;
+  // Operator cancel and wall-clock deadline are intentional stops — never retry them.
+  if (err.code === "download_deadline_exceeded" || err.code === "cancelled_by_operator") return false;
   if (err.statusCode === 502 || err.statusCode === 503 || err.statusCode === 504) return true;
   const msg = String((err && err.message) || err);
   return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up|download_timeout|download_incomplete_|size_mismatch:|sha256_mismatch/i.test(
     msg,
   );
+}
+
+function isCancelledByOperatorError(err) {
+  return Boolean(err && err.code === "cancelled_by_operator");
 }
 
 /**
@@ -376,6 +381,9 @@ async function downloadWithRetry(attemptFn, opts) {
  *   go stale partway through (see fetchBinary/downloadToFile doc comments).
  * @param {(p: object) => void} [opts.onProgress] throttled by the caller-supplied reporter
  * @param {() => void} [opts.checkDeadline] throws when the job's wall-clock budget is spent
+ *   or when an operator cancel lands mid-transfer (same hook — see checkInterrupt in
+ *   runPackageCommandJob). Checked between files and on every download chunk so a multi-GB
+ *   transfer does not ignore cancel until the current file finishes.
  * @param {(text: string) => Promise<void>} [opts.onFileDone] one job-log line per finished file
  * @param {number} [opts.downloadMaxAttempts] retry budget per file — see downloadWithRetry
  * @param {number} [opts.downloadRetryBaseMs] backoff base — see downloadWithRetry
@@ -628,9 +636,9 @@ async function runPackageCommandJob(opts) {
   // through (scripts, tests) still retry rather than failing on the first blip.
   const downloadMaxAttempts = opts.downloadMaxAttempts != null ? Number(opts.downloadMaxAttempts) : 5;
   const downloadRetryBaseMs = opts.downloadRetryBaseMs != null ? Number(opts.downloadRetryBaseMs) : 500;
-  // Operator cancel support (see cancelSignal.js). Not passed by every caller (e.g. recipe
-  // sub-steps intentionally omit it — the parent recipe's own approval wait and step loop are
-  // the cancel points there instead), so every use below is null-safe.
+  // Operator cancel support (see cancelSignal.js). Null-safe: scripts/tests may omit it.
+  // Recipe sub-steps pass the parent job's CancelSignal so a cancel mid-download (or mid-run)
+  // aborts the transfer instead of waiting until the next step boundary.
   const cancelSignal = opts.cancelSignal || null;
 
   const jobId = job.job_id;
@@ -717,6 +725,23 @@ async function runPackageCommandJob(opts) {
       err.code = "download_deadline_exceeded";
       throw err;
     }
+  }
+  /**
+   * Download/sync interrupt hook: operator cancel + wall-clock deadline.
+   *
+   * Passed into materializeS3Tree / zip download as `checkDeadline` (historical name — the
+   * transfer layer already invokes that callback between files and on every chunk). Without the
+   * cancel half, a multi-GB s3_tree transfer kept running for hours after Cancel in the portal
+   * (job stuck in "cancelling…") because cancel was only checked at step boundaries and while a
+   * child process was spawned — never during download itself.
+   */
+  function checkInterrupt() {
+    if (cancelSignal && cancelSignal.isCancelled(jobId)) {
+      const err = new Error("cancelled_by_operator");
+      err.code = "cancelled_by_operator";
+      throw err;
+    }
+    checkDeadline();
   }
 
   const workBase = resolvePackageJobWorkBase(opts.workDir);
@@ -887,7 +912,7 @@ async function runPackageCommandJob(opts) {
           bearerToken: getToken,
           jobId,
           onProgress: reportProgress,
-          checkDeadline,
+          checkDeadline: checkInterrupt,
           onFileDone: pushParentLog,
           downloadMaxAttempts,
           downloadRetryBaseMs,
@@ -897,6 +922,20 @@ async function runPackageCommandJob(opts) {
           `[package-jobs] job=${jobId} s3_tree synced files=${sync.fileCount} source=${sync.source || "?"} name=${sync.name || "?"}`,
         );
       } catch (e) {
+        if (isCancelledByOperatorError(e)) {
+          // eslint-disable-next-line no-console
+          console.log(`[package-jobs] job=${jobId} s3_tree download cancelled by operator`);
+          await postResult({
+            job_id: jobId,
+            agent_id: agentId,
+            state: "cancelled",
+            exit_code: null,
+            duration_seconds: Math.floor((Date.now() - t0) / 1000),
+            cancelled: true,
+            reason: "cancelled_by_operator",
+          });
+          return { cancelled: true, reason: "cancelled_by_operator", extractRoot, reuseKey };
+        }
         const reason = e && e.message ? String(e.message).slice(0, 120) : "s3_tree_download_failed";
         await postResult({
           job_id: jobId,
@@ -938,7 +977,7 @@ async function runPackageCommandJob(opts) {
                 current_file_bytes: zipDone,
                 current_file_total: zipTotal,
               });
-              checkDeadline();
+              checkInterrupt();
             });
             // Checked inside the retried attempt (not after) so a corrupted/truncated transfer
             // — the same failure mode a flaky arena link produces on any other file — gets the
@@ -950,7 +989,7 @@ async function runPackageCommandJob(opts) {
           {
             maxAttempts: downloadMaxAttempts,
             baseDelayMs: downloadRetryBaseMs,
-            checkDeadline,
+            checkDeadline: checkInterrupt,
             onRetry: (attempt, max, e, delayMs) => {
               // eslint-disable-next-line no-console
               console.warn(
@@ -964,6 +1003,20 @@ async function runPackageCommandJob(opts) {
           },
         );
       } catch (e) {
+        if (isCancelledByOperatorError(e)) {
+          // eslint-disable-next-line no-console
+          console.log(`[package-jobs] job=${jobId} zip download cancelled by operator`);
+          await postResult({
+            job_id: jobId,
+            agent_id: agentId,
+            state: "cancelled",
+            exit_code: null,
+            duration_seconds: Math.floor((Date.now() - t0) / 1000),
+            cancelled: true,
+            reason: "cancelled_by_operator",
+          });
+          return { cancelled: true, reason: "cancelled_by_operator", extractRoot, reuseKey };
+        }
         // Without this the dispatcher only logs the error (agent server.js catch) and the job
         // stays "downloading" forever with no way to clear it.
         const reason = e && e.message ? String(e.message).slice(0, 120) : "zip_download_failed";
@@ -1256,4 +1309,5 @@ module.exports = {
   materializeS3Tree,
   downloadWithRetry,
   isRetryableTransferError,
+  isCancelledByOperatorError,
 };

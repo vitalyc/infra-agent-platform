@@ -14,6 +14,10 @@ type InvalidateHostButtonProps = {
   displayName?: string | null;
   variant?: "row" | "panel";
   onInvalidated?: () => void;
+  /** Hide the trigger button (use with controlled open from a parent menu). */
+  hideTrigger?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
 export function InvalidateHostButton({
@@ -21,10 +25,21 @@ export function InvalidateHostButton({
   displayName,
   variant = "row",
   onInvalidated,
+  hideTrigger = false,
+  open: controlledOpen,
+  onOpenChange,
 }: InvalidateHostButtonProps) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+
+  function setOpen(next: boolean) {
+    if (!isControlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  }
 
   const label = displayName || agentId;
 
@@ -44,25 +59,27 @@ export function InvalidateHostButton({
 
   return (
     <>
-      <button
-        type="button"
-        title="Remove host record and all services from control-plane"
-        onClick={(e) => {
-          e.stopPropagation();
-          setError(null);
-          setOpen(true);
-        }}
-        className={cn(
-          variant === "panel"
-            ? cn("px-2.5 py-1 text-[11px] font-mono rounded transition-colors", destructiveButtonClass)
-            : cn(
-                "px-2 py-0.5 text-[10px] font-mono rounded transition-colors whitespace-nowrap",
-                destructiveButtonClass,
-              ),
-        )}
-      >
-        Invalidate
-      </button>
+      {!hideTrigger && (
+        <button
+          type="button"
+          title="Remove host record and all services from control-plane"
+          onClick={(e) => {
+            e.stopPropagation();
+            setError(null);
+            setOpen(true);
+          }}
+          className={cn(
+            variant === "panel"
+              ? cn("px-2.5 py-1 text-[11px] font-mono rounded transition-colors", destructiveButtonClass)
+              : cn(
+                  "px-2 py-0.5 text-[10px] font-mono rounded transition-colors whitespace-nowrap",
+                  destructiveButtonClass,
+                ),
+          )}
+        >
+          Invalidate
+        </button>
+      )}
 
       {open && (
         <PortalModal
