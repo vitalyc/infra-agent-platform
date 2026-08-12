@@ -37,49 +37,11 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bootstrapLauncherEnv } from "./env-bootstrap.mjs";
 
 const launcherDir = path.dirname(fileURLToPath(import.meta.url));
 
-function readDotEnvKey(filePath, key) {
-  try {
-    if (!fs.existsSync(filePath)) return "";
-    const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
-    for (let line of lines) {
-      const hash = line.indexOf("#");
-      if (hash >= 0) line = line.slice(0, hash);
-      line = line.trim();
-      if (!line) continue;
-      const eq = line.indexOf("=");
-      if (eq <= 0) continue;
-      const k = line.slice(0, eq).trim();
-      if (k !== key) continue;
-      let v = line.slice(eq + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      return v;
-    }
-  } catch {
-    return "";
-  }
-  return "";
-}
-
-function bootstrapBearerFromEnvFiles() {
-  if (String(process.env.INFRA_AGENT_UI_BEARER_TOKEN || "").trim()) return;
-  const agentUiEnv = path.join(launcherDir, "..", ".env");
-  const repoRoot = path.resolve(launcherDir, "..", "..");
-  const agentServiceEnv = path.join(repoRoot, "agent-service", ".env");
-  for (const p of [agentUiEnv, agentServiceEnv]) {
-    const t = readDotEnvKey(p, "AGENT_UI_BEARER_TOKEN") || readDotEnvKey(p, "INFRA_AGENT_UI_BEARER_TOKEN");
-    if (t) {
-      process.env.INFRA_AGENT_UI_BEARER_TOKEN = t;
-      // eslint-disable-next-line no-console
-      console.log("[agent-ui-launcher] using bearer from", p);
-      return;
-    }
-  }
-}
-
-bootstrapBearerFromEnvFiles();
+bootstrapLauncherEnv();
 
 const base = (process.env.INFRA_AGENT_SERVICE_URL || "http://127.0.0.1:42873").replace(/\/+$/, "");
 const token = String(process.env.INFRA_AGENT_UI_BEARER_TOKEN || "").trim();

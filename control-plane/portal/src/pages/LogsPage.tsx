@@ -14,13 +14,18 @@ import {
 import { inputClassName, btnPrimaryClassName } from "../components/ui/portalUi";
 import { LogSidebarDownloadButton } from "../components/LogSidebarDownloadButton";
 import { downloadHostLogFile, downloadServiceLogFile } from "../lib/logDownload";
+import {
+  AGENT_CONSOLE_HOST_LOG_ID,
+  AGENT_CONSOLE_INSTANCE_KEY,
+  AGENT_CONSOLE_SERVICE_TYPE,
+} from "../lib/agentConsoleLogs";
 import { usePageTitle } from "../lib/pageTitle";
 import { cn } from "../lib/statusUi";
 
 const AUTO_REFRESH_MS = 30000;
 const HOST_SERVICE_KEY = "__agent-service__";
 
-const HOST_LOG_FILES: { id: HostLogType; label: string; hint: string }[] = [
+const HOST_OPS_LOG_FILES: { id: HostLogType; label: string; hint: string }[] = [
   {
     id: "host_events",
     label: "Host events",
@@ -37,6 +42,12 @@ const HOST_LOG_FILES: { id: HostLogType; label: string; hint: string }[] = [
     hint: "Control-plane server log (all hosts; agent_id is context only).",
   },
 ];
+
+const AGENT_CONSOLE_ENTRY = {
+  id: AGENT_CONSOLE_HOST_LOG_ID,
+  label: "Agent console",
+  hint: "Agent-service PM2 stdout/stderr (out.log / err.log) uploaded from the host.",
+} as const;
 
 type ServiceRef = {
   agentId: string;
@@ -58,6 +69,10 @@ function parseServiceKey(key: string): ServiceRef | null {
 function parseHostLogType(raw: string | null): HostLogType {
   if (raw === "file_upload" || raw === "server" || raw === "host_events") return raw;
   return "host_events";
+}
+
+function isAgentConsoleType(raw: string | null | undefined) {
+  return String(raw || "") === AGENT_CONSOLE_HOST_LOG_ID;
 }
 
 function isHostScopeFromParams(searchParams: URLSearchParams) {
@@ -109,6 +124,15 @@ function toServiceRef(s: ServiceListItem): ServiceRef {
   };
 }
 
+function agentConsoleRef(agentId: string): ServiceRef {
+  return {
+    agentId,
+    serviceType: AGENT_CONSOLE_SERVICE_TYPE,
+    instanceKey: AGENT_CONSOLE_INSTANCE_KEY,
+    label: "Agent console",
+  };
+}
+
 export function LogsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -130,7 +154,10 @@ export function LogsPage() {
   const [s3Files, setS3Files] = useState<LogFileEntry[]>([]);
   const [filesMeta, setFilesMeta] = useState<{ empty_hint?: string | null; prefix?: string } | null>(null);
   const [hostLogMeta, setHostLogMeta] = useState<Partial<Record<HostLogType, HostLogSidebarMeta>>>({});
+  const [agentConsoleMeta, setAgentConsoleMeta] = useState<HostLogSidebarMeta | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  /** When true, host scope shows agent console S3 files instead of ops text logs. */
+  const [agentConsoleOpen, setAgentConsoleOpen] = useState(false);
 
   const isHostScope = serviceInstanceKey === HOST_SERVICE_KEY;
   const selectedService = useMemo(
@@ -149,14 +176,15 @@ export function LogsPage() {
     return s3Files.filter((f) => f.basename.toLowerCase().includes(q));
   }, [s3Files, fileFilter]);
 
-  const activeHostLog = isHostScope ? parseHostLogType(selectedFile || "host_events") : null;
-  const activeHostLogMeta = HOST_LOG_FILES.find((f) => f.id === activeHostLog);
+  const activeOpsLog = isHostScope && !agentConsoleOpen ? parseHostLogType(selectedFile || "host_events") : null;
+  const activeOpsLogMeta = HOST_OPS_LOG_FILES.find((f) => f.id === activeOpsLog);
 
   const syncUrl = useCallback(
     (opts: {
       agentId: string;
       serviceInstance: string;
       file?: string;
+      agentConsole?: boolean;
     }) => {
       const next = new URLSearchParams();
       if (!opts.agentId) {
@@ -166,7 +194,12 @@ export function LogsPage() {
       next.set("agent_id", opts.agentId);
       if (opts.serviceInstance === HOST_SERVICE_KEY) {
         next.set("scope", "host");
-        next.set("type", parseHostLogType(opts.file || "host_events"));
+        if (opts.agentConsole) {
+          next.set("type", AGENT_CONSOLE_HOST_LOG_ID);
+          if (opts.file && opts.file !== AGENT_CONSOLE_HOST_LOG_ID) next.set("file", opts.file);
+        } else {
+          next.set("type", parseHostLogType(opts.file || "host_events"));
+        }
       } else {
         const ref = parseServiceKey(opts.serviceInstance);
         if (ref) {
@@ -200,11 +233,18 @@ export function LogsPage() {
 
     if (isHostScopeFromParams(searchParams)) {
       setServiceInstanceKey(HOST_SERVICE_KEY);
-      setSelectedFile(parseHostLogType(type || file || "host_events"));
+      if (isAgentConsoleType(type)) {
+        setAgentConsoleOpen(true);
+        setSelectedFile(file || "");
+      } else {
+        setAgentConsoleOpen(false);
+        setSelectedFile(parseHostLogType(type || file || "host_events"));
+      }
       return;
     }
 
     if (agentId && serviceType && instanceKey) {
+      setAgentConsoleOpen(false);
       setServiceInstanceKey(serviceKey({ agentId, serviceType, instanceKey }));
       if (file) setSelectedFile(file);
     }
@@ -216,15 +256,30 @@ export function LogsPage() {
     try {
       const data = await fetchLogFiles(ref.agentId, ref.serviceType, ref.instanceKey);
       setS3Files(data.files || []);
-      setFilesMeta({ empty_hint: data.empty_hint, prefix: data.prefix });
+      setFilesMeta({
+        empty_hint:
+          data.empty_hint ||
+          (ref.serviceType === AGENT_CONSOLE_SERVICE_TYPE
+            ? "Waiting for agent log upload (out.log / err.log)…"
+            : null),
+        prefix: data.prefix,
+      });
       setSelectedFile((prev) => {
         if (prev && (data.files || []).some((f) => f.basename === prev)) return prev;
         return (data.files || [])[0]?.basename || "";
       });
+      if (ref.serviceType === AGENT_CONSOLE_SERVICE_TYPE) {
+        const files = data.files || [];
+        const bytes = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+        setAgentConsoleMeta({ bytes, records: files.length, loading: false });
+      }
     } catch (e) {
       setS3Files([]);
       setFilesMeta(null);
       setError(e instanceof Error ? e.message : String(e));
+      if (ref.serviceType === AGENT_CONSOLE_SERVICE_TYPE) {
+        setAgentConsoleMeta({ bytes: 0, records: 0, loading: false });
+      }
     } finally {
       setLoadingFiles(false);
     }
@@ -277,12 +332,13 @@ export function LogsPage() {
 
   const refreshHostLogMeta = useCallback(async (agentId: string) => {
     const loadingMeta = Object.fromEntries(
-      HOST_LOG_FILES.map((f) => [f.id, { bytes: 0, records: 0, loading: true }]),
+      HOST_OPS_LOG_FILES.map((f) => [f.id, { bytes: 0, records: 0, loading: true }]),
     ) as Record<HostLogType, HostLogSidebarMeta>;
     setHostLogMeta(loadingMeta);
+    setAgentConsoleMeta({ bytes: 0, records: 0, loading: true });
 
     const results = await Promise.all(
-      HOST_LOG_FILES.map(async (f) => {
+      HOST_OPS_LOG_FILES.map(async (f) => {
         try {
           const data = await fetchHostLogText(agentId, { type: f.id, mode: "full", lines: 10000 });
           const summary = summarizeLogText(data.content);
@@ -293,11 +349,21 @@ export function LogsPage() {
       }),
     );
     setHostLogMeta(Object.fromEntries(results) as Record<HostLogType, HostLogSidebarMeta>);
+
+    try {
+      const data = await fetchLogFiles(agentId, AGENT_CONSOLE_SERVICE_TYPE, AGENT_CONSOLE_INSTANCE_KEY);
+      const files = data.files || [];
+      const bytes = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+      setAgentConsoleMeta({ bytes, records: files.length, loading: false });
+    } catch {
+      setAgentConsoleMeta({ bytes: 0, records: 0, loading: false });
+    }
   }, []);
 
   useEffect(() => {
     if (!selectedHostId || !isHostScope) {
       setHostLogMeta({});
+      setAgentConsoleMeta(null);
       return;
     }
     void refreshHostLogMeta(selectedHostId);
@@ -309,42 +375,64 @@ export function LogsPage() {
       setLogText("");
       return;
     }
+    if (isHostScope && agentConsoleOpen) {
+      void loadS3Files(agentConsoleRef(selectedHostId));
+      return;
+    }
     if (isHostScope) {
       setS3Files([]);
       setFilesMeta(null);
-      if (!selectedFile || !HOST_LOG_FILES.some((f) => f.id === selectedFile)) {
-        setSelectedFile("host_events");
+      if (!selectedFile || !HOST_OPS_LOG_FILES.some((f) => f.id === selectedFile)) {
+        if (!isAgentConsoleType(selectedFile)) setSelectedFile("host_events");
       }
       return;
     }
     if (!selectedService) return;
-    loadS3Files(selectedService);
-  }, [selectedHostId, isHostScope, selectedService, loadS3Files, selectedFile]);
+    void loadS3Files(selectedService);
+  }, [selectedHostId, isHostScope, agentConsoleOpen, selectedService, loadS3Files, selectedFile]);
 
   useEffect(() => {
     if (!selectedHostId) {
       setLogText("");
       return;
     }
+    if (isHostScope && agentConsoleOpen) {
+      if (!selectedFile) {
+        setLogText("");
+        return;
+      }
+      void loadServiceLog(agentConsoleRef(selectedHostId), selectedFile);
+      return;
+    }
     if (isHostScope) {
       const type = parseHostLogType(selectedFile);
-      loadHostLog(selectedHostId, type);
+      void loadHostLog(selectedHostId, type);
       return;
     }
     if (!selectedService || !selectedFile) {
       setLogText("");
       return;
     }
-    loadServiceLog(selectedService, selectedFile);
-  }, [selectedHostId, isHostScope, selectedService, selectedFile, loadHostLog, loadServiceLog]);
+    void loadServiceLog(selectedService, selectedFile);
+  }, [
+    selectedHostId,
+    isHostScope,
+    agentConsoleOpen,
+    selectedService,
+    selectedFile,
+    loadHostLog,
+    loadServiceLog,
+  ]);
 
   useEffect(() => {
     if (!autoRefresh || !selectedHostId) return;
     const timer = window.setInterval(() => {
-      if (isHostScope) {
-        loadHostLog(selectedHostId, parseHostLogType(selectedFile));
+      if (isHostScope && agentConsoleOpen) {
+        if (selectedFile) void loadServiceLog(agentConsoleRef(selectedHostId), selectedFile);
+      } else if (isHostScope) {
+        void loadHostLog(selectedHostId, parseHostLogType(selectedFile));
       } else if (selectedService && selectedFile) {
-        loadServiceLog(selectedService, selectedFile);
+        void loadServiceLog(selectedService, selectedFile);
       }
     }, AUTO_REFRESH_MS);
     return () => window.clearInterval(timer);
@@ -352,6 +440,7 @@ export function LogsPage() {
     autoRefresh,
     selectedHostId,
     isHostScope,
+    agentConsoleOpen,
     selectedFile,
     selectedService,
     loadHostLog,
@@ -361,6 +450,7 @@ export function LogsPage() {
   function handleHostChange(agentId: string) {
     setSelectedHostId(agentId);
     setServiceInstanceKey(HOST_SERVICE_KEY);
+    setAgentConsoleOpen(false);
     setSelectedFile("host_events");
     setLogText("");
     syncUrl({ agentId, serviceInstance: HOST_SERVICE_KEY, file: "host_events" });
@@ -370,21 +460,43 @@ export function LogsPage() {
     setServiceInstanceKey(key);
     setLogText("");
     if (key === HOST_SERVICE_KEY) {
+      setAgentConsoleOpen(false);
       setSelectedFile("host_events");
       syncUrl({ agentId: selectedHostId, serviceInstance: HOST_SERVICE_KEY, file: "host_events" });
       return;
     }
+    setAgentConsoleOpen(false);
     setSelectedFile("");
     syncUrl({ agentId: selectedHostId, serviceInstance: key });
   }
 
-  function handleHostFileSelect(type: HostLogType) {
+  function handleHostOpsSelect(type: HostLogType) {
+    setAgentConsoleOpen(false);
     setSelectedFile(type);
     syncUrl({ agentId: selectedHostId, serviceInstance: HOST_SERVICE_KEY, file: type });
   }
 
+  function handleOpenAgentConsole() {
+    setAgentConsoleOpen(true);
+    setSelectedFile("");
+    syncUrl({
+      agentId: selectedHostId,
+      serviceInstance: HOST_SERVICE_KEY,
+      agentConsole: true,
+    });
+  }
+
   function handleS3FileSelect(file: string) {
     setSelectedFile(file);
+    if (isHostScope && agentConsoleOpen) {
+      syncUrl({
+        agentId: selectedHostId,
+        serviceInstance: HOST_SERVICE_KEY,
+        agentConsole: true,
+        file,
+      });
+      return;
+    }
     if (selectedService) {
       syncUrl({
         agentId: selectedHostId,
@@ -396,12 +508,17 @@ export function LogsPage() {
 
   function handleReload() {
     if (!selectedHostId) return;
-    if (isHostScope) {
-      void refreshHostLogMeta(selectedHostId);
-      loadHostLog(selectedHostId, parseHostLogType(selectedFile));
+    if (isHostScope && agentConsoleOpen) {
+      void loadS3Files(agentConsoleRef(selectedHostId));
+      if (selectedFile) void loadServiceLog(agentConsoleRef(selectedHostId), selectedFile);
       return;
     }
-    if (selectedService && selectedFile) loadServiceLog(selectedService, selectedFile);
+    if (isHostScope) {
+      void refreshHostLogMeta(selectedHostId);
+      void loadHostLog(selectedHostId, parseHostLogType(selectedFile));
+      return;
+    }
+    if (selectedService && selectedFile) void loadServiceLog(selectedService, selectedFile);
   }
 
   async function handleDownloadHostLog(type: HostLogType, e: MouseEvent<HTMLButtonElement>) {
@@ -423,17 +540,14 @@ export function LogsPage() {
 
   async function handleDownloadS3File(file: string, e: MouseEvent<HTMLButtonElement>) {
     e.stopPropagation();
-    if (!selectedService) return;
+    const ref =
+      isHostScope && agentConsoleOpen ? agentConsoleRef(selectedHostId) : selectedService;
+    if (!ref) return;
 
     setDownloadingKey(file);
     setError(null);
     try {
-      await downloadServiceLogFile(
-        selectedService.agentId,
-        selectedService.serviceType,
-        selectedService.instanceKey,
-        file,
-      );
+      await downloadServiceLogFile(ref.agentId, ref.serviceType, ref.instanceKey, file);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -441,9 +555,14 @@ export function LogsPage() {
     }
   }
 
-  const viewerTitle = isHostScope
-    ? `${activeHostLog || "host_events"} · ${selectedHostId}`
-    : selectedFile || "(no file selected)";
+  const viewerTitle =
+    isHostScope && agentConsoleOpen
+      ? `${selectedFile || "(no file)"} · agent console · ${selectedHostId}`
+      : isHostScope
+        ? `${activeOpsLog || "host_events"} · ${selectedHostId}`
+        : selectedFile || "(no file selected)";
+
+  const showS3Sidebar = !isHostScope || agentConsoleOpen;
 
   return (
     <div className="flex flex-col gap-4 h-full min-h-0">
@@ -520,7 +639,12 @@ export function LogsPage() {
         </button>
       </div>
 
-      {activeHostLogMeta ? <div className="text-xs text-muted-foreground">{activeHostLogMeta.hint}</div> : null}
+      {isHostScope && !agentConsoleOpen && activeOpsLogMeta ? (
+        <div className="text-xs text-muted-foreground">{activeOpsLogMeta.hint}</div>
+      ) : null}
+      {isHostScope && agentConsoleOpen ? (
+        <div className="text-xs text-muted-foreground">{AGENT_CONSOLE_ENTRY.hint}</div>
+      ) : null}
       {error ? <div className="text-red-400 text-sm">{error}</div> : null}
 
       {!selectedHostId ? (
@@ -533,77 +657,113 @@ export function LogsPage() {
             <div className="p-2 border-b border-border">
               <input
                 type="search"
-                placeholder={isHostScope ? "Filter…" : "Filter files…"}
+                placeholder={showS3Sidebar ? "Filter files…" : "Filter…"}
                 className={cn(inputClassName(), "w-full px-2 py-1 text-xs")}
                 value={fileFilter}
                 onChange={(e) => setFileFilter(e.target.value)}
               />
             </div>
             <div className="flex-1 overflow-auto text-xs">
-              {isHostScope ? (
-                HOST_LOG_FILES.filter((f) => {
-                  const q = fileFilter.trim().toLowerCase();
-                  return !q || f.label.toLowerCase().includes(q);
-                }).map((f) => {
-                  const meta = hostLogMeta[f.id];
-                  const canDownload = !meta?.loading && (meta?.records ?? 0) > 0;
-                  return (
+              {isHostScope && !agentConsoleOpen ? (
+                <>
+                  {HOST_OPS_LOG_FILES.filter((f) => {
+                    const q = fileFilter.trim().toLowerCase();
+                    return !q || f.label.toLowerCase().includes(q);
+                  }).map((f) => {
+                    const meta = hostLogMeta[f.id];
+                    const canDownload = !meta?.loading && (meta?.records ?? 0) > 0;
+                    return (
+                      <div
+                        key={f.id}
+                        className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
+                          selectedFile === f.id ? "bg-muted/50" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="flex-1 min-w-0 text-left px-2 py-1.5"
+                          onClick={() => handleHostOpsSelect(f.id)}
+                        >
+                          <div className="font-mono truncate">{f.label}</div>
+                          <div className="text-muted-foreground">{formatHostLogSubline(meta)}</div>
+                        </button>
+                        <LogSidebarDownloadButton
+                          disabled={!canDownload}
+                          loading={downloadingKey === f.id}
+                          onClick={(e) => void handleDownloadHostLog(f.id, e)}
+                        />
+                      </div>
+                    );
+                  })}
+                  {(!fileFilter.trim() ||
+                    AGENT_CONSOLE_ENTRY.label.toLowerCase().includes(fileFilter.trim().toLowerCase())) && (
                     <div
-                      key={f.id}
                       className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
-                        selectedFile === f.id ? "bg-muted/50" : ""
+                        agentConsoleOpen ? "bg-muted/50" : ""
                       }`}
                     >
                       <button
                         type="button"
                         className="flex-1 min-w-0 text-left px-2 py-1.5"
-                        onClick={() => handleHostFileSelect(f.id)}
+                        onClick={handleOpenAgentConsole}
                       >
-                        <div className="font-mono truncate">{f.label}</div>
-                        <div className="text-muted-foreground">{formatHostLogSubline(meta)}</div>
+                        <div className="font-mono truncate">{AGENT_CONSOLE_ENTRY.label}</div>
+                        <div className="text-muted-foreground">
+                          {formatHostLogSubline(agentConsoleMeta || undefined)}
+                        </div>
                       </button>
-                      <LogSidebarDownloadButton
-                        disabled={!canDownload}
-                        loading={downloadingKey === f.id}
-                        onClick={(e) => void handleDownloadHostLog(f.id, e)}
-                      />
                     </div>
-                  );
-                })
+                  )}
+                </>
               ) : loadingFiles ? (
                 <div className="p-3 text-muted-foreground">Loading file list…</div>
-              ) : filteredS3Files.length ? (
-                filteredS3Files.map((f) => (
-                  <div
-                    key={f.basename}
-                    className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
-                      selectedFile === f.basename ? "bg-muted/50" : ""
-                    }`}
-                  >
+              ) : (
+                <>
+                  {isHostScope && agentConsoleOpen ? (
                     <button
                       type="button"
-                      className="flex-1 min-w-0 text-left px-2 py-1.5"
-                      onClick={() => handleS3FileSelect(f.basename)}
+                      className="w-full text-left px-2 py-1.5 border-b border-border/50 text-muted-foreground hover:bg-muted/30"
+                      onClick={() => handleHostOpsSelect("host_events")}
                     >
-                      <div className="font-mono truncate">{f.basename}</div>
-                      <div className="text-muted-foreground">{formatBytes(f.size)}</div>
+                      ← Host logs
                     </button>
-                    <LogSidebarDownloadButton
-                      loading={downloadingKey === f.basename}
-                      onClick={(e) => void handleDownloadS3File(f.basename, e)}
-                    />
-                  </div>
-                ))
-              ) : (
-                <div className="p-3 text-muted-foreground space-y-2">
-                  <div>No log files found.</div>
-                  {filesMeta?.prefix ? (
-                    <div className="text-[10px] text-muted-foreground/60 break-all">S3 prefix: {filesMeta.prefix}</div>
                   ) : null}
-                  {filesMeta?.empty_hint ? (
-                    <div className="text-[10px] text-muted-foreground/60">{filesMeta.empty_hint}</div>
-                  ) : null}
-                </div>
+                  {filteredS3Files.length ? (
+                    filteredS3Files.map((f) => (
+                      <div
+                        key={f.basename}
+                        className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
+                          selectedFile === f.basename ? "bg-muted/50" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="flex-1 min-w-0 text-left px-2 py-1.5"
+                          onClick={() => handleS3FileSelect(f.basename)}
+                        >
+                          <div className="font-mono truncate">{f.basename}</div>
+                          <div className="text-muted-foreground">{formatBytes(f.size)}</div>
+                        </button>
+                        <LogSidebarDownloadButton
+                          loading={downloadingKey === f.basename}
+                          onClick={(e) => void handleDownloadS3File(f.basename, e)}
+                        />
+                      </div>
+                    ))
+                  ) : (
+                    <div className="p-3 text-muted-foreground space-y-2">
+                      <div>No log files found.</div>
+                      {filesMeta?.prefix ? (
+                        <div className="text-[10px] text-muted-foreground/60 break-all">
+                          S3 prefix: {filesMeta.prefix}
+                        </div>
+                      ) : null}
+                      {filesMeta?.empty_hint ? (
+                        <div className="text-[10px] text-muted-foreground/60">{filesMeta.empty_hint}</div>
+                      ) : null}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>

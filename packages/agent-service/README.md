@@ -29,9 +29,7 @@ Before running `agent-service/install-linux` or `agent-service/install-windows` 
 
 Place deploy-only auth in `packages/agent-service/.npmrc` before building the zip (gitignored; falls back to `agent-service/.npmrc`).
 
-| PM2 on PATH (`C:\pm2\npm`) | PM2 on PATH (`C:\pm2\npm`) | Windows: run `pm2-windows/install` first (registers `PM2` Windows Service) |
-
-Copy from `agent-service/.env.example` for first-time setup.
+Default host `.env` is bundled as `shared/.env.default` in the zip (from `C:\tmp\22\.env` at build time, or `packages/agent-service/.env.default` as fallback). Windows install seeds `C:\infra-agent\shared\.env` from that file when missing.
 
 ## Package commands
 

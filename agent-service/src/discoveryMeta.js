@@ -136,9 +136,84 @@ function resolveDiscoveryForInstance(meta, instanceKey, agentId) {
   });
 }
 
+/** Discovery source for an inventory snapshot row. */
+function resolveRecordSource(rec) {
+  const meta = rec && rec.meta && typeof rec.meta === "object" ? rec.meta : {};
+  const tags = meta.tags && typeof meta.tags === "object" ? meta.tags : {};
+  const discovery = meta.discovery && typeof meta.discovery === "object" ? meta.discovery : {};
+  return inferSource(discovery, tags);
+}
+
+/**
+ * Prefer richer provenance when the same OS PID appears under multiple keys.
+ * Lower number = preferred. True app self-register beats PM2 aliases (even when
+ * those aliases were mistakenly tagged agent_integrated / app_register).
+ */
+function correlationPriority(rec) {
+  if (isTrueAppRegister(rec)) return 0;
+  const source = resolveRecordSource(rec);
+  if (source === "pm2" || source === "app_register") return 1;
+  return 2;
+}
+
+/**
+ * App actually self-registered via /v1/app/register (or heartbeat), not a PM2
+ * row stamped with source=app_register / integration=agent_integrated.
+ * Fake aliases look like: method=pm2_jlist, by=agent-service.
+ */
+function isTrueAppRegister(rec) {
+  const meta = rec && rec.meta && typeof rec.meta === "object" ? rec.meta : {};
+  const discovery = meta.discovery && typeof meta.discovery === "object" ? meta.discovery : {};
+  const method = String(discovery.method || "").trim().toLowerCase();
+  const by = String(discovery.by || "").trim().toLowerCase();
+  if (method === "pm2_jlist") return false;
+  if (by === "agent-service" && method !== "app_heartbeat" && method !== "app_register") return false;
+  if (by === "app") return true;
+  if (method === "app_heartbeat" || method === "app_register") return true;
+  return resolveRecordSource(rec) === "app_register";
+}
+
+/** True app self-register (preferred inventory identity for a shared PID). */
+function isAppIntegratedRecord(rec) {
+  return isTrueAppRegister(rec);
+}
+
+/**
+ * Stamp /v1/app/register|heartbeat payloads so PM2 correlation treats them as
+ * true app ownership (and can overwrite same-PID PM2 aliases).
+ */
+function ensureAppRegisterProvenance(payload, opts = {}) {
+  const p = payload && typeof payload === "object" ? { ...payload } : {};
+  const heartbeat = Boolean(opts.heartbeat);
+  const prevDiscovery = p.discovery && typeof p.discovery === "object" ? p.discovery : {};
+  const prevTags = p.tags && typeof p.tags === "object" ? p.tags : {};
+  p.discovery = {
+    ...prevDiscovery,
+    source: "app_register",
+    method: heartbeat ? "app_heartbeat" : prevDiscovery.method || "app_register",
+    by: "app",
+  };
+  p.tags = {
+    ...prevTags,
+    discovery_mode: "app_register",
+    integration: "agent_integrated",
+  };
+  return p;
+}
+
+function inventoryKey(serviceType, instanceKey) {
+  return `${serviceType}::${String(instanceKey || "").toLowerCase()}`;
+}
+
 module.exports = {
   buildDiscovery,
   alignDiscoveryTags,
   resolveDiscoveryForInstance,
   inferSource,
+  resolveRecordSource,
+  correlationPriority,
+  isTrueAppRegister,
+  isAppIntegratedRecord,
+  ensureAppRegisterProvenance,
+  inventoryKey,
 };

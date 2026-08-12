@@ -181,6 +181,7 @@ export async function queuePackageCommandJob(opts: {
     policy: requireUserApproval
       ? {
           require_user_approval: true,
+          // Agent-ui wait is separate from timeout_seconds (download+run budget starts after approve).
           user_approval_timeout_seconds: 600,
           user_approval_auto_accept_on_timeout: true,
           user_approval_prompt: {
@@ -189,42 +190,48 @@ export async function queuePackageCommandJob(opts: {
           },
         }
       : { require_user_approval: false },
-    timeout_seconds: 300,
+    // Download + install (e.g. npm ci) — not including agent-ui approval wait.
+    timeout_seconds: 3600,
     disruptive: Boolean(choice.disruptive),
   };
   const result = await createPackageJob(body);
   return String(result.job_id || "");
 }
 
-export function isRestartHostCommandRef(commandRef: string | null | undefined): boolean {
-  return String(commandRef || "").startsWith("restart-host/");
-}
-
-export function isWindowsHostPlatform(platform: string | null | undefined): boolean {
+/** True when agent-ui (interactive Approve/Defer/Reject) is expected on the host. */
+export function isWindowsHostPlatform(platform: string): boolean {
   const p = String(platform || "").trim().toLowerCase();
-  return p === "win" || p === "windows";
+  return p === "win" || p === "windows" || p === "win32";
 }
 
-/** Queue restart-host for one host; Windows always requires agent-ui approval. */
+/** Queue restart-host for one host. */
 export async function queueRestartHostJob(opts: {
   agentId: string;
   hostPlatform: string;
+  /** Defaults to true on Windows (agent-ui Approve/Defer/Reject); false on Linux/headless. */
+  requireUserApproval?: boolean;
 }): Promise<string> {
   const agentId = String(opts.agentId || "").trim();
   if (!agentId) throw new Error("No target host.");
   const hostPlatform = String(opts.hostPlatform || "").trim();
   const { options } = await loadPackageCommandOptions(agentId, hostPlatform);
-  const choice =
-    options.find((o) => o.command_ref === "restart-host/windows" || o.command_ref === "restart-host/linux") ||
-    options.find((o) => isRestartHostCommandRef(o.command_ref));
+  const choice = options.find(
+    (o) => o.command_ref === "restart-host/windows" || o.command_ref === "restart-host/linux",
+  );
   if (!choice?.sha256) {
     throw new Error("restart-host package is not available for this host OS. Build and upload commands/restart-host.zip.");
   }
+  // Windows interactive hosts must gate reboot in agent-ui; omitting the flag used to
+  // Boolean(undefined) → false and schedule shutdown.exe immediately (empty UI + OS sign-out dialog).
+  const requireUserApproval =
+    opts.requireUserApproval != null
+      ? Boolean(opts.requireUserApproval)
+      : isWindowsHostPlatform(hostPlatform);
   return queuePackageCommandJob({
     hosts: [agentId],
     hostPlatform,
     choice,
-    requireUserApproval: isWindowsHostPlatform(hostPlatform),
+    requireUserApproval,
   });
 }
 

@@ -6,17 +6,37 @@ const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
-const { Pm2DiscoveryMonitor } = require("./pm2Discovery");
-const { runPackageCommandJob } = require("./packageCommandJobRunner");
+const { Pm2DiscoveryMonitor, dropSamePidOrphans } = require("./pm2Discovery");
+const { runPackageCommandJob, isProcessAlive } = require("./packageCommandJobRunner");
 const { runPm2ServiceActionJob } = require("./pm2ServiceActionJobRunner");
 const { runServiceConfigUpdateJob } = require("./serviceConfigJobRunner");
 const { ServiceConfigStore } = require("./serviceConfigStore");
 const { applyServiceOverlay } = require("./inventoryMerge");
 const { LocalUiBridge } = require("./localUiBridge");
+const { SessionTaskBridge } = require("./sessionTaskBridge");
+const { CancelSignal } = require("./cancelSignal");
+const { runInjectoRecipeJob } = require("./injectoRecipeJobRunner");
 const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
-const { resolveDiscoveryForInstance, alignDiscoveryTags } = require("./discoveryMeta");
+const { resolveDiscoveryForInstance, alignDiscoveryTags, ensureAppRegisterProvenance } = require("./discoveryMeta");
 const config = require("./config");
+
+function applyAppInventoryAndDropPm2Aliases(store, payload, opts = {}) {
+  const stamped = ensureAppRegisterProvenance(payload, opts);
+  const result = opts.heartbeat ? store.heartbeat(stamped) : store.register(stamped);
+  if (result && result.unknown) return { stamped, result };
+  const pid = stamped.pid != null ? Number(stamped.pid) : null;
+  if (pid && Number.isFinite(pid) && pid > 0) {
+    const snapshot = store.getInventorySnapshot();
+    dropSamePidOrphans(
+      store,
+      snapshot,
+      { service_type: stamped.service_type, instance_key: stamped.instance_key },
+      pid,
+    );
+  }
+  return { stamped, result };
+}
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -269,21 +289,111 @@ async function main() {
   const packageCommandJobPollMs = config.PACKAGE_COMMAND_JOB_POLL_MS;
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
+  let currentJobId = null;
+  const cancelSignal = new CancelSignal();
   let lastPackageJobIdleLogMs = 0;
-  const SUPPORTED_ASSIGNMENT_TYPES = new Set(["package_command", "pm2_service_action", "service_config_update"]);
+  const SUPPORTED_ASSIGNMENT_TYPES = new Set([
+    "package_command",
+    "pm2_service_action",
+    "service_config_update",
+    "injecto_recipe",
+  ]);
+  /**
+   * Self-heal a job control-plane still shows as active (running/downloading/awaiting_user) for
+   * this agent, but that this agent process has no in-memory runner for at all (no
+   * cancelCheckTimer, no livenessTimer, no "close" handler — nothing watching it). This happens
+   * whenever agent-service restarts mid-job: the OS process it spawned may keep running (or may
+   * already be gone) but the JS-side Promise/timers tracking it are simply gone with the old
+   * process. Left alone, such a job — especially one an operator has also asked to cancel — would
+   * show "cancelling…" forever, since nothing left alive would ever post it a terminal result.
+   *
+   * `activeJobPids` (from the assignments poll's `active_job_pids`) is every active job of this
+   * agent's with a last-known pid; anything other than the job we're currently tracking in-process
+   * is, by definition, orphaned from a prior lifetime. If its pid is no longer alive, report it
+   * failed with a clear reason instead of leaving it stuck. (If the pid is still alive, we leave
+   * it alone — this agent has no way to safely act on a job it never actually started tracking.)
+   */
+  async function reconcileOrphanedJobs(activeJobPids) {
+    if (!Array.isArray(activeJobPids) || !activeJobPids.length) return;
+    for (const entry of activeJobPids) {
+      const orphanJobId = entry && entry.job_id ? String(entry.job_id) : "";
+      const pid = entry ? Number(entry.pid) : NaN;
+      if (!orphanJobId || !Number.isFinite(pid) || pid <= 0) continue;
+      if (orphanJobId === currentJobId) continue; // owned by this poll tick's own in-flight job
+      if (isProcessAlive(pid)) continue; // genuinely still running; nothing to reconcile (yet)
+      try {
+        await requestJson(
+          "POST",
+          `${controlPlaneBaseUrl}/api/v1/jobs/${encodeURIComponent(orphanJobId)}/result`,
+          controlToken,
+          {
+            job_id: orphanJobId,
+            agent_id: agentId,
+            // "failed", not "cancelled": this agent has no way to know whether the operator
+            // actually requested a cancel for this specific orphan, only that its process is
+            // gone. Reporting the plain truth (with a self-explanatory reason) is safer than
+            // guessing "cancelled" and potentially masking a real crash.
+            state: "failed",
+            exit_code: null,
+            duration_seconds: null,
+            cancelled: false,
+            reason: "job_pid_not_found",
+          },
+          Math.max(controlPlaneTimeoutMs, 5000),
+        );
+        // eslint-disable-next-line no-console
+        console.log(
+          `[agent-jobs] reconciled orphaned job=${orphanJobId} pid=${pid} not found -> reported failed`,
+        );
+      } catch (e) {
+        // Best-effort: e.g. job_already_terminal if it resolved some other way between polls.
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[agent-jobs] orphan reconciliation for job=${orphanJobId} failed (will retry next poll): ${e && e.message ? e.message : e}`,
+        );
+      }
+    }
+  }
+
   async function pollAgentJobsTick() {
     if (!controlPlaneBaseUrl || packageJobInFlight) return;
     packageJobInFlight = true;
     try {
       await ensureEnrolled();
-      const data = await requestJson(
-        "GET",
-        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
-        controlToken,
-        null,
-        controlPlaneTimeoutMs,
-      );
+      const pollTimeoutMs = Math.max(controlPlaneTimeoutMs, 15_000);
+      let data;
+      try {
+        data = await requestJson(
+          "GET",
+          `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+          controlToken,
+          null,
+          pollTimeoutMs,
+        );
+      } catch (e) {
+        const statusCode = e && e.statusCode ? Number(e.statusCode) : 0;
+        if (statusCode !== 401) throw e;
+        // Token invalidated by concurrent enroll/rotate — re-enroll once and retry.
+        controlToken = null;
+        lastPushStatus.enrolled = false;
+        await ensureEnrolled();
+        data = await requestJson(
+          "GET",
+          `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+          controlToken,
+          null,
+          pollTimeoutMs,
+        );
+      }
       if (data && data.control_token) controlToken = data.control_token;
+      // Runs regardless of whether there's a new job to pick up below — this is precisely most
+      // useful right after this agent process has just (re)started with nothing in flight yet,
+      // which is exactly when a job from a previous process lifetime would otherwise be silently
+      // abandoned by everyone.
+      await reconcileOrphanedJobs(data && data.active_job_pids).catch((e) => {
+        // eslint-disable-next-line no-console
+        console.warn("[agent-jobs] orphan reconciliation pass failed:", e && e.message ? e.message : e);
+      });
       const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
       const pendingJob = jobs.find((j) => j && SUPPORTED_ASSIGNMENT_TYPES.has(String(j.type || "")));
       if (!pendingJob) {
@@ -297,32 +407,76 @@ async function main() {
       }
       // eslint-disable-next-line no-console
       console.log("[agent-jobs] picked job " + pendingJob.job_id + " type=" + (pendingJob.type || "") + " ref=" + (pendingJob.command_ref || ""));
+      // Lets the un-gated cancel-poll (below) know which job_id's cancel status actually matters
+      // right now, and lets a runner check cancelSignal.isCancelled(pendingJob.job_id).
+      currentJobId = pendingJob.job_id;
+
+      // Job runners must always use the live control token: heartbeat / log-upload may rotate it mid-job.
+      const getControlToken = () => controlToken;
+      const jobRequestJson = async (method, url, _token, body, timeoutMs) => {
+        const attempt = async () => {
+          const resp = await requestJson(method, url, controlToken, body, timeoutMs);
+          if (resp && resp.control_token) controlToken = resp.control_token;
+          return resp;
+        };
+        try {
+          return await attempt();
+        } catch (e) {
+          const statusCode = e && e.statusCode ? Number(e.statusCode) : 0;
+          const msg = e && e.message ? String(e.message) : String(e);
+          if (statusCode === 401 || /ECONNRESET|ECONNREFUSED|socket hang up/i.test(msg)) {
+            if (statusCode === 401) {
+              controlToken = null;
+              lastPushStatus.enrolled = false;
+              await ensureEnrolled();
+            }
+            await new Promise((r) => setTimeout(r, 400));
+            return attempt();
+          }
+          throw e;
+        }
+      };
+
+      const jobCommon = {
+        agentId,
+        controlPlaneBaseUrl,
+        controlToken,
+        getControlToken,
+        requestJson: jobRequestJson,
+        // Retry budget for downloads: arena/on-prem hosts sit behind whatever network the venue
+        // provides, unlike control-plane's own well-behaved AWS link.
+        downloadMaxAttempts: config.PACKAGE_DOWNLOAD_MAX_ATTEMPTS,
+        downloadRetryBaseMs: config.PACKAGE_DOWNLOAD_RETRY_BASE_MS,
+        cancelSignal,
+        deferDefaultMinutes: config.PACKAGE_DEFER_DEFAULT_MINUTES,
+      };
+
       if (pendingJob.type === "pm2_service_action") {
         await runPm2ServiceActionJob({
           job: pendingJob,
-          agentId,
-          controlPlaneBaseUrl,
-          controlToken,
-          requestJson,
+          ...jobCommon,
           timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
         });
       } else if (pendingJob.type === "service_config_update") {
         await runServiceConfigUpdateJob({
           job: pendingJob,
-          agentId,
-          controlPlaneBaseUrl,
-          controlToken,
-          requestJson,
+          ...jobCommon,
           timeoutMs: Math.max(controlPlaneTimeoutMs, 60000),
           configStore: serviceConfigStore,
+        });
+      } else if (pendingJob.type === "injecto_recipe") {
+        await runInjectoRecipeJob({
+          job: pendingJob,
+          ...jobCommon,
+          timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
+          localUiBridge,
+          sessionTaskBridge,
+          workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
         });
       } else {
         await runPackageCommandJob({
           job: pendingJob,
-          agentId,
-          controlPlaneBaseUrl,
-          controlToken,
-          requestJson,
+          ...jobCommon,
           timeoutMs: Math.max(controlPlaneTimeoutMs, 120000),
           localUiBridge,
           workDir: config.PACKAGE_COMMAND_JOB_WORK_DIR,
@@ -334,7 +488,41 @@ async function main() {
       // eslint-disable-next-line no-console
       console.error("[agent-jobs]", e && e.message ? e.message : e);
     } finally {
+      // The job is done (however it ended) and has reported its terminal state to control-plane
+      // by this point, so any cancel signal for it is now moot — drop it to avoid the CancelSignal
+      // maps growing without bound over the agent's lifetime.
+      if (currentJobId) cancelSignal.clear(currentJobId);
+      currentJobId = null;
       packageJobInFlight = false;
+    }
+  }
+
+  /**
+   * Fast, un-gated check for an operator cancel request against the job presently in flight.
+   *
+   * Deliberately does NOT share `pollAgentJobsTick`'s `packageJobInFlight` gate: that poll is a
+   * no-op for a job's entire run (single-in-flight-job-per-agent design), which is exactly the
+   * window a cancel needs to reach the agent in. Cheap to run often since it's a plain no-op
+   * (no HTTP call at all) whenever nothing is in flight.
+   */
+  async function pollCancelSignalTick() {
+    if (!controlPlaneBaseUrl || !packageJobInFlight || !currentJobId) return;
+    try {
+      const data = await requestJson(
+        "GET",
+        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/assignments?since=0`,
+        controlToken,
+        null,
+        Math.max(controlPlaneTimeoutMs, 5000),
+      );
+      if (data && data.control_token) controlToken = data.control_token;
+      cancelSignal.reconcile(data && data.cancelled_job_ids);
+    } catch (e) {
+      // Best-effort: a failed cancel-check must never crash or block the running job. It's
+      // retried on the next tick; the job's existing timeout/liveness mechanisms remain the
+      // backstop if control-plane stays unreachable for the whole run.
+      // eslint-disable-next-line no-console
+      console.error("[agent-jobs] cancel-poll failed, will retry:", e && e.message ? e.message : e);
     }
   }
 
@@ -365,7 +553,6 @@ async function main() {
 
   async function uploadLogViaControlPlane(args) {
     if (!controlPlaneBaseUrl) throw new Error("control_plane_base_url_required");
-    await ensureEnrolled();
     const qs = new URLSearchParams({
       agent_id: agentId,
       service_type: String(args.serviceType || ""),
@@ -376,16 +563,30 @@ async function main() {
       original_size: String(Number(args.size || 0)),
       mtime_ms: String(Number(args.mtimeMs || 0)),
     });
-    const resp = await requestBinaryForJson(
-      "POST",
-      `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/logs/upload?${qs.toString()}`,
-      controlToken,
-      args.body,
-      "text/plain; charset=utf-8",
-      controlPlaneTimeoutMs,
-    );
-    if (resp && resp.control_token) controlToken = resp.control_token;
-    return resp;
+    const url = `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/logs/upload?${qs.toString()}`;
+    const uploadTimeoutMs = Math.max(controlPlaneTimeoutMs, 30_000);
+    const attempt = async () => {
+      await ensureEnrolled();
+      const resp = await requestBinaryForJson(
+        "POST",
+        url,
+        controlToken,
+        args.body,
+        "text/plain; charset=utf-8",
+        uploadTimeoutMs,
+      );
+      if (resp && resp.control_token) controlToken = resp.control_token;
+      return resp;
+    };
+    try {
+      return await attempt();
+    } catch (e) {
+      const statusCode = e && e.statusCode ? Number(e.statusCode) : 0;
+      if (statusCode !== 401) throw e;
+      controlToken = null;
+      lastPushStatus.enrolled = false;
+      return attempt();
+    }
   }
 
   const logUploader = new LogUploader({
@@ -398,6 +599,7 @@ async function main() {
     intervalMs: logIntervalMs,
     maxUploadBytes: logMaxBytes,
     verbose: logVerbose,
+    agentConsoleLogGlobs: config.AGENT_CONSOLE_LOG_GLOBS,
     uploadViaControlPlane: uploadLogViaControlPlane,
   });
   let logUploadTimer = null;
@@ -432,32 +634,44 @@ async function main() {
     console.warn("[log-upload] disabled (set LOG_UPLOAD_S3_BUCKET to enable S3 uploads)");
   }
 
+  let enrollInFlight = null;
   async function ensureEnrolled() {
     if (!controlPlaneBaseUrl) return;
     if (controlToken) return;
-    const hostFacts = await hostMetrics.buildHostFacts();
-    const resp = await requestJson(
-      "POST",
-      `${controlPlaneBaseUrl}/api/v1/agents/enroll`,
-      controlPlaneBootstrapToken,
-      {
-        agent_id: agentId,
-        host_facts: hostFacts,
-        public_key_fingerprint: null,
-      },
-      controlPlaneTimeoutMs,
-    );
-    controlToken = resp.control_token;
-    lastPushStatus.enrolled = true;
+    if (enrollInFlight) return enrollInFlight;
+    enrollInFlight = (async () => {
+      try {
+        // Another waiter may have enrolled while we were queued.
+        if (controlToken) return;
+        const hostFacts = await hostMetrics.buildHostFacts();
+        const resp = await requestJson(
+          "POST",
+          `${controlPlaneBaseUrl}/api/v1/agents/enroll`,
+          controlPlaneBootstrapToken,
+          {
+            agent_id: agentId,
+            host_facts: hostFacts,
+            public_key_fingerprint: null,
+          },
+          Math.max(controlPlaneTimeoutMs, 15_000),
+        );
+        controlToken = resp.control_token;
+        lastPushStatus.enrolled = true;
+      } finally {
+        enrollInFlight = null;
+      }
+    })();
+    return enrollInFlight;
   }
 
   async function buildHeartbeatPayload() {
     await serviceConfigStore.reload();
     const snapshot = store.getInventorySnapshot(Date.now());
     const pids = snapshot.map((x) => x.pid).filter((pid) => pid != null);
-    const [hostFacts, systemMetrics, processMetricsByPid] = await Promise.all([
+    // Sample system CPU before injecto/process PowerShell probes inflate WMI-style snapshots.
+    const systemMetrics = await hostMetrics.collectSystemMetrics();
+    const [hostFacts, processMetricsByPid] = await Promise.all([
       hostMetrics.buildHostFacts(),
-      hostMetrics.collectSystemMetrics(),
       hostMetrics.collectProcessMetrics(pids),
     ]);
 
@@ -556,6 +770,7 @@ async function main() {
   }
 
   const localUiBridge = new LocalUiBridge();
+  const sessionTaskBridge = new SessionTaskBridge();
   const agentUiBearer = String(config.AGENT_UI_BEARER_TOKEN || "").trim();
 
   function allowUiLoopback(req) {
@@ -598,7 +813,7 @@ async function main() {
   }
 
   async function fetchQueuedPackageJobsFromControlPlane() {
-    if (!controlPlaneBaseUrl) return [];
+    if (!controlPlaneBaseUrl) return { queued: [], deferred: [] };
     try {
       await ensureEnrolled();
       const data = await requestJson(
@@ -610,7 +825,7 @@ async function main() {
       );
       if (data && data.control_token) controlToken = data.control_token;
       const jobs = Array.isArray(data.pending_jobs) ? data.pending_jobs : [];
-      return jobs
+      const queued = jobs
         .filter((j) => j && j.type === "package_command")
         .map((j) => ({
           job_id: j.job_id,
@@ -620,24 +835,63 @@ async function main() {
           package_key: j.package && j.package.package_key ? j.package.package_key : null,
           ui_status: "queued_on_control_plane",
         }));
+      // Jobs withheld by a defer's retry_after don't appear in pending_jobs at all (that's what
+      // makes them not-yet-eligible) — control-plane surfaces them separately so the very operator
+      // who deferred one isn't left unable to see it, or find its own "Run now" button, until the
+      // snooze happens to elapse on its own (see docs/review-2026-07.md / improvement-plan.md 0.1).
+      const deferred = Array.isArray(data.deferred_jobs)
+        ? data.deferred_jobs.map((j) => ({
+            job_id: j.job_id,
+            command_ref: j.command_ref || null,
+            package_key: j.package_key || null,
+            disruptive: Boolean(j.disruptive),
+            retry_after: j.retry_after || null,
+            defer_count: j.defer_count || 0,
+            ui_status: "deferred",
+          }))
+        : [];
+      return { queued, deferred };
     } catch {
-      return [];
+      return { queued: [], deferred: [] };
     }
+  }
+
+  /** Agent-ui's local "Run now": forwards to control-plane using the agent's own control_token
+   * (dual-authed on that side — see control-plane's POST /api/v1/jobs/{id}/run-now route). */
+  async function runJobNowOnControlPlane(jobId) {
+    if (!controlPlaneBaseUrl) throw new Error("control_plane_not_configured");
+    await ensureEnrolled();
+    const data = await requestJson(
+      "POST",
+      `${controlPlaneBaseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/run-now`,
+      controlToken,
+      { agent_id: agentId },
+      controlPlaneTimeoutMs,
+    );
+    return data;
   }
 
   async function buildPendingActionsResponse() {
     const st = localUiBridge.getPendingState();
-    let queued_package_jobs = await fetchQueuedPackageJobsFromControlPlane();
+    const cpJobs = await fetchQueuedPackageJobsFromControlPlane();
     const activeUiJobIds = new Set((st.actions || []).map((a) => String(a.job_id || "")).filter(Boolean));
-    queued_package_jobs = queued_package_jobs.filter((q) => !activeUiJobIds.has(String(q.job_id)));
+    const queued_package_jobs = cpJobs.queued.filter((q) => !activeUiJobIds.has(String(q.job_id)));
+    const deferred_package_jobs = cpJobs.deferred.filter((q) => !activeUiJobIds.has(String(q.job_id)));
 
     const awaiting_ui_count = st.awaiting_count;
     const queued_control_plane_count = queued_package_jobs.length;
+    // Deferred jobs are deliberately NOT counted in total_package_backlog/awaiting_count, and NOT
+    // folded into the fingerprint below: they are not waiting on this operator right now (that's
+    // the whole point of a defer). awaiting_fingerprint is what launcher/poll-open.mjs treats as
+    // "there is pending work" — it keeps popping the browser window open and stealing focus
+    // (raise + topmost, on a poll timer) for as long as this stays non-empty. A deferred job's
+    // job_id used to be included here, which meant the launcher could never see an "empty" state
+    // and kept re-raising the window every few seconds on top of whatever the operator was doing,
+    // even though nothing about a deferred job actually needs them right now. It must stay out
+    // until the job is either due again (back in queued_package_jobs / an actual approval action)
+    // or run now — not just visible in the read-only deferred_package_jobs list below.
     const total_package_backlog = awaiting_ui_count + queued_control_plane_count;
-    const backlogFingerprint = [
-      ...Array.from(activeUiJobIds),
-      ...queued_package_jobs.map((q) => String(q.job_id)),
-    ]
+    const backlogFingerprint = [...Array.from(activeUiJobIds), ...queued_package_jobs.map((q) => String(q.job_id))]
       .filter(Boolean)
       .sort()
       .join("|");
@@ -645,6 +899,7 @@ async function main() {
     return {
       ...st,
       queued_package_jobs,
+      deferred_package_jobs,
       awaiting_ui_count,
       queued_control_plane_count,
       total_package_backlog,
@@ -718,6 +973,57 @@ async function main() {
         return sendJson(res, 200, { ...payload, server_time: new Date().toISOString() });
       }
 
+      // Operator or DevOps says "don't wait out the snooze" on a deferred (queued, retry_after
+      // in the future) job shown in the "Queued on control plane" list — forwards to control-plane
+      // using this agent's own control_token (see the dual-authed route there).
+      const uiRunNowMatch = pathname.match(/^\/v1\/ui\/jobs\/([^/]+)\/run-now$/);
+      if (method === "POST" && uiRunNowMatch) {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const jobId = decodeURIComponent(uiRunNowMatch[1]);
+        try {
+          const result = await runJobNowOnControlPlane(jobId);
+          return sendJson(res, 200, result);
+        } catch (e) {
+          const statusCode = e && e.statusCode ? Number(e.statusCode) : 502;
+          const errBody = e && e.body && typeof e.body === "object" ? e.body : {};
+          return sendJson(res, statusCode, {
+            error: errBody.error || (e && e.message ? e.message : "run_now_failed"),
+            job_id: jobId,
+          });
+        }
+      }
+
+      if (method === "GET" && pathname === "/v1/ui/session-tasks") {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        return sendJson(res, 200, {
+          tasks: sessionTaskBridge.listPending(),
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "POST" && pathname.match(/^\/v1\/ui\/session-tasks\/[^/]+\/complete$/)) {
+        if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
+        const m = pathname.match(/^\/v1\/ui\/session-tasks\/([^/]+)\/complete$/);
+        const taskId = decodeURIComponent(m[1]);
+        let raw = "";
+        try {
+          raw = await readRequestBody(req);
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === "payload_too_large") return sendJson(res, 413, { error: "payload_too_large" });
+          throw e;
+        }
+        let body = {};
+        try {
+          body = raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          body = {};
+        }
+        const result = sessionTaskBridge.complete(taskId, body);
+        if (!result.ok) return sendJson(res, 404, { error: result.error || "unknown_task", task_id: taskId });
+        return sendJson(res, 200, { ok: true, task_id: taskId });
+      }
+
       if (method === "GET" && (pathname === "/v1/ui" || pathname === "/v1/ui/" || pathname.startsWith("/v1/ui/"))) {
         if (!allowUiLoopback(req)) return sendJson(res, 403, { error: "forbidden" });
         return serveAgentUiStatic(res, pathname);
@@ -753,7 +1059,7 @@ async function main() {
         });
       }
 
-      const uiActionPost = pathname.match(/^\/v1\/ui\/actions\/([^/]+)\/(approve|cancel|defer)$/);
+      const uiActionPost = pathname.match(/^\/v1\/ui\/actions\/([^/]+)\/(approve|cancel|defer|prepare)$/);
       if (method === "POST" && uiActionPost) {
         if (!allowUiApi(req)) return sendJson(res, 403, { error: "forbidden" });
         const actionId = decodeURIComponent(uiActionPost[1]);
@@ -761,7 +1067,23 @@ async function main() {
         let ok = false;
         if (verb === "approve") ok = localUiBridge.approve(actionId);
         else if (verb === "cancel") ok = localUiBridge.cancel(actionId);
-        else ok = localUiBridge.defer(actionId);
+        else if (verb === "prepare") ok = localUiBridge.prepare(actionId);
+        else {
+          // Optional { minutes } body: how long the operator wants this specific job snoozed
+          // before it's offered again. Falls back to PACKAGE_DEFER_DEFAULT_MINUTES (via
+          // localUiBridge.takeDeferMinutes in the job runner) when omitted or invalid.
+          let minutes = null;
+          try {
+            const raw = await readRequestBody(req);
+            const p = raw ? JSON.parse(raw) : {};
+            if (p && p.minutes != null && Number.isFinite(Number(p.minutes)) && Number(p.minutes) > 0) {
+              minutes = Number(p.minutes);
+            }
+          } catch (_) {
+            minutes = null;
+          }
+          ok = localUiBridge.defer(actionId, minutes);
+        }
         if (!ok) return sendJson(res, 404, { error: "unknown_action", action_id: actionId });
         return sendJson(res, 200, { ok: true, action_id: actionId, decision: verb });
       }
@@ -774,14 +1096,14 @@ async function main() {
       if (url.pathname === "/v1/app/register") {
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.register(payload);
+        const { result } = applyAppInventoryAndDropPm2Aliases(store, payload);
         return sendJson(res, 200, result);
       }
 
       if (url.pathname === "/v1/app/heartbeat") {
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.heartbeat(payload);
+        const { result } = applyAppInventoryAndDropPm2Aliases(store, payload, { heartbeat: true });
         if (result && result.unknown) {
           return sendJson(res, 409, { error: "unknown_instance", message: "No active lease for this service instance" });
         }
@@ -817,6 +1139,12 @@ async function main() {
     }, packageCommandJobPollMs);
     pollAgentJobsTick().catch(() => {});
   }
+  let cancelPollTimer = null;
+  if (controlPlaneBaseUrl && config.CANCEL_POLL_MS > 0) {
+    cancelPollTimer = setInterval(() => {
+      pollCancelSignalTick().catch(() => {});
+    }, config.CANCEL_POLL_MS);
+  }
   processDiscovery.start();
   pm2Discovery.start();
   serviceConfigStore.reload().catch(() => {});
@@ -840,6 +1168,7 @@ async function main() {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
     if (packageJobTimer) clearInterval(packageJobTimer);
+    if (cancelPollTimer) clearInterval(cancelPollTimer);
     processDiscovery.stop();
     pm2Discovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
@@ -849,6 +1178,7 @@ async function main() {
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
     if (packageJobTimer) clearInterval(packageJobTimer);
+    if (cancelPollTimer) clearInterval(cancelPollTimer);
     processDiscovery.stop();
     pm2Discovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);

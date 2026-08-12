@@ -86,7 +86,7 @@
   let countdownTimer = null;
 
   function syncCountdownTimer() {
-    const els = document.querySelectorAll(".ui-auto-accept-countdown");
+    const els = document.querySelectorAll(".ui-auto-accept-countdown, .ui-defer-countdown");
     if (!els.length) {
       if (countdownTimer) {
         clearInterval(countdownTimer);
@@ -96,14 +96,17 @@
     }
     els.forEach((el) => {
       const until = el.getAttribute("data-until");
-      const autoAccept = el.getAttribute("data-auto-accept") !== "0";
       if (!until) return;
       const remaining = Math.max(0, Math.ceil((Date.parse(until) - Date.now()) / 1000));
       const strong = el.querySelector("strong");
-      if (strong) strong.textContent = formatCountdown(remaining);
-      if (remaining <= 0 && strong) {
-        strong.textContent = autoAccept ? "now…" : "expired";
+      if (!strong) return;
+      if (el.classList.contains("ui-defer-countdown")) {
+        strong.textContent = remaining > 0 ? formatCountdown(remaining) : "any moment now";
+        return;
       }
+      const autoAccept = el.getAttribute("data-auto-accept") !== "0";
+      strong.textContent = formatCountdown(remaining);
+      if (remaining <= 0) strong.textContent = autoAccept ? "now…" : "expired";
     });
   }
 
@@ -118,6 +121,7 @@
       const data = await apiGet(API_BASE + "/pending-actions");
       const actions = Array.isArray(data.actions) ? data.actions : [];
       const queued = Array.isArray(data.queued_package_jobs) ? data.queued_package_jobs : [];
+      const deferred = Array.isArray(data.deferred_package_jobs) ? data.deferred_package_jobs : [];
       const awaitingUi =
         data.awaiting_ui_count != null ? Number(data.awaiting_ui_count) : actions.length;
       const queuedCp =
@@ -193,6 +197,8 @@
                 const countdownHint = autoAccept
                   ? "If you do not respond, this task will run automatically."
                   : "If you do not respond, this task will fail on the control plane.";
+                const canPrepare = a.can_prepare === true;
+                const prepared = a.prepared === true;
                 return (
                   '<div class="card mb-2">' +
                   '<div class="card-body py-2">' +
@@ -200,7 +206,7 @@
                   esc(a.title || "Pending action") +
                   "</div>" +
                   (description
-                    ? '<div class="small mb-2 mt-1">' + description + "</div>"
+                    ? '<div class="small mb-2 mt-1" style="white-space:pre-wrap">' + description + "</div>"
                     : "") +
                   (until
                     ? '<div class="alert alert-warning py-2 small mb-2 ui-auto-accept-countdown" data-until="' +
@@ -219,6 +225,8 @@
                   id +
                   " · job=" +
                   esc(a.job_id) +
+                  (a.kind === "injecto_recipe" ? " · recipe" : "") +
+                  (prepared ? " · prepared" : "") +
                   "</div>" +
                   '<div class="small mb-2 text-muted">' +
                   summary +
@@ -226,10 +234,19 @@
                   '<div class="d-flex flex-wrap gap-1">' +
                   '<button type="button" class="btn btn-sm btn-success ui-approve" data-id="' +
                   id +
-                  '">Approve</button>' +
-                  '<button type="button" class="btn btn-sm btn-outline-secondary ui-defer" data-id="' +
-                  id +
-                  '">Defer</button>' +
+                  '">' +
+                  (prepared ? "Approve &amp; run" : "Approve") +
+                  "</button>" +
+                  (canPrepare && !prepared
+                    ? '<button type="button" class="btn btn-sm btn-outline-primary ui-prepare" data-id="' +
+                      id +
+                      '" title="Download only now; approve later to run">Prepare</button>'
+                    : "") +
+                  (!prepared
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary ui-defer" data-id="' +
+                      id +
+                      '">Defer</button>'
+                    : "") +
                   '<button type="button" class="btn btn-sm btn-outline-danger ui-reject" data-id="' +
                   id +
                   '">Reject</button>' +
@@ -268,7 +285,49 @@
           );
         }
 
-        if (!totalBacklog) {
+        if (deferred.length) {
+          parts.push(
+            '<div class="fw-semibold small mb-1 mt-3">Deferred <span class="text-muted fw-normal">(you postponed these — not sitting idle, just snoozed)</span></div>',
+          );
+          parts.push(
+            deferred
+              .map((d) => {
+                const jid = esc(d.job_id);
+                const until = d.retry_after || "";
+                const deferCount = Number(d.defer_count) || 0;
+                return (
+                  '<div class="card mb-2 border-warning-subtle">' +
+                  '<div class="card-body py-2">' +
+                  '<div class="small text-muted mb-1">job=' +
+                  jid +
+                  (d.command_ref ? " · " + esc(d.command_ref) : "") +
+                  (deferCount ? " · deferred " + esc(String(deferCount)) + "x" : "") +
+                  "</div>" +
+                  '<div class="small mb-2">package=' +
+                  esc(d.package_key || "—") +
+                  "</div>" +
+                  (until
+                    ? '<div class="small mb-2 ui-defer-countdown" data-until="' +
+                      esc(until) +
+                      '">Retrying in <strong>' +
+                      esc(formatCountdownFromIso(until)) +
+                      "</strong> (" +
+                      formatUntil(until) +
+                      ")</div>"
+                    : "") +
+                  '<div class="d-flex flex-wrap gap-1">' +
+                  '<button type="button" class="btn btn-sm btn-outline-primary ui-run-now" data-id="' +
+                  jid +
+                  '">Run now</button>' +
+                  "</div>" +
+                  "</div></div>"
+                );
+              })
+              .join(""),
+          );
+        }
+
+        if (!totalBacklog && !deferred.length) {
           parts.push(
             '<p class="small text-muted mb-0">No pending package work. If you closed the window, the desktop launcher opens it again when new work requires a decision.</p>',
           );
@@ -277,7 +336,7 @@
 
       root.innerHTML = parts.join("");
 
-      if (actions.length) ensureCountdownTimer();
+      if (actions.length || deferred.length) ensureCountdownTimer();
       syncCountdownTimer();
 
       if (statusEl) {
@@ -320,10 +379,25 @@
       return;
     }
 
+    const rn = t.closest(".ui-run-now");
+    if (rn) {
+      const jobId = rn.getAttribute("data-id");
+      if (!jobId) return;
+      rn.setAttribute("disabled", "disabled");
+      apiPost(API_BASE + "/jobs/" + encodeURIComponent(jobId) + "/run-now", {})
+        .then(() => refresh())
+        .catch((e) => {
+          if (statusEl) statusEl.textContent = e.message || String(e);
+          rn.removeAttribute("disabled");
+        });
+      return;
+    }
+
     const ap = t.closest(".ui-approve");
+    const pr = t.closest(".ui-prepare");
     const df = t.closest(".ui-defer");
     const rj = t.closest(".ui-reject");
-    const row = ap || df || rj;
+    const row = ap || pr || df || rj;
     if (!row) return;
     const id = row.getAttribute("data-id");
     if (!id) return;
@@ -333,6 +407,16 @@
         .then(() => refresh())
         .catch((e) => {
           if (statusEl) statusEl.textContent = e.message || String(e);
+        });
+      return;
+    }
+    if (pr) {
+      row.setAttribute("disabled", "disabled");
+      apiPost(API_BASE + "/actions/" + encodeURIComponent(id) + "/prepare", {})
+        .then(() => refresh())
+        .catch((e) => {
+          if (statusEl) statusEl.textContent = e.message || String(e);
+          row.removeAttribute("disabled");
         });
       return;
     }

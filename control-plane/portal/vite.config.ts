@@ -11,10 +11,20 @@ export default defineConfig({
   },
   server: {
     port: 5175,
-    proxy: {
-      "/api": { target: "http://127.0.0.1:8090", changeOrigin: true },
-      "/auth": { target: "http://127.0.0.1:8090", changeOrigin: true },
-      "/products": { target: "http://127.0.0.1:8090", changeOrigin: true },
-    },
+    // Everything the portal reaches that is NOT served by Vite must be proxied to
+    // control-plane, otherwise dev mode 404s the moment apiFetch redirects to /login.
+    proxy: Object.fromEntries(
+      [
+        "/api",
+        "/auth",
+        "/products",
+        "/login",
+        "/log-viewer",
+        "/log-upload-viewer",
+        "/css",
+        "/js",
+        "/favicon.png",
+      ].map((p) => [p, { target: "http://127.0.0.1:8090", changeOrigin: true }]),
+    ),
   },
 });

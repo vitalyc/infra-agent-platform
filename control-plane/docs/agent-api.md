@@ -189,11 +189,31 @@ Response `200`:
       "disruptive": true
     }
   ],
+  "cancelled_job_ids": ["job-pkg-40"],
+  "active_job_pids": [{ "job_id": "job-pkg-42", "pid": 4821 }],
+  "deferred_jobs": [
+    {
+      "job_id": "job-pkg-43",
+      "command_ref": "smoke/install",
+      "package_key": "smoke",
+      "disruptive": false,
+      "retry_after": "2026-07-29T13:05:00.000Z",
+      "defer_count": 1
+    }
+  ],
   "desired_tags_revision": 10
 }
 ```
 
 If there are no jobs, `pending_jobs` is an empty array.
+
+`cancelled_job_ids` lists job IDs, targeted at this agent, that an operator has requested to cancel via `POST /api/v1/jobs/{job_id}/cancel` (see section 6c) **while already in flight** (`downloading` / `running`, or a still-live `awaiting_user` waiter). A still-`queued` job is finalized server-side immediately and never appears here. An `awaiting_user` cancel is also finalized server-side immediately (no process has started), but the id remains in `cancelled_job_ids` for a short grace window so a still-live approval waiter can exit via `cancelSignal` instead of waiting out the auto-accept timer. The normal assignment poll on the agent stops being consulted once a job is in flight (single-in-flight-job-per-agent design), so an agent that wants to honor cancellation mid-run needs a second, lightweight poll of this same endpoint that is *not* gated by "job in flight" — check `cancelled_job_ids` for the job it is currently running/awaiting approval for. A job only leaves `cancelled_job_ids` once it is no longer active (agent confirmed, or the grace window for an immediate `awaiting_user` cancel elapsed).
+
+`active_job_pids` lists the last-reported OS process id (see the `pid` field on section 6b's progress payload) for every job of this agent's that is still in an active status (`awaiting_user`/`downloading`/`running`), regardless of cancel state. This exists for one specific failure mode: an agent-service restart mid-job loses all in-memory tracking of that job (no runner instance is running anymore, so nothing will ever post a terminal result for it), while control-plane still shows it as active — potentially "cancelling" forever if an operator had also requested a cancel. On every poll, an agent should check each entry here against the job it currently has an in-memory runner for (by `job_id`); for any entry it doesn't recognize, check whether that `pid` is still alive. If not, post a terminal result for it directly (`state: "failed"` or `"cancelled"`, `reason: "job_pid_not_found"`) to self-heal the stuck job — there is no other way for control-plane to learn the process is gone.
+
+`deferred_jobs` lists jobs targeted at this agent that are `status: "queued"` but withheld from `pending_jobs` because their `retry_after` timestamp (see section 6d) hasn't elapsed yet — i.e. an operator deferred them and the snooze is still running. This exists so a deferred job isn't simply invisible: agent-service surfaces it in its local "Queued on control plane" list (as `deferred_package_jobs`, distinct from `queued_package_jobs`) with a "Run now" button, and the portal shows the same `retry_after`/`defer_count` on the job itself — both answering "how long is this deferred, and how do I get it back" without the operator having to guess or wait it out.
+
+`deferred_package_jobs` is deliberately excluded from `GET /v1/ui/pending-actions`'s `total_package_backlog`/`awaiting_count` **and** its `awaiting_fingerprint`. The latter is what `launcher/poll-open.mjs` treats as "there is pending work" — non-empty means keep popping the browser window open and re-raising it (restore + foreground + topmost) on every poll tick. A merely-deferred job must never keep that fingerprint non-empty on its own, or the popup would reappear on top of whatever the operator is doing every few seconds for the entire length of the snooze, which is exactly backwards: deferring is the operator saying "not now," and the whole point is that nothing should demand their attention again until either new work shows up or the snooze elapses on its own.
 
 ### `package_command` job (install operations layer)
 
@@ -243,7 +263,7 @@ Field notes:
 - **`package.artifact`**: `kind` is `zip` in the first implementation; folder / multi-file artifacts may add `kind: "bundle"` later with a manifest URL list.
 - **`entry.relative_path`**: must resolve under the package root after extraction; only `.exe`, `.bat`, `.cmd` are allowed for `kind` `exe` / `bat_cmd`.
 - **`policy.materialize_before_user_approval`**: default **`false`** for disruptive installs so bytes are not fetched until the user approves in `agent-ui`.
-- **`policy.require_user_approval`**: when `true` on Windows, the agent moves the job to `awaiting_user`, exposes a pending action on the local UI API, and waits for approve/cancel before `downloading`.
+- **`policy.require_user_approval`**: when `true` on Windows, the agent moves the job to `awaiting_user`, exposes a pending action on the local UI API, and waits for approve/cancel before `downloading`. On Linux/non-Windows the agent ignores this flag (no interactive `agent-ui`) and proceeds immediately.
 
 Ack / lease (recommended for implementation):
 
@@ -332,6 +352,180 @@ Response `200`:
 { "ok": true }
 ```
 
+## 6b) Job transfer progress
+
+### `POST {BASE}/api/v1/jobs/{job_id}/progress`
+
+Live progress for a long transfer. **Last-write-wins on a single `job.progress` field** — this is a
+current snapshot, not a timeline, so the agent may post it every few seconds without growing the
+store. It does **not** change `job.status` and does **not** count as log activity.
+
+Why it exists: a multi-GB package download produces no log output for many minutes, which made a
+healthy transfer indistinguishable from a hung one (and tripped the `no_log_activity` staleness
+rule). Agents should post it from the download phase of `package_command` and of every
+`injecto_recipe` step — including sub-steps, whose state/result reporting is otherwise suppressed
+because the parent recipe owns terminal state.
+
+Request:
+
+```json
+{
+  "job_id": "job-42",
+  "agent_id": "WIN-PROD-01",
+  "phase": "downloading",
+  "step_id": "installator_download-ms4uuss8-1",
+  "step_index": 0,
+  "steps_total": 3,
+  "files_done": 3,
+  "files_total": 17,
+  "bytes_done": 812345678,
+  "bytes_total": 4123456789,
+  "current_file": "InjectoSetup.exe",
+  "current_file_bytes": 12345678,
+  "current_file_total": 900000000,
+  "rate_bytes_per_sec": 11500000,
+  "eta_seconds": 287
+}
+```
+
+Once the entry process is spawned, also send a one-off progress ping carrying its pid — force-sent
+(bypassing the usual throttle) so it isn't dropped by a byte-progress-driven send that happens to
+land at nearly the same time:
+
+```json
+{ "job_id": "job-42", "agent_id": "WIN-PROD-01", "phase": "running", "pid": 20144 }
+```
+
+This is displayed in the portal so an operator can find the process in Task Manager, and is also
+what a *different* agent-service instance uses to recognize and self-heal a job orphaned by a
+restart (see `active_job_pids` in section 4).
+
+Notes:
+
+- All numeric fields are optional; negative and non-numeric values are rejected (stored as `null`).
+- **`percent` is derived server-side** from `bytes_done / bytes_total` and ignored if sent.
+- `rate_bytes_per_sec` / `eta_seconds` are `null` until a measurable time window has elapsed;
+  clients should render "in progress" rather than a fake ETA.
+- Posting to a job in a terminal state returns `400 job_already_terminal`.
+- Progress is advisory: agents must not fail an install because a progress post did not land.
+
+Response `200`:
+
+```json
+{ "ok": true }
+```
+
+**Staleness**, exposed as `stale` / `stale_reason` on job snapshots:
+
+| Condition | `stale_reason` |
+|---|---|
+| Now − `created_at` > `timeout_seconds` + 60s | `exceeded_timeout` |
+| Progress reported, but none for 90s | `no_transfer_progress` |
+| No progress ever reported, no log for 3 min | `no_log_activity` |
+
+A job whose bytes are still moving is never flagged, however quiet its log is.
+
+## 6c) Operator cancel request
+
+### `POST {BASE}/api/v1/jobs/{job_id}/cancel`
+
+Operator-facing (portal), authorized the same way as the other `/api/v1/ui/*`/`/api/v1/jobs/*`
+UI routes — **not** an agent-token endpoint. No request body.
+
+What happens depends on where the job currently is:
+
+- **`queued`** (never dispatched to any agent yet): finalized to `cancelled` immediately. There is
+  nobody to wait on, so this is synchronous — the response already reflects the final state, and
+  the job disappears from that agent's `pending_jobs` on its very next assignments poll.
+- **`awaiting_user`** (delivered, but no install process spawned yet): also finalized to
+  `cancelled` immediately. The approval waiter is RAM-only; if the agent restarted (or has no
+  `agent-ui`, e.g. Linux), waiting for agent confirmation would wedge the host forever under
+  single-in-flight. A still-live waiter is unblocked via `cancelled_job_ids` (grace window after
+  terminalization — see section 4).
+- **`downloading` / `running`** (process may be live): only `cancel_requested_at` is stamped;
+  `status` is left alone. The agent is the only party that can safely kill an in-flight child
+  process — see the `cancelled_job_ids` field on the assignments response (section 4) for how it
+  learns about this. The job is only truly done once the agent confirms via its normal
+  `POST /api/v1/jobs/{job_id}/result` call with `state: "cancelled"`.
+- Already terminal: `409 job_already_terminal`.
+- Unknown `job_id`: `404 unknown_job`.
+- Calling it again on a job that's already mid-cancel is a no-op (`already_requested: true`), not
+  an error — the operator may click Cancel more than once while waiting for the agent to catch up.
+
+This mirrors the platform's postpone-not-interrupt policy for **running** installs: an operator can
+always *ask* a running job to stop, but the stop itself only happens at a point the agent chooses
+(between steps, not mid-syscall) — never a UI lie about an install having actually halted.
+Approval waits are different: nothing has started, so cancel is immediate.
+
+Response `200`:
+
+```json
+{ "ok": true, "status": "running", "pending_agent_confirmation": true }
+```
+
+or, for a job that was still queued:
+
+```json
+{ "ok": true, "status": "cancelled", "pending_agent_confirmation": false }
+```
+
+## 6d) Defer (postpone) and Run now
+
+"Deferred" used to be a one-way terminal status with no way back — an operator clicking Defer
+silently ended the job, with no indication of how long it was snoozed or how to bring it back
+(see docs/review-2026-07.md and docs/improvement-plan.md item 0.1). It is now a **requeue**, not a
+terminal state.
+
+### `POST {BASE}/api/v1/jobs/{job_id}/defer`
+
+Agent-token authed (same pattern as `/state`/`/result`/`/progress`), called by the job runner
+itself in place of a terminal `/result` when the operator picks Defer in agent-ui.
+
+Request body:
+
+```json
+{ "job_id": "job-pkg-43", "agent_id": "host-1", "minutes": 45 }
+```
+
+`minutes` is optional and clamped to `1..1440` (24h); defaults to 10 if omitted or invalid. Effect:
+`status` goes back to `"queued"`, `retry_after` is set to `now + minutes`, and `defer_count`
+increments (uncapped — repeatedly deferring during a live broadcast is expected; Cancel is the way
+out if a job is being deferred indefinitely, not an escalating penalty here). The assignment poll
+(section 4) withholds the job from `pending_jobs` until `retry_after` elapses, but surfaces it in
+`deferred_jobs` in the meantime.
+
+Response `200`:
+
+```json
+{ "ok": true, "status": "queued", "retry_after": "2026-07-29T13:05:00.000Z", "defer_count": 1 }
+```
+
+Errors: `400 job_already_terminal` if the job is no longer active.
+
+### `POST {BASE}/api/v1/jobs/{job_id}/run-now`
+
+Clears `retry_after` immediately so the very next assignment poll re-offers the job, instead of
+waiting out (or having to know) the remaining snooze. **Dual-authed** — deliberately usable from
+either side of the "who can un-defer a job" question:
+
+- **Portal operator**: same UI auth as `/cancel`. No request body required.
+- **The owning agent itself**: agent-token authed via `{ "agent_id": "..." }` in the body (checked
+  against the job's `target_agent_ids`, so one host cannot reach into another's queue) — this is
+  what agent-ui's own local "Run now" button uses, proxied through agent-service's
+  `POST /v1/ui/jobs/{job_id}/run-now` using the agent's own `control_token`. It exists because a
+  deferred job doesn't appear in `pending_jobs` at all, so it would otherwise be invisible to the
+  very operator who deferred it from that machine.
+
+Response `200`:
+
+```json
+{ "ok": true, "status": "queued", "already_due": false }
+```
+
+`already_due: true` means the job had no `retry_after` to clear (not an error — calling this on a
+job that isn't actually deferred is a no-op). Errors: `404 unknown_job`, `409 job_already_terminal`,
+`403 job_agent_mismatch` (agent auth used, but the job doesn't target that agent).
+
 ## 7) Job result upload (terminal)
 
 ### `POST {BASE}/api/v1/jobs/{job_id}/result`
@@ -378,6 +572,7 @@ These routes are called from the **control plane UI** or automation using **oper
 - `GET {BASE}/api/v1/packages/{package_key}/commands` — runnable entries (zip root scan or one-level directory scan).
 - `GET {BASE}/api/v1/packages/{package_key}/artifact-meta` — `sha256` + `size_bytes` for zip packages (for building job JSON).
 - `GET {BASE}/api/v1/agents/{agent_id}/command-bundles/{package_key}.zip` — agent-authenticated download of `commands/{package_key}.zip`.
+- `GET {BASE}/api/v1/agents/{agent_id}/script-uploads/{upload_id}.zip` — agent-authenticated download of a Script Maker tmp Custom User File (staging before Publish into `commands/win/`, `commands/AL2023/`, or cross-platform `commands/*.zip`).
 - `GET {BASE}/api/v1/ui/jobs?limit=` — recent jobs for operators (same auth as `/api/v1/hosts/summary`).
 - `POST {BASE}/api/v1/jobs` — create a `package_command` job (body as in subsection below).
 

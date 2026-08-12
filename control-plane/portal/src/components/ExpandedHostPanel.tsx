@@ -1,25 +1,49 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
+  fetchHostDetail,
   fetchHostJobs,
   fetchHostServices,
   fetchJob,
+  type HostDetail,
   type HostListItem,
   type JobSnapshot,
   type ServiceListItem,
 } from "../api/client";
 import { LogTextActions } from "./LogTextActions";
 import { InvalidateHostButton } from "./InvalidateHostButton";
+import { CancelJobButton } from "./CancelJobButton";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
-import { formatJobWhen, jobStatusClass, jobStatusDotClass, jobStatusTextClass, jobTitle } from "../lib/jobFormat";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
+import {
+  canCancelJob,
+  formatJobWhen,
+  isCancelPending,
+  jobStatusClass,
+  jobStatusDotClass,
+  jobStatusTextClass,
+  jobTitle,
+} from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
 import { queueRestartHostJob } from "../lib/packageJob";
-import { destructiveButtonClass, cn } from "../lib/statusUi";
+import { cn } from "../lib/statusUi";
 import { buildPortalHostLogsUrl } from "../lib/logsUrl";
 
 const HOST_JOB_POLL_MS = 8000;
 
-function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJobId?: string | null }) {
+function scriptMakerUrl(agentId: string) {
+  return `/injecto/install?agent_id=${encodeURIComponent(agentId)}`;
+}
+
+function HostJobHistory({
+  jobs,
+  initialJobId,
+  onJobCancelled,
+}: {
+  jobs: JobSnapshot[];
+  initialJobId?: string | null;
+  onJobCancelled?: () => void;
+}) {
   const [selectedId, setSelectedId] = useState<string | null>(initialJobId ?? jobs[0]?.job_id ?? null);
   const [detail, setDetail] = useState<JobSnapshot | null>(null);
 
@@ -103,7 +127,14 @@ function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJo
         {active ? (
           <>
             <div className="px-3 py-2 border-b border-border/40 shrink-0">
-              <div className="text-[11px] font-mono font-semibold text-foreground">{jobTitle(active)}</div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-[11px] font-mono font-semibold text-foreground min-w-0">{jobTitle(active)}</div>
+                {canCancelJob(active) && (
+                  <div className="shrink-0">
+                    <CancelJobButton job={active} onCancelled={onJobCancelled} />
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-muted-foreground/60 flex-wrap">
                 <span className={cn("inline-flex px-1.5 py-0.5 rounded border uppercase", jobStatusClass(active.status))}>
                   {active.status}
@@ -112,6 +143,9 @@ function HostJobHistory({ jobs, initialJobId }: { jobs: JobSnapshot[]; initialJo
                 <span>{active.job_id}</span>
                 <span>·</span>
                 <span>{formatJobWhen(active.updated_at || active.created_at)}</span>
+                {isCancelPending(active) ? (
+                  <span className="text-amber-600 dark:text-amber-400 animate-pulse">· cancelling…</span>
+                ) : null}
               </div>
             </div>
             <div className="relative flex-1 min-h-0 min-w-0">
@@ -150,11 +184,14 @@ export function ExpandedHostPanel({
   onRestartHostQueued,
   onInvalidated,
 }: ExpandedHostPanelProps) {
-  const [tab, setTab] = useState<"services" | "jobs">(defaultTab);
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<"services" | "jobs" | "injecto">(defaultTab === "jobs" ? "jobs" : "services");
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
+  const [detail, setDetail] = useState<HostDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [invalidateOpen, setInvalidateOpen] = useState(false);
 
   const agentId = host.agent_id;
   const hostname = host.display_hostname || host.agent_id;
@@ -173,10 +210,15 @@ export function ExpandedHostPanel({
     let cancelled = false;
     (async () => {
       try {
-        const [svc, jobResp] = await Promise.all([fetchHostServices(agentId), fetchHostJobs(agentId)]);
+        const [svc, jobResp, hostDetail] = await Promise.all([
+          fetchHostServices(agentId),
+          fetchHostJobs(agentId),
+          fetchHostDetail(agentId).catch(() => null),
+        ]);
         if (!cancelled) {
           setServices(svc.services);
           setJobs(jobResp.jobs);
+          setDetail(hostDetail);
           setError(null);
         }
       } catch (e) {
@@ -187,6 +229,13 @@ export function ExpandedHostPanel({
       cancelled = true;
     };
   }, [agentId]);
+
+  const injectoSummary = detail?.injecto || host.injecto || null;
+  const injectoFacts =
+    detail?.host_facts && typeof detail.host_facts.injecto === "object" && detail.host_facts.injecto
+      ? (detail.host_facts.injecto as Record<string, unknown>)
+      : null;
+  const showInjectoTab = Boolean(injectoSummary?.present || injectoSummary?.injecto_version || injectoFacts);
 
   const serviceCount = services?.length ?? 0;
   const jobCount = jobs?.length ?? 0;
@@ -225,13 +274,14 @@ export function ExpandedHostPanel({
     const platformHint = hostPlatform || host.os_family || "unknown OS";
     const ok = window.confirm(
       `Restart host ${hostname} (${agentId}, ${platformHint})?\n\n` +
-        "On Windows the local user must approve in agent-ui (Reject cancels). " +
-        "The machine reboots about 60 seconds after the command runs.",
+        "On Windows the local user must approve in agent-ui (Defer postpones, Reject cancels). " +
+        "The machine reboots about 60 seconds after they approve.",
     );
     if (!ok) return;
     setRestarting(true);
     setError(null);
     try {
+      // requireUserApproval defaults to true on Windows inside queueRestartHostJob
       const jobId = await queueRestartHostJob({ agentId, hostPlatform });
       setTab("jobs");
       reloadJobs();
@@ -242,6 +292,33 @@ export function ExpandedHostPanel({
       setRestarting(false);
     }
   }
+
+  const hostMenuItems: ActionMenuItem[] = [
+    {
+      label: "Deploy Package",
+      disabled: !onOpenPackageJob,
+      title: onOpenPackageJob ? "Queue a command package for this host OS" : undefined,
+      onClick: () => onOpenPackageJob?.(),
+    },
+    {
+      label: "Script Maker",
+      title: "Open Script Maker with this host selected",
+      onClick: () => navigate(scriptMakerUrl(agentId)),
+    },
+    {
+      label: restarting ? "Restarting…" : "Restart Host",
+      danger: true,
+      disabled: restarting,
+      title: "Queue restart-host package",
+      onClick: () => void handleRestartHost(),
+    },
+    {
+      label: "Invalidate",
+      danger: true,
+      title: "Remove host record and all services from control-plane",
+      onClick: () => setInvalidateOpen(true),
+    },
+  ];
 
   return (
     <div className="bg-card border-t border-border/30">
@@ -289,49 +366,40 @@ export function ExpandedHostPanel({
               {jobCount > 0 && <span className="ml-1 opacity-60">({jobCount})</span>}
               {hasFailedJobs && <span className="ml-1 text-red-400">●</span>}
             </button>
+            {showInjectoTab && (
+              <button
+                type="button"
+                onClick={() => setTab("injecto")}
+                className={cn(
+                  "px-2.5 py-1 border-l border-border/50 transition-colors",
+                  tab === "injecto" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Injecto
+                {injectoSummary?.injecto_version ? (
+                  <span className="ml-1 opacity-60 truncate max-w-[8rem] inline-block align-bottom">
+                    {injectoSummary.injecto_version}
+                  </span>
+                ) : null}
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-          <button
-            type="button"
-            onClick={onOpenPackageJob}
-            disabled={!onOpenPackageJob}
-            title="Queue a command package for this host OS"
-            className="px-2.5 py-1 text-[11px] font-mono bg-primary/20 border border-primary/30 rounded text-primary hover:bg-primary/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            ↑ Deploy Package
-          </button>
+        <div className="flex items-center gap-1.5 shrink-0">
           <Link
             to={buildPortalHostLogsUrl(agentId)}
             className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded hover:bg-muted/60 transition-colors text-muted-foreground hover:text-foreground no-underline"
           >
             View Logs
           </Link>
-          <button
-            type="button"
-            disabled
-            title="Phase 1 — coming soon"
-            className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded text-muted-foreground/40 cursor-not-allowed"
-          >
-            Refresh Agent
-          </button>
-          <button
-            type="button"
-            disabled={restarting}
-            title="Queue restart-host package (Windows requires agent-ui approval)"
-            onClick={() => void handleRestartHost()}
-            className={cn(
-              "px-2.5 py-1 text-[11px] font-mono rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
-              destructiveButtonClass,
-            )}
-          >
-            {restarting ? "Restarting…" : "Restart Host"}
-          </button>
+          <ActionMenu items={hostMenuItems} />
           <InvalidateHostButton
             agentId={agentId}
             displayName={hostname}
-            variant="panel"
+            hideTrigger
+            open={invalidateOpen}
+            onOpenChange={setInvalidateOpen}
             onInvalidated={onInvalidated}
           />
         </div>
@@ -364,10 +432,46 @@ export function ExpandedHostPanel({
             {jobs && jobs.length === 0 && (
               <div className="text-xs text-muted-foreground/40 font-mono py-3">No deployment jobs found for this host.</div>
             )}
-            {jobs && jobs.length > 0 && <HostJobHistory jobs={jobs} initialJobId={focusJobId} />}
+            {jobs && jobs.length > 0 && (
+              <HostJobHistory jobs={jobs} initialJobId={focusJobId} onJobCancelled={reloadJobs} />
+            )}
           </>
         )}
+
+        {tab === "injecto" && <InjectoHostPanel summary={injectoSummary} facts={injectoFacts} />}
       </div>
+    </div>
+  );
+}
+
+function InjectoHostPanel({
+  summary,
+  facts,
+}: {
+  summary: HostListItem["injecto"] | null;
+  facts: Record<string, unknown> | null;
+}) {
+  const gpus = Array.isArray(facts?.nvidia_gpus) ? (facts?.nvidia_gpus as string[]) : [];
+  const rows: { label: string; value: string }[] = [
+    { label: "Injecto version", value: String(summary?.injecto_version || facts?.injecto_version || "—") },
+    { label: "MediaLook", value: String(summary?.medialook_version || facts?.medialook_version || "—") },
+    { label: "ML plugin", value: String(summary?.medialook_plugin || facts?.medialook_plugin || "—") },
+    { label: "Bluefish mode", value: String(summary?.bluefish_mode || facts?.bluefish_mode || "—") },
+    { label: "Bluefish driver", value: String(summary?.bluefish_version || facts?.bluefish_version || "—") },
+    {
+      label: "NVIDIA",
+      value: gpus.length ? gpus.join(" · ") : summary?.nvidia_gpu_count ? `${summary.nvidia_gpu_count} GPU(s)` : "—",
+    },
+    { label: "Collected", value: String(summary?.collected_at || facts?.collected_at || "—") },
+  ];
+  return (
+    <div className="rounded-md border border-border/40 bg-muted/20 p-3 grid gap-2 sm:grid-cols-2">
+      {rows.map((r) => (
+        <div key={r.label} className="min-w-0">
+          <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground/50">{r.label}</div>
+          <div className="text-xs font-mono text-foreground break-words">{r.value}</div>
+        </div>
+      ))}
     </div>
   );
 }

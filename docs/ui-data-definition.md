@@ -148,7 +148,7 @@ Sent inside heartbeat as `host_status`:
 | `system` | object | CPU / memory / disk (`cpu_percent`, `memory`, `disk`) |
 | `log_upload` | object | See [Log upload status](#log-upload-status) |
 
-Control plane derives **lifetime peaks** (`metrics_peaks`) and a **metric episode ring** (`metric_events`, last 50 or 72h) from `host_status.system` plus inventory `process_metrics` / `counters`. Episodes open after 2 consecutive samples above threshold (CPU ≥90%, memory ≥95%) and power `GET /api/v1/alerts` and the portal Alerts page.
+Control plane derives **lifetime peaks** (`metrics_peaks`) and a **metric episode ring** (`metric_events`, last 50 or 72h) from `host_status.system` plus inventory `process_metrics` / `counters`. Episodes open after 2 consecutive samples above threshold (defaults: CPU ≥90%, memory ≥95%; override with `CONTROL_PLANE_METRIC_CPU_THRESHOLD` / `CONTROL_PLANE_METRIC_MEM_THRESHOLD`) and power `GET /api/v1/alerts` and the portal Alerts page.
 
 ### 3.5 Heartbeat inventory push
 
@@ -325,6 +325,8 @@ What each host object contains for display:
 | `commands_platform` | string | OS column |
 | `os_family` | string | OS column |
 | `tags` | object | Tags; env/product filter input |
+| `host_type` | `"injecto"` \| `"general"` | Host type filter (derived from injecto facts: `present` or `injecto_version` → injecto; else general). Not a product. |
+| `injecto` | object \| null | Injecto inventory summary when collected |
 | `services` | nested array | Services column (type, key, pid, status, hb, tags) |
 | `status_counters` | `{ live, missing, dead }` | Status + Count columns |
 | `service_count` | number | Count denominator |
@@ -381,9 +383,10 @@ Built client-side from `services/list` today (equivalent to `environments/list`)
 |--------|---------|----------|
 | Environment chips | `localStorage` | Single-click = one env; Ctrl/Cmd+click = multi-select |
 | Product chips | `localStorage` | Same pattern |
+| Host type chips | Hosts toolbar / view filters | Hosts page only (next to search/status): `injecto` \| `general` from `host_type` |
 | "all" | default | Empty selection = show all |
 
-Filters apply to all three tabs consistently.
+Environment and Product apply on Hosts and Services. Host type lives on the Hosts toolbar only (not the global header).
 
 ---
 

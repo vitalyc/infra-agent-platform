@@ -37,6 +37,7 @@ Replace legacy control-plane UI (`public/index.html`, `ui.js`) with a new **Oper
 **Added after phase 1 (metric alerts)**
 
 - Host CPU/memory **episode ring** + portal **Alerts** page (`GET /api/v1/alerts`)
+- Response includes `thresholds: { cpu_percent, memory_percent }` (from `CONTROL_PLANE_METRIC_*_THRESHOLD`)
 - Hosts column `alerts` = open / 24h count with deep link to `/alerts?host=…`
 
 ---
@@ -105,9 +106,9 @@ Difference between sub-items = **view config** only (filters, columns, sort).
 
 | `id` | `title` | Default filters |
 |------|---------|-----------------|
-| `all` | All Hosts | env: all, product: all |
-| `renderbox-nodes` | RenderBox Nodes | env: all, product: `renderbox` |
-| `bb-machines` | BB Machines | env: all, product: `renderbox` + `highlights`, role: `jobber` (when role filter exists) |
+| `all` | All Hosts | env: all, product: all, host type: all |
+
+Product/host-type combinations (e.g. former RenderBox Nodes / BB Machines) are user-saved views, not shipped seeds.
 
 Seed presets are **not** stored in the views API (`owner: system`, read-only in UI).
 
@@ -137,6 +138,7 @@ type HostsView = {
   filters: {
     environments?: string[];  // omitted or [] = all
     products?: string[];
+    hostTypes?: string[];       // "injecto" | "general"; omitted or [] = all
     status?: string;            // host/service status filter, "all" default
     search?: string;            // optional saved search text
   };
@@ -409,7 +411,6 @@ Node server serves:
 ## 13. Open items (non-blocking)
 
 - Exact auth-service HTTP endpoints (login, refresh, verify)
-- BB Machines seed filter fields once role tagging is consistent in inventory
 - Grouping in HostsView schema (reserved)
 
 ---
@@ -419,7 +420,7 @@ Node server serves:
 - [ ] Login only through auth-service
 - [ ] Hosts list polls every 10–15s without services embedded
 - [ ] Expand row fetches services + jobs once per host per session
-- [ ] Seed presets: All Hosts, RenderBox Nodes, BB Machines
+- [ ] Seed presets: All Hosts (product/host-type views via Save as…)
 - [ ] Save as creates server-side view; appears in sidebar
 - [ ] GPU column shows `no data` when absent
 - [ ] `display_hostname` in host column

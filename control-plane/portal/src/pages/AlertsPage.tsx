@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { fetchAlerts, type MetricAlertEvent, type MetricTopService } from "../api/client";
+import { fetchAlerts, type MetricAlertEvent, type MetricAlertThresholds, type MetricTopService } from "../api/client";
 import { DataTableShell, SearchInput, SummaryChip, inputClassName } from "../components/ui/portalUi";
 import { usePageTitle } from "../lib/pageTitle";
 import { formatRelativeTime } from "../lib/hostUi";
@@ -82,6 +82,7 @@ export function AlertsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const hostFromUrl = searchParams.get("host") || searchParams.get("agent_id") || "";
   const [alerts, setAlerts] = useState<MetricAlertEvent[]>([]);
+  const [thresholds, setThresholds] = useState<MetricAlertThresholds | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filterKind, setFilterKind] = useState("all");
@@ -100,6 +101,7 @@ export function AlertsPage() {
         environment: filterEnv !== "all" ? filterEnv : undefined,
       });
       setAlerts(data.alerts || []);
+      if (data.thresholds) setThresholds(data.thresholds);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -172,6 +174,12 @@ export function AlertsPage() {
         <SummaryChip label="Open" value={summary.open} valueClassName={summary.open ? "text-amber-400" : undefined} />
         <SummaryChip label="CPU" value={summary.cpu} />
         <SummaryChip label="Memory" value={summary.memory} />
+        {thresholds ? (
+          <>
+            <SummaryChip label="CPU ≥%" value={thresholds.cpu_percent} valueClassName="text-amber-400" />
+            <SummaryChip label="Mem ≥%" value={thresholds.memory_percent} valueClassName="text-sky-400" />
+          </>
+        ) : null}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

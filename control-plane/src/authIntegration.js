@@ -11,6 +11,29 @@ const { getPlaneVersion } = require("./planeVersion");
 const REFRESH_COOKIE_MAX_AGE = 14 * 24 * 3600;
 const REMOTE_ME_CACHE_MAX_MS = 60_000;
 
+// Product RBAC aliasing: `infra-admin` should grant access to `control-plane` as well.
+const PRODUCT_ACCESS_ALIASES = {
+  "control-plane": ["infra-admin"],
+  "infra-admin": ["control-plane"],
+};
+
+function getMeProductIdCandidates(requestedProductId) {
+  const requested = String(requestedProductId || "").trim();
+  if (!requested) return [requestedProductId];
+  return [requested, ...(PRODUCT_ACCESS_ALIASES[requested] || [])];
+}
+
+function normalizeAllowedProductsScope(me) {
+  const allowed = Array.isArray(me && me.allowed_products) ? me.allowed_products.map((p) => String(p)) : null;
+  // Backward compatible: if auth-service doesn't provide allowed_products, don't break UI.
+  if (!allowed) return ["*"];
+
+  const set = new Set(allowed);
+  if (set.has("infra-admin")) set.add("control-plane");
+  if (set.has("control-plane")) set.add("infra-admin");
+  return Array.from(set);
+}
+
 function decodeJwtExpMs(token) {
   try {
     const part = String(token || "").split(".")[1];
@@ -53,7 +76,7 @@ function buildPortalAuthSession(me) {
     },
     scope: {
       environments: ["*"],
-      products: ["*"],
+      products: normalizeAllowedProductsScope(me),
     },
   };
 }
@@ -242,7 +265,19 @@ function createAuthIntegration(config) {
   }
 
   async function fetchMeProfile(accessToken) {
-    return authClient.me({ accessToken, productId });
+    let lastErr = null;
+    for (const candidate of getMeProductIdCandidates(productId)) {
+      try {
+        return await authClient.me({ accessToken, productId: candidate });
+      } catch (err) {
+        lastErr = err;
+        const status = err && err.status ? err.status : null;
+        // Try alias products when auth-service denies the requested productId.
+        if (status === 401 || status === 403) continue;
+        throw err;
+      }
+    }
+    throw lastErr;
   }
 
   async function resolveAuthFromRemote(accessToken) {
@@ -438,4 +473,7 @@ module.exports = {
   createAuthIntegration,
   buildPortalAuthSession,
   resolveAuthServiceOrigin,
+  // Exported for unit tests.
+  getMeProductIdCandidates,
+  normalizeAllowedProductsScope,
 };

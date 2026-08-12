@@ -83,4 +83,30 @@ const portalModel = require(path.join(__dirname, "..", "src", "portalModel"));
   assert.equal(service.environment, "espn");
 }
 
+{
+  const injectoRec = {
+    agent_id: "win-injecto",
+    tags: {},
+    host_facts: {
+      injecto: { present: true, injecto_version: "1.2.3", nvidia_gpus: [] },
+    },
+    service_instances: [],
+    last_seen_at: new Date().toISOString(),
+  };
+  const injectoHost = portalModel.buildHostListItem(injectoRec, {});
+  assert.equal(injectoHost.host_type, "injecto");
+  assert.equal(portalModel.deriveHostType(injectoHost.injecto), "injecto");
+
+  const generalRec = {
+    agent_id: "linux-app",
+    tags: {},
+    host_facts: {},
+    service_instances: [],
+    last_seen_at: new Date().toISOString(),
+  };
+  const generalHost = portalModel.buildHostListItem(generalRec, {});
+  assert.equal(generalHost.host_type, "general");
+  assert.equal(portalModel.deriveHostType(null), "general");
+}
+
 console.log("portalModel agent-tag priority tests passed");

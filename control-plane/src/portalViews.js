@@ -12,28 +12,6 @@ const HOSTS_SEED_PRESETS = {
     expandedRow: { defaultTab: "services" },
     readOnly: true,
   },
-  "renderbox-nodes": {
-    id: "renderbox-nodes",
-    title: "RenderBox Nodes",
-    ownerUserId: "system",
-    pageType: "hosts",
-    filters: { products: ["renderbox"] },
-    columns: ["status", "hostName", "os", "cpu", "mem", "gpu", "services", "lastSeen"],
-    sorting: [{ id: "hostName", desc: false }],
-    expandedRow: { defaultTab: "services" },
-    readOnly: true,
-  },
-  "bb-machines": {
-    id: "bb-machines",
-    title: "BB Machines",
-    ownerUserId: "system",
-    pageType: "hosts",
-    filters: { products: ["renderbox", "highlights"] },
-    columns: ["status", "hostName", "gpu", "services", "alerts", "lastSeen"],
-    sorting: [{ id: "hostName", desc: false }],
-    expandedRow: { defaultTab: "services" },
-    readOnly: true,
-  },
 };
 
 const HOSTS_COLUMN_IDS = [
@@ -60,6 +38,12 @@ const HOSTS_COLUMN_IDS = [
   "metricsAt",
   "hostTags",
   "tagName",
+  "injectoVer",
+  "mediaLook",
+  "mlPlugin",
+  "blfishMode",
+  "blfishDriver",
+  "nvidiaCount",
 ];
 
 function slugifyViewTitle(title) {
@@ -77,7 +61,13 @@ function normalizeHostsViewPayload(payload, ownerUserId, existing) {
   const title = String(body.title != null ? body.title : prev.title || "").trim();
   if (!title) throw new Error("view_title_required");
 
-  const filters = body.filters && typeof body.filters === "object" ? body.filters : prev.filters || {};
+  const filtersRaw = body.filters && typeof body.filters === "object" ? body.filters : prev.filters || {};
+  const filters = { ...filtersRaw };
+  if (Array.isArray(filters.hostTypes)) {
+    filters.hostTypes = filters.hostTypes
+      .map((v) => String(v).trim().toLowerCase())
+      .filter((v) => v === "injecto" || v === "general");
+  }
   const columnsRaw = Array.isArray(body.columns) ? body.columns : prev.columns || HOSTS_SEED_PRESETS.all.columns;
   const columns = columnsRaw.map((c) => String(c)).filter((c) => HOSTS_COLUMN_IDS.includes(c));
   if (!columns.length) throw new Error("view_columns_required");
@@ -176,6 +166,30 @@ function isReadOnlySeed(pageType, viewId) {
   return Boolean(seedPresetsForPageType(pageType)[String(viewId || "")]);
 }
 
+function findSavedView(views, ownerUserId, viewId, pageType) {
+  const uid = String(ownerUserId || "");
+  const id = String(viewId || "");
+  const pt = pageType != null && pageType !== "" ? String(pageType) : null;
+  return (
+    views.find((v) => {
+      if (!v || v.id !== id || v.ownerUserId !== uid) return false;
+      if (pt != null && v.pageType !== pt) return false;
+      return true;
+    }) || null
+  );
+}
+
+function findSavedViewIndex(views, ownerUserId, viewId, pageType) {
+  const uid = String(ownerUserId || "");
+  const id = String(viewId || "");
+  const pt = pageType != null && pageType !== "" ? String(pageType) : null;
+  return views.findIndex((v) => {
+    if (!v || v.id !== id || v.ownerUserId !== uid) return false;
+    if (pt != null && v.pageType !== pt) return false;
+    return true;
+  });
+}
+
 function normalizeServicesViewPayload(payload, ownerUserId, existing) {
   const prev = existing && typeof existing === "object" ? existing : {};
   const body = payload && typeof payload === "object" ? payload : {};
@@ -212,6 +226,8 @@ module.exports = {
   slugifyViewTitle,
   seedPresetsForPageType,
   isReadOnlySeed,
+  findSavedView,
+  findSavedViewIndex,
   normalizeHostsViewPayload,
   normalizeServicesViewPayload,
 };

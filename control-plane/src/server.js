@@ -19,11 +19,19 @@ const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
 const { resolvePm2ProcessName } = require(path.join(__dirname, "..", "..", "lib", "pm2-service-name.js"));
 const { createCommandsCatalog } = require("./commandsCatalogStore");
+const { createScriptUploadsStore, isSafeUploadId, slugPackageKey } = require("./scriptUploads");
+const {
+  createInstallatorVersionsStore,
+  isSafeVersionName: isSafeInstallatorVersionName,
+  isSafeObjectBasename: isSafeInstallatorObjectBasename,
+} = require("./installatorVersionsStore");
+const { createModelsStore, isSafeModelName } = require("./modelsStore");
 const portalModel = require("./portalModel");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
+const { resolveLogViewIdentity } = require("./agentConsoleLogs");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
 async function resolveCommandsCatalogContext(store, catalog, reqUrl) {
@@ -102,6 +110,48 @@ function sendBytes(res, status, contentType, data) {
   res.setHeader("Content-Type", contentType);
   res.setHeader("Content-Length", data.length);
   res.end(data);
+}
+
+/** Pipe an AWS SDK v3 Body (async iterable / Node stream) to the HTTP response. */
+function pipeS3BodyToResponse(res, obj) {
+  res.statusCode = 200;
+  res.setHeader("Content-Type", obj.contentType || "application/octet-stream");
+  if (obj.contentLength != null && Number.isFinite(Number(obj.contentLength))) {
+    res.setHeader("Content-Length", Number(obj.contentLength));
+  }
+  if (obj.etag) res.setHeader("ETag", `"${obj.etag}"`);
+  const body = obj.body;
+  if (!body) {
+    res.end();
+    return;
+  }
+  if (typeof body.pipe === "function") {
+    body.on("error", () => {
+      try {
+        res.destroy();
+      } catch {
+        /* ignore */
+      }
+    });
+    body.pipe(res);
+    return;
+  }
+  (async () => {
+    try {
+      for await (const chunk of body) {
+        if (!res.write(chunk)) {
+          await new Promise((resolve) => res.once("drain", resolve));
+        }
+      }
+      res.end();
+    } catch {
+      try {
+        res.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+  })();
 }
 
 function setNoStoreHeaders(res) {
@@ -189,26 +239,11 @@ function tailTextLines(text, lineCount) {
 
 const JOB_HISTORY_CONSOLE_MAX_LOG_CHUNKS = 150;
 const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
+/** "Defer" (operator postpone) requeue window: clamps whatever minutes value the agent sends. */
+const DEFAULT_DEFER_MINUTES = 10;
+const MAX_DEFER_MINUTES = 24 * 60;
 
-const JOB_ACTIVE_STATUSES = new Set(["queued", "awaiting_user", "downloading", "running"]);
-
-/** Detect jobs stuck in a non-terminal state (agent lost, hung script, no logs). */
-function assessJobStale(job) {
-  if (!job || !JOB_ACTIVE_STATUSES.has(String(job.status || ""))) {
-    return { stale: false, stale_reason: null };
-  }
-  const timeoutSec = job.timeout_seconds != null ? Number(job.timeout_seconds) : 7200;
-  const createdMs = Date.parse(job.created_at || "");
-  const lastLogMs = Date.parse(job.last_log_at || job.updated_at || job.created_at || "");
-  const now = Date.now();
-  if (Number.isFinite(createdMs) && now - createdMs > (timeoutSec + 60) * 1000) {
-    return { stale: true, stale_reason: "exceeded_timeout" };
-  }
-  if (Number.isFinite(lastLogMs) && now - lastLogMs > 3 * 60 * 1000) {
-    return { stale: true, stale_reason: "no_log_activity" };
-  }
-  return { stale: false, stale_reason: null };
-}
+const { normalizeJobProgress, assessJobStale, JOB_ACTIVE_STATUSES, JOB_TERMINAL_STATUSES } = require("./jobProgress");
 
 /** Concatenate streamed stdout/stderr chunks into one plain-text console log. */
 function formatJobLogText(job) {
@@ -270,6 +305,8 @@ class Store {
     const o = opts || {};
     this.deadTimeoutMs = Number(o.deadTimeoutMs || 90 * 1000);
     this.cleanupTimeoutMs = Number(o.cleanupTimeoutMs || 10 * 60 * 1000);
+    this.metricCpuThreshold = Number(o.metricCpuThreshold ?? metricEpisodes.CPU_OPEN_THRESHOLD);
+    this.metricMemThreshold = Number(o.metricMemThreshold ?? metricEpisodes.MEM_OPEN_THRESHOLD);
     this.stateFile = o.stateFile || null;
     this.flushIntervalMs = Number(o.flushIntervalMs || 5000);
     this.agents = new Map(); // agent_id -> agent record
@@ -384,7 +421,10 @@ class Store {
     const pkg = payload.package && typeof payload.package === "object" ? payload.package : {};
     const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
     const entry = payload.entry && typeof payload.entry === "object" ? payload.entry : {};
-    if (!artifact.url || !artifact.sha256) throw new Error("package_artifact_required");
+    const artifactKind = String(artifact.kind || "zip").trim() || "zip";
+    const isS3Tree = artifactKind === "s3_tree";
+    if (!artifact.url) throw new Error("package_artifact_required");
+    if (!isS3Tree && !artifact.sha256) throw new Error("package_artifact_required");
     if (!entry.relative_path) throw new Error("entry_relative_path_required");
     const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
     const jobId = this._nextJobId();
@@ -399,10 +439,12 @@ class Store {
         package_key: String(pkg.package_key || "").trim() || null,
         package_version: String(pkg.package_version || "").trim() || null,
         artifact: {
-          kind: String(artifact.kind || "zip"),
+          kind: artifactKind,
           url: String(artifact.url),
-          sha256: String(artifact.sha256).toLowerCase().trim(),
+          sha256: artifact.sha256 ? String(artifact.sha256).toLowerCase().trim() : null,
           size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+          source: artifact.source != null ? String(artifact.source).trim() || null : null,
+          name: artifact.name != null ? String(artifact.name).trim() || null : null,
         },
       },
       entry: {
@@ -564,11 +606,125 @@ class Store {
     };
   }
 
+  createInjectoRecipeJob(payload) {
+    const type = String(payload.type || "").trim();
+    if (type !== "injecto_recipe") throw new Error("invalid_job_type");
+    const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
+    const agentIds = Array.isArray(targets.agent_ids)
+      ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean)
+      : [];
+    if (!agentIds.length) throw new Error("agent_ids_required");
+    const stepsIn = Array.isArray(payload.steps) ? payload.steps : [];
+    if (!stepsIn.length) throw new Error("steps_required");
+    const steps = stepsIn.map((s, idx) => {
+      const op = String((s && s.op) || "").trim();
+      if (op !== "package_command" && op !== "registry_set") {
+        throw new Error(`invalid_step_op:${op || "empty"}`);
+      }
+      const base = {
+        id: String((s && s.id) || `step-${idx}`),
+        op,
+        enabled: s && s.enabled === false ? false : true,
+      };
+      if (op === "package_command") {
+        const pkg = s.package && typeof s.package === "object" ? s.package : {};
+        const artifact = pkg.artifact && typeof pkg.artifact === "object" ? pkg.artifact : {};
+        const entry = s.entry && typeof s.entry === "object" ? s.entry : {};
+        const artifactKind = String(artifact.kind || "zip").trim() || "zip";
+        const isS3Tree = artifactKind === "s3_tree";
+        if (!artifact.url) throw new Error(`step_artifact_required:${base.id}`);
+        if (!isS3Tree && !artifact.sha256) throw new Error(`step_artifact_required:${base.id}`);
+        const runEntry = entry.run === false ? false : true;
+        const relativePath = String(entry.relative_path || "").replace(/\\/g, "/").trim();
+        if (runEntry && !relativePath) throw new Error(`step_entry_required:${base.id}`);
+        return {
+          ...base,
+          command_ref: String(s.command_ref || "").trim() || null,
+          package: {
+            package_key: String(pkg.package_key || "").trim() || null,
+            package_version: String(pkg.package_version || "").trim() || null,
+            artifact: {
+              kind: artifactKind,
+              url: String(artifact.url),
+              sha256: artifact.sha256 ? String(artifact.sha256).toLowerCase().trim() : null,
+              size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+              source: artifact.source != null ? String(artifact.source).trim() || null : null,
+              name: artifact.name != null ? String(artifact.name).trim() || null : null,
+            },
+          },
+          entry: {
+            relative_path: relativePath || ".",
+            argv_extra: Array.isArray(entry.argv_extra)
+              ? entry.argv_extra.map(String)
+              : Array.isArray(s.argv_extra)
+                ? s.argv_extra.map(String)
+                : [],
+            kind: String(entry.kind || (runEntry ? "exe" : "download_only")),
+            run: runEntry,
+          },
+          timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
+        };
+      }
+      return {
+        ...base,
+        hive: String(s.hive || "hkcu_injecto"),
+        values: s.values && typeof s.values === "object" ? { ...s.values } : {},
+        timeout_seconds: s.timeout_seconds != null ? Number(s.timeout_seconds) : null,
+      };
+    });
+    const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
+    const jobId = this._nextJobId();
+    const job = this._normalizeJobRecord({
+      job_id: jobId,
+      type: "injecto_recipe",
+      status: "queued",
+      command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
+      steps,
+      recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
+      policy: {
+        require_user_approval: policy.require_user_approval !== false,
+        user_approval_timeout_seconds:
+          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+        user_approval_prompt:
+          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+            ? {
+                title:
+                  policy.user_approval_prompt.title != null
+                    ? String(policy.user_approval_prompt.title).trim() || null
+                    : null,
+                description:
+                  policy.user_approval_prompt.description != null
+                    ? String(policy.user_approval_prompt.description).trim() || null
+                    : null,
+              }
+            : {
+                title: "Injecto install recipe",
+                description: `Run ${steps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
+              },
+      },
+      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+      disruptive: payload.disruptive !== false,
+      target_agent_ids: agentIds,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    this.jobs.set(jobId, job);
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] created ${jobId} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}`);
+    return {
+      job_id: jobId,
+      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
+    };
+  }
+
   createJob(payload) {
     const type = String(payload.type || "").trim();
     if (type === "package_command") return this.createPackageCommandJob(payload);
     if (type === "pm2_service_action") return this.createPm2ServiceActionJob(payload);
     if (type === "service_config_update") return this.createServiceConfigUpdateJob(payload);
+    if (type === "injecto_recipe") return this.createInjectoRecipeJob(payload);
     throw new Error("invalid_job_type");
   }
 
@@ -599,13 +755,75 @@ class Store {
 
   getAssignmentsForAgent(agentId) {
     const out = [];
+    const cancelledJobIds = [];
+    const activeJobPids = [];
+    const deferredJobs = [];
     const cursor = String(this.jobs.size);
+    const nowMs = Date.now();
     for (const job of this.jobs.values()) {
-      if (job.status !== "queued") continue;
       if (!job.target_agent_ids || !job.target_agent_ids.includes(agentId)) continue;
-      out.push(this._jobToAssignment(job));
+      if (job.status === "queued") {
+        // A deferred job is re-queued (status "queued") rather than left terminal, but must not
+        // be re-offered to the operator until its snooze has actually elapsed.
+        if (job.retry_after) {
+          const retryMs = Date.parse(job.retry_after);
+          if (Number.isFinite(retryMs) && retryMs > nowMs) {
+            // Surfaced (read-only-ish) so agent-ui can show "deferred, retrying in Xm" locally and
+            // offer its own "Run now" — otherwise a snoozed job is invisible to the very operator
+            // who deferred it until the timer elapses on its own.
+            deferredJobs.push({
+              job_id: job.job_id,
+              command_ref: job.command_ref || null,
+              package_key: job.package && job.package.package_key ? job.package.package_key : null,
+              disruptive: Boolean(job.disruptive),
+              retry_after: job.retry_after,
+              defer_count: job.defer_count || 0,
+            });
+            continue;
+          }
+        }
+        out.push(this._jobToAssignment(job));
+        continue;
+      }
+      // Jobs already delivered to this agent (awaiting_user/downloading/running) that an
+      // operator has asked to cancel: surfaced here so the agent's cancel-poll (not gated by
+      // packageJobInFlight, unlike the normal assignment poll) can pick it up mid-execution.
+      if (job.cancel_requested_at && JOB_ACTIVE_STATUSES.has(job.status)) {
+        cancelledJobIds.push(job.job_id);
+      } else if (
+        // awaiting_user/queued cancels finalize immediately (no process to kill). Keep them
+        // visible briefly so a still-live approval waiter can race cancelSignal and exit.
+        job.cancel_immediate &&
+        job.cancel_requested_at &&
+        job.status === "cancelled"
+      ) {
+        const cancelMs = Date.parse(job.cancel_requested_at);
+        if (Number.isFinite(cancelMs) && Date.now() - cancelMs < 15 * 60 * 1000) {
+          cancelledJobIds.push(job.job_id);
+        }
+      }
+      // Last known OS pid for any active job of this agent's, regardless of cancel state. An
+      // agent that restarts mid-job loses all in-memory tracking of it (no runner instance, no
+      // cancelCheckTimer/livenessTimer running anymore) — control-plane would otherwise show that
+      // job as running/cancelling forever with nobody left to ever post a terminal result. The
+      // agent uses this to recognize "a job I'm not currently tracking, but control-plane still
+      // thinks is mine and active" and check for itself whether the pid is still alive.
+      if (
+        JOB_ACTIVE_STATUSES.has(job.status) &&
+        job.progress &&
+        typeof job.progress === "object" &&
+        job.progress.pid != null
+      ) {
+        activeJobPids.push({ job_id: job.job_id, pid: job.progress.pid });
+      }
     }
-    return { cursor, pending_jobs: out };
+    return {
+      cursor,
+      pending_jobs: out,
+      cancelled_job_ids: cancelledJobIds,
+      active_job_pids: activeJobPids,
+      deferred_jobs: deferredJobs,
+    };
   }
 
   _jobToAssignment(job) {
@@ -638,6 +856,14 @@ class Store {
         ...base,
         scope: job.scope,
         config: job.config,
+      };
+    }
+    if (job.type === "injecto_recipe") {
+      return {
+        ...base,
+        steps: job.steps,
+        recipe_name: job.recipe_name || null,
+        policy: job.policy,
       };
     }
     return base;
@@ -698,6 +924,25 @@ class Store {
     return { ok: true };
   }
 
+  /**
+   * Transfer/execution progress for a running job.
+   *
+   * Deliberately last-write-wins on a single `job.progress` field: progress arrives every few
+   * seconds and the whole state file is rewritten on flush, so appending it to a timeline would
+   * grow the store without bound. Does not touch `job.status` or `last_log_at` — a progress ping
+   * is not log activity, and staleness is judged from `progress.at` (see assessJobStale).
+   */
+  setJobProgress(jobId, agentId, payload) {
+    const job = this._assertJobAgent(jobId, agentId);
+    const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
+    if (terminal.has(job.status)) throw new Error("job_already_terminal");
+
+    job.progress = normalizeJobProgress(payload);
+    job.updated_at = job.progress.at;
+    this.markDirty();
+    return { ok: true };
+  }
+
   finishJob(jobId, agentId, payload) {
     const job = this._assertJobAgent(jobId, agentId);
     const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
@@ -711,6 +956,8 @@ class Store {
     job.reason = payload.reason != null ? String(payload.reason) : null;
     job.result_at = new Date().toISOString();
     job.updated_at = job.result_at;
+    // Freeze any in-flight progress so a finished job never renders as a live transfer.
+    if (job.progress && typeof job.progress === "object") job.progress.done = true;
     const logChunks = Array.isArray(job.log_events) ? job.log_events.length : 0;
     // eslint-disable-next-line no-console
     console.log(
@@ -723,6 +970,136 @@ class Store {
       console.log(`[jobs-history] ${jobId} run summary (truncated logs on console; full job in store and GET /api/v1/ui/jobs/${jobId}):\n` + JSON.stringify(hist, null, 2));
     }
     return { ok: true };
+  }
+
+  /**
+   * Operator-initiated cancel request (from the portal, not the agent).
+   *
+   * A `queued` job was never dispatched to any agent, so it can be finalized as `cancelled`
+   * immediately — there is nobody to wait on.
+   *
+   * `awaiting_user` is also finalized immediately: no install process has been spawned yet, and
+   * the approval waiter is RAM-only. If the agent restarted (or never had agent-ui — e.g. Linux),
+   * leaving the job flagged for agent confirmation wedges the host forever (single-in-flight).
+   * A still-live waiter is unblocked via `cancelled_job_ids` (see getAssignmentsForAgent), which
+   * keeps recently operator-cancelled jobs visible for a short grace window after terminalization.
+   *
+   * Anything already past approval (`downloading`, `running`) only gets `cancel_requested_at`
+   * stamped: the agent is the only party that can actually kill an in-flight process, and it must
+   * confirm via its normal `POST /jobs/{id}/result` call (state "cancelled") before the job is
+   * truly done.
+   */
+  requestJobCancel(jobId) {
+    const job = this.jobs.get(jobId);
+    if (!job) throw new Error("unknown_job");
+    if (JOB_TERMINAL_STATUSES.has(job.status)) throw new Error("job_already_terminal");
+    const nowIso = new Date().toISOString();
+
+    if (job.status === "queued" || job.status === "awaiting_user") {
+      const previousStatus = job.status;
+      job.status = "cancelled";
+      job.cancelled = true;
+      job.reason = "cancelled_by_operator";
+      job.cancel_requested_at = nowIso;
+      // Lets getAssignmentsForAgent keep this id in cancelled_job_ids briefly so a still-live
+      // approval waiter can exit; not set for downloading/running cancels (agent must confirm).
+      job.cancel_immediate = true;
+      job.result_at = nowIso;
+      job.updated_at = nowIso;
+      this.markDirty();
+      // eslint-disable-next-line no-console
+      console.log(
+        `[jobs] ${jobId} cancel requested while ${previousStatus} -> cancelled immediately` +
+          (previousStatus === "queued" ? " (never dispatched)" : " (no process spawned yet)"),
+      );
+      return { ok: true, status: "cancelled", pending_agent_confirmation: false };
+    }
+
+    if (job.cancel_requested_at) {
+      // Idempotent — operator clicked Cancel twice, or a retry; agent hasn't confirmed yet.
+      return { ok: true, status: job.status, pending_agent_confirmation: true, already_requested: true };
+    }
+
+    job.cancel_requested_at = nowIso;
+    job.updated_at = nowIso;
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(`[jobs] ${jobId} cancel requested (status=${job.status}) - awaiting agent confirmation`);
+    return { ok: true, status: job.status, pending_agent_confirmation: true };
+  }
+
+  /**
+   * Operator chose "defer" (postpone) in agent-ui: requeue instead of ending the job.
+   *
+   * Previously this was reported straight to `finishJob` with a terminal `deferred` state — with
+   * nothing anywhere that ever re-served a job once it left `queued`, "defer" silently killed the
+   * job despite its name. Now it goes back to `status: "queued"` (so the existing assignment
+   * machinery just works unmodified) with a `retry_after` timestamp that `getAssignmentsForAgent`
+   * checks before re-offering it — i.e. "ask me again in N minutes", not "never mind".
+   *
+   * `defer_count` is purely informational (surfaced to DevOps in the portal) — there is
+   * deliberately no auto-escalation or hard cap here: an operator repeatedly deferring during a
+   * live broadcast is a normal, expected pattern, and DevOps already has Cancel if a job is being
+   * stalled indefinitely and they want it gone.
+   */
+  deferJob(jobId, agentId, minutes) {
+    const job = this._assertJobAgent(jobId, agentId);
+    if (JOB_TERMINAL_STATUSES.has(job.status)) throw new Error("job_already_terminal");
+    const requested = Number(minutes);
+    const m = Math.max(1, Math.min(MAX_DEFER_MINUTES, Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_DEFER_MINUTES));
+    const nowIso = new Date().toISOString();
+    const retryAfter = new Date(Date.now() + m * 60 * 1000).toISOString();
+
+    job.defer_count = Number.isFinite(job.defer_count) ? job.defer_count + 1 : 1;
+    job.retry_after = retryAfter;
+    job.status = "queued";
+    job.updated_at = nowIso;
+    // Progress belonged to the run that just deferred; a fresh run starting later should not
+    // show stale bytes/pid from before. Any pending operator cancel is also cleared: deferring
+    // means "not now", not "never" — if DevOps still wants it gone once it's re-queued, they can
+    // cancel it again (it will show up as a plain queued job like any other).
+    job.progress = null;
+    job.cancel_requested_at = null;
+    job.state_events.push({
+      at: nowIso,
+      state: "queued",
+      detail: { reason: "deferred_by_operator", minutes: m, retry_after: retryAfter, defer_count: job.defer_count },
+    });
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[jobs] ${jobId} agent=${agentId} deferred for ${m}m -> requeued, retry_after=${retryAfter} defer_count=${job.defer_count}`,
+    );
+    return { ok: true, status: "queued", retry_after: retryAfter, defer_count: job.defer_count };
+  }
+
+  /**
+   * DevOps (or the operator, from agent-ui's own queued-jobs list) says "try this now" on a
+   * deferred job instead of waiting out its snooze. Only meaningful for a `queued` job that still
+   * has a future `retry_after` — clearing it just makes the very next assignment poll eligible to
+   * serve it again immediately.
+   *
+   * @param {string|null} [requireAgentId] When called via the agent-ui proxy path (an agent
+   *   acting on the local operator's behalf, not a portal operator), the caller's own agent_id —
+   *   enforced against the job's targets so one host's agent can never reach into another's queue.
+   */
+  runJobNow(jobId, requireAgentId) {
+    const job = this.jobs.get(jobId);
+    if (!job) throw new Error("unknown_job");
+    if (requireAgentId && (!job.target_agent_ids || !job.target_agent_ids.includes(requireAgentId))) {
+      throw new Error("job_agent_mismatch");
+    }
+    if (JOB_TERMINAL_STATUSES.has(job.status)) throw new Error("job_already_terminal");
+    if (job.status !== "queued") throw new Error("job_not_deferred");
+    if (!job.retry_after) return { ok: true, status: "queued", already_due: true };
+    job.retry_after = null;
+    job.updated_at = new Date().toISOString();
+    this.markDirty();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[jobs] ${jobId} retry_after cleared (run now, requested_by=${requireAgentId ? `agent:${requireAgentId}` : "operator"}) -> eligible on next assignment poll`,
+    );
+    return { ok: true, status: "queued", already_due: false };
   }
 
   issueControlToken(agentId) {
@@ -898,6 +1275,8 @@ class Store {
       nowMs,
       nowIso,
       deadTimeoutMs: this.deadTimeoutMs,
+      cpuThreshold: this.metricCpuThreshold,
+      memThreshold: this.metricMemThreshold,
       effectiveStatusFn: (s) => portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs),
     });
     rec.updated_at = rec.last_seen_at;
@@ -1260,7 +1639,7 @@ class Store {
       if (seed) return seed;
     }
     const uid = String(userId || "");
-    const saved = this.uiViews.find((v) => v && v.id === id && v.ownerUserId === uid);
+    const saved = portalViews.findSavedView(this.uiViews, uid, id, pt || null);
     if (saved) return saved;
     if (!pt) {
       const hostsSeed = portalViews.HOSTS_SEED_PRESETS[id];
@@ -1280,7 +1659,7 @@ class Store {
     if (seeds[view.id]) {
       view = { ...view, id: `${view.id}-${Date.now()}` };
     }
-    if (this.uiViews.some((v) => v && v.id === view.id && v.ownerUserId === uid)) {
+    if (portalViews.findSavedView(this.uiViews, uid, view.id, pageType)) {
       throw new Error("view_id_conflict");
     }
     this.uiViews.push(view);
@@ -1291,10 +1670,11 @@ class Store {
   updateUiView(viewId, userId, payload) {
     const id = String(viewId || "");
     const uid = String(userId || "");
-    const idx = this.uiViews.findIndex((v) => v && v.id === id && v.ownerUserId === uid);
+    const pageTypeHint = String(payload?.pageType || "");
+    const idx = portalViews.findSavedViewIndex(this.uiViews, uid, id, pageTypeHint || null);
     if (idx < 0) throw new Error("unknown_view");
     const existing = this.uiViews[idx];
-    const pageType = String(payload?.pageType || existing?.pageType || "hosts");
+    const pageType = String(pageTypeHint || existing?.pageType || "hosts");
     if (portalViews.isReadOnlySeed(pageType, id)) throw new Error("view_read_only");
     const normalize =
       pageType === "services" ? portalViews.normalizeServicesViewPayload : portalViews.normalizeHostsViewPayload;
@@ -1306,14 +1686,23 @@ class Store {
     return view;
   }
 
-  deleteUiView(viewId, userId) {
+  deleteUiView(viewId, userId, pageType) {
     const id = String(viewId || "");
-    if (portalViews.HOSTS_SEED_PRESETS[id] || portalViews.SERVICES_SEED_PRESETS[id]) {
-      throw new Error("view_read_only");
-    }
+    const pt = String(pageType || "");
+    const readOnly =
+      pt === "services"
+        ? portalViews.SERVICES_SEED_PRESETS[id]
+        : pt === "hosts"
+          ? portalViews.HOSTS_SEED_PRESETS[id]
+          : portalViews.HOSTS_SEED_PRESETS[id] || portalViews.SERVICES_SEED_PRESETS[id];
+    if (readOnly) throw new Error("view_read_only");
     const uid = String(userId || "");
     const before = this.uiViews.length;
-    this.uiViews = this.uiViews.filter((v) => !(v && v.id === id && v.ownerUserId === uid));
+    this.uiViews = this.uiViews.filter((v) => {
+      if (!v || v.id !== id || v.ownerUserId !== uid) return true;
+      if (pt && v.pageType !== pt) return true;
+      return false;
+    });
     if (this.uiViews.length === before) throw new Error("unknown_view");
     this.markDirty();
     return { id, deleted: true };
@@ -1323,13 +1712,17 @@ class Store {
 async function main() {
   const host = config.CONTROL_PLANE_BIND;
   const port = config.CONTROL_PLANE_PORT;
-  const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN;
+  const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN || null;
   const uiToken = config.CONTROL_PLANE_UI_TOKEN || debugToken;
+  /** /api/v1/debug/* is served only when a debug token is explicitly configured. */
+  const debugRoutesEnabled = Boolean(debugToken);
   const bootstrapToken = config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN;
   const controlTokenTtlSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS;
   const controlTokenRotateBeforeSeconds = config.CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS;
   const deadTimeoutMs = config.CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS;
   const cleanupTimeoutMs = config.CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS;
+  const metricCpuThreshold = config.CONTROL_PLANE_METRIC_CPU_THRESHOLD;
+  const metricMemThreshold = config.CONTROL_PLANE_METRIC_MEM_THRESHOLD;
   const stateFile = config.CONTROL_PLANE_STATE_FILE;
   const stateFlushMs = config.CONTROL_PLANE_STATE_FLUSH_MS;
   const cognitoPoolId = String(config.COGNITO_POOL_ID || "").trim();
@@ -1454,8 +1847,11 @@ async function main() {
       req.portalUserId = portalUserIdFromRequest(req);
       return true;
     }
+    // Legacy bearer fallback. Both tokens may be unset — in that case nothing is
+    // authorized here (a missing token must never compare equal to a missing config).
     const token = getBearerToken(req);
-    if (token !== debugToken && token !== uiToken) {
+    const accepted = [debugToken, uiToken].filter((t) => typeof t === "string" && t.length > 0);
+    if (!token || !accepted.includes(token)) {
       sendJson(res, 401, { error: "unauthorized" });
       return false;
     }
@@ -1495,6 +1891,8 @@ async function main() {
   const store = new Store({
     deadTimeoutMs,
     cleanupTimeoutMs,
+    metricCpuThreshold,
+    metricMemThreshold,
     stateFile,
     flushIntervalMs: stateFlushMs,
     controlTokenTtlSeconds,
@@ -1511,6 +1909,41 @@ async function main() {
     commandsS3Client = new S3Client({ region: commandsRegion });
   }
   const packageCatalog = createCommandsCatalog(config, commandsS3Client);
+  const scriptUploads = createScriptUploadsStore(config, commandsS3Client);
+  const scriptUploadsMaxBytes = Math.max(1024, Number(config.CONTROL_PLANE_SCRIPT_UPLOADS_MAX_BYTES || 20 * 1024 * 1024));
+
+  const installatorBucket = String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET || "").trim() || null;
+  const installatorPrefix = String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX || "versions").trim() || "versions";
+  const installatorRegion =
+    String(config.CONTROL_PLANE_INSTALLATOR_DATA_S3_REGION || config.AWS_REGION || "us-east-1").trim() || "us-east-1";
+  let installatorS3Client = null;
+  if (installatorBucket) {
+    installatorS3Client = new S3Client({ region: installatorRegion });
+  }
+  const installatorVersions = createInstallatorVersionsStore({
+    s3Client: installatorS3Client,
+    bucket: installatorBucket,
+    prefix: installatorPrefix,
+    cacheMs: config.CONTROL_PLANE_INSTALLATOR_DATA_CACHE_MS,
+  });
+
+  const modelsBucket = String(config.CONTROL_PLANE_MODELS_S3_BUCKET || "").trim() || null;
+  const modelsPrefix = String(config.CONTROL_PLANE_MODELS_S3_PREFIX || "models").trim() || "models";
+  const modelsRegion =
+    String(config.CONTROL_PLANE_MODELS_S3_REGION || config.AWS_REGION || "us-east-1").trim() || "us-east-1";
+  let modelsS3Client = null;
+  if (modelsBucket) {
+    modelsS3Client =
+      modelsBucket === installatorBucket && modelsRegion === installatorRegion
+        ? installatorS3Client
+        : new S3Client({ region: modelsRegion });
+  }
+  const modelsStore = createModelsStore({
+    s3Client: modelsS3Client,
+    bucket: modelsBucket,
+    prefix: modelsPrefix,
+    cacheMs: config.CONTROL_PLANE_MODELS_CACHE_MS,
+  });
 
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
@@ -1827,6 +2260,23 @@ async function main() {
         }
       }
 
+      const jobProgressMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/progress$/);
+      if (method === "POST" && jobProgressMatch) {
+        const jobId = decodeURIComponent(jobProgressMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          store.setJobProgress(jobId, agentId, payload);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
       const jobResultMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/result$/);
       if (method === "POST" && jobResultMatch) {
         const jobId = decodeURIComponent(jobResultMatch[1]);
@@ -1844,9 +2294,84 @@ async function main() {
         }
       }
 
-      if (method === "GET" && pathname === "/api/v1/debug/jobs") {
+      // Operator-initiated cancel (portal UI, not agent). See Store.requestJobCancel for the
+      // queued-vs-in-flight distinction: a queued job is finalized right away, an in-flight one
+      // only gets flagged and waits for the agent's own POST .../result to confirm.
+      const jobCancelMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/cancel$/);
+      if (method === "POST" && jobCancelMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const jobId = decodeURIComponent(jobCancelMatch[1]);
+        try {
+          const result = store.requestJobCancel(jobId);
+          // eslint-disable-next-line no-console
+          console.log(
+            `[jobs] ${jobId} cancel requested by operator -> status=${result.status} pending_agent_confirmation=${result.pending_agent_confirmation}`,
+          );
+          return sendJson(res, 200, result);
+        } catch (e) {
+          const msg = e && e.message ? e.message : "invalid";
+          const code = msg === "unknown_job" ? 404 : msg === "job_already_terminal" ? 409 : 400;
+          return sendJson(res, code, { error: msg, job_id: jobId });
+        }
+      }
+
+      // Agent reports the operator's "defer" (postpone) choice — requeues rather than ending the
+      // job. See Store.deferJob.
+      const jobDeferMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/defer$/);
+      if (method === "POST" && jobDeferMatch) {
+        const jobId = decodeURIComponent(jobDeferMatch[1]);
         const token = getBearerToken(req);
-        if (token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const agentId = String(payload.agent_id || "").trim();
+        const tokenCheck = store.validateControlToken(token, agentId);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        try {
+          const result = store.deferJob(jobId, agentId, payload.minutes);
+          return sendJson(res, 200, result);
+        } catch (e) {
+          return sendJson(res, 400, { error: e && e.message ? e.message : "invalid" });
+        }
+      }
+
+      // Operator or DevOps says "don't wait out the snooze" on a deferred (queued, retry_after
+      // in the future) job. See Store.runJobNow. Two legitimate callers, both accepted here:
+      // a DevOps operator via the portal (Cognito/UI token), or the local operator via agent-ui,
+      // which proxies this same endpoint through agent-service using the agent's own
+      // control_token — scoped to just that agent's own jobs (validateControlToken ties the
+      // token to one agent_id, and Store.runJobNow rejects a mismatch), never a way for one host
+      // to reach into another's queue.
+      const jobRunNowMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/run-now$/);
+      if (method === "POST" && jobRunNowMatch) {
+        const jobId = decodeURIComponent(jobRunNowMatch[1]);
+        const token = getBearerToken(req);
+        const raw = await readRequestBody(req);
+        let agentIdFromBody = "";
+        try {
+          const parsed = raw ? JSON.parse(raw) : {};
+          agentIdFromBody = String(parsed.agent_id || "").trim();
+        } catch {
+          /* malformed body just means "not the agent path" — fall through to UI auth */
+        }
+        const asAgent = agentIdFromBody ? store.validateControlToken(token, agentIdFromBody) : { ok: false };
+        if (!asAgent.ok) {
+          if (!(await authorizeUiRequest(req, res))) return;
+        }
+        try {
+          const result = store.runJobNow(jobId, asAgent.ok ? agentIdFromBody : null);
+          return sendJson(res, 200, result);
+        } catch (e) {
+          const msg = e && e.message ? e.message : "invalid";
+          const code =
+            msg === "unknown_job" ? 404 : msg === "job_already_terminal" ? 409 : msg === "job_agent_mismatch" ? 403 : 400;
+          return sendJson(res, code, { error: msg, job_id: jobId });
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/debug/jobs") {
+        if (!debugRoutesEnabled) return sendJson(res, 404, { error: "debug_routes_disabled" });
+        const token = getBearerToken(req);
+        if (!token || token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
         const limit = Number(url.searchParams.get("limit") || 50);
         const jobs = store.getJobsListForDebug(limit).map((j) => publicJobSnapshot(j)).filter(Boolean);
         return sendJson(res, 200, { jobs, server_time: new Date().toISOString() });
@@ -1919,6 +2444,135 @@ async function main() {
           })),
           server_time: new Date().toISOString(),
         });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/script-uploads") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const uploads = await scriptUploads.listUploads();
+        return sendJson(res, 200, {
+          mode: scriptUploads.mode,
+          root: scriptUploads.describeRoot(),
+          uploads,
+          server_time: new Date().toISOString(),
+        });
+      }
+
+      if (method === "POST" && pathname === "/api/v1/script-uploads") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const q = new URL(req.url, "http://localhost").searchParams;
+        const filename = String(q.get("filename") || "").trim() || "script.bin";
+        let body;
+        try {
+          body = await readRequestBuffer(req, scriptUploadsMaxBytes);
+        } catch (e) {
+          if (e && e.message === "payload_too_large") {
+            return sendJson(res, 413, { error: "payload_too_large", max_bytes: scriptUploadsMaxBytes });
+          }
+          throw e;
+        }
+        if (!body || !body.length) return sendJson(res, 400, { error: "empty_body" });
+        try {
+          const meta = await scriptUploads.createUpload({ filename, body });
+          return sendJson(res, 201, { ...meta, server_time: new Date().toISOString() });
+        } catch (e) {
+          const code = e && e.message ? String(e.message) : "upload_failed";
+          const status =
+            code === "unsupported_extension" ||
+            code === "invalid_filename" ||
+            code === "zip_has_no_runnables"
+              ? 400
+              : 500;
+          return sendJson(res, status, { error: code });
+        }
+      }
+
+      const scriptUploadMatch = pathname.match(/^\/api\/v1\/script-uploads\/([^/]+)$/);
+      if (method === "GET" && scriptUploadMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const uploadId = decodeURIComponent(scriptUploadMatch[1]);
+        if (!isSafeUploadId(uploadId)) return sendJson(res, 400, { error: "invalid_upload_id" });
+        const meta = await scriptUploads.getUpload(uploadId);
+        if (!meta) return sendJson(res, 404, { error: "unknown_upload" });
+        return sendJson(res, 200, { ...meta, server_time: new Date().toISOString() });
+      }
+
+      const scriptUploadPublishMatch = pathname.match(/^\/api\/v1\/script-uploads\/([^/]+)\/publish$/);
+      if (method === "POST" && scriptUploadPublishMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const uploadId = decodeURIComponent(scriptUploadPublishMatch[1]);
+        if (!isSafeUploadId(uploadId)) return sendJson(res, 400, { error: "invalid_upload_id" });
+        let payload = {};
+        try {
+          const raw = await readRequestBody(req);
+          payload = raw ? JSON.parse(raw) : {};
+        } catch {
+          payload = {};
+        }
+        const packageKey = String(payload.package_key || "").trim() || undefined;
+        const overwrite = payload.overwrite === true;
+        const publishPlatform =
+          payload.platform != null && String(payload.platform).trim()
+            ? String(payload.platform).trim()
+            : undefined;
+        const packageVersion =
+          payload.package_version != null && String(payload.package_version).trim()
+            ? String(payload.package_version).trim()
+            : undefined;
+        const disruptive = payload.disruptive !== false;
+        try {
+          const published = await scriptUploads.publish({
+            uploadId,
+            packageKey,
+            overwrite,
+            platform: publishPlatform,
+            packageVersion,
+            disruptive,
+          });
+          if (typeof packageCatalog.invalidateIndex === "function") packageCatalog.invalidateIndex();
+          return sendJson(res, 200, {
+            ...published,
+            suggested_package_key: slugPackageKey(published.package_key),
+            artifact_path_suffix_template:
+              published.artifact_path_suffix_template ||
+              (published.catalog_scope === "cross_platform"
+                ? `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(published.package_key)}.zip`
+                : `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(published.platform)}/${encodeURIComponent(published.package_key)}.zip`),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          const code = e && (e.code || e.message) ? String(e.code || e.message) : "publish_failed";
+          if (code === "unknown_upload") return sendJson(res, 404, { error: code });
+          if (code === "invalid_package_key" || code === "invalid_publish_platform" || code === "zip_has_no_runnables") {
+            return sendJson(res, 400, { error: code });
+          }
+          if (code === "package_exists") return sendJson(res, 409, { error: code });
+          return sendJson(res, 500, { error: code });
+        }
+      }
+
+      const agentScriptUploadMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/script-uploads\/([^/]+)\.zip$/,
+      );
+      if (method === "GET" && agentScriptUploadMatch) {
+        const agentIdPath = decodeURIComponent(agentScriptUploadMatch[1]);
+        const uploadId = decodeURIComponent(agentScriptUploadMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!isSafeUploadId(uploadId)) return sendJson(res, 400, { error: "invalid_upload_id" });
+        const resolved = await scriptUploads.readZip(uploadId);
+        if (!resolved) return sendJson(res, 404, { error: "unknown_upload" });
+        const buf = resolved.buffer;
+        // eslint-disable-next-line no-console
+        console.log(
+          `[script-uploads] bundle ${uploadId}.zip agent=${agentIdPath} bytes=${buf.length} src=${scriptUploads.mode}`,
+        );
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Length", String(buf.length));
+        res.setHeader("X-Content-Sha256", resolved.meta.sha256);
+        res.end(buf);
+        return;
       }
 
       const pkgCommandsMatch = pathname.match(/^\/api\/v1\/packages\/([^/]+)\/commands$/);
@@ -2014,6 +2668,278 @@ async function main() {
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Length", buf.length);
         return res.end(buf);
+      }
+
+      if (method === "GET" && pathname === "/api/v1/installator/versions") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        try {
+          const versions = await installatorVersions.listVersions();
+          return sendJson(res, 200, {
+            versions,
+            source: installatorVersions.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[installator] listVersions failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_versions_list_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorFilesMatch = pathname.match(/^\/api\/v1\/installator\/versions\/([^/]+)\/files$/);
+      if (method === "GET" && installatorFilesMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        const version = decodeURIComponent(installatorFilesMatch[1]);
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const files = await installatorVersions.listVersionFiles(version);
+          return sendJson(res, 200, {
+            version,
+            files,
+            source: installatorVersions.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[installator] listVersionFiles ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_files_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorArtifactMetaMatch = pathname.match(
+        /^\/api\/v1\/installator\/versions\/([^/]+)\/artifact-meta$/,
+      );
+      if (method === "GET" && installatorArtifactMetaMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        return sendJson(res, 410, {
+          error: "artifact_meta_deprecated",
+          message:
+            "Installator versions are live S3 trees. Use Download version (s3_tree) — agent fetches manifest + objects.",
+        });
+      }
+
+      const installatorBundleMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/versions\/([^/]+)\/bundle\.zip$/,
+      );
+      if (method === "GET" && installatorBundleMatch) {
+        const agentIdPath = decodeURIComponent(installatorBundleMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        return sendJson(res, 410, {
+          error: "bundle_zip_deprecated",
+          message: "Use /manifest and /objects/{file} for live S3 version sync.",
+        });
+      }
+
+      const installatorManifestMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/versions\/([^/]+)\/manifest$/,
+      );
+      if (method === "GET" && installatorManifestMatch) {
+        const agentIdPath = decodeURIComponent(installatorManifestMatch[1]);
+        const version = decodeURIComponent(installatorManifestMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        try {
+          const manifest = await installatorVersions.getVersionManifest(version);
+          return sendJson(res, 200, {
+            ...manifest,
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          if (e && (e.code === "version_empty" || e.message === "version_empty")) {
+            return sendJson(res, 404, { error: "version_empty", version });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[installator] manifest ${version} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_manifest_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const installatorObjectMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/versions\/([^/]+)\/objects\/([^/]+)$/,
+      );
+      if (method === "GET" && installatorObjectMatch) {
+        const agentIdPath = decodeURIComponent(installatorObjectMatch[1]);
+        const version = decodeURIComponent(installatorObjectMatch[2]);
+        const fileName = decodeURIComponent(installatorObjectMatch[3]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!installatorVersions.enabled) {
+          return sendJson(res, 503, { error: "installator_versions_not_configured" });
+        }
+        if (!isSafeInstallatorVersionName(version)) {
+          return sendJson(res, 400, { error: "invalid_version" });
+        }
+        if (!isSafeInstallatorObjectBasename(fileName)) {
+          return sendJson(res, 400, { error: "invalid_object" });
+        }
+        try {
+          const obj = await installatorVersions.openVersionObject(version, fileName);
+          // eslint-disable-next-line no-console
+          console.log(
+            `[installator] object ${version}/${fileName} agent=${agentIdPath} bytes=${obj.contentLength || "?"} src=${installatorVersions.s3Uri()}`,
+          );
+          return pipeS3BodyToResponse(res, obj);
+        } catch (e) {
+          if (e && (e.code === "object_not_found" || e.message === "object_not_found")) {
+            return sendJson(res, 404, { error: "object_not_found", version, file: fileName });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[installator] object ${version}/${fileName} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "installator_version_object_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/installator/models") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!modelsStore.enabled) {
+          return sendJson(res, 503, { error: "models_not_configured" });
+        }
+        try {
+          const models = await modelsStore.listModels();
+          return sendJson(res, 200, {
+            models,
+            source: modelsStore.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[models] listModels failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "models_list_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const modelFilesMatch = pathname.match(/^\/api\/v1\/installator\/models\/([^/]+)\/files$/);
+      if (method === "GET" && modelFilesMatch) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (!modelsStore.enabled) {
+          return sendJson(res, 503, { error: "models_not_configured" });
+        }
+        const modelName = decodeURIComponent(modelFilesMatch[1]);
+        if (!isSafeModelName(modelName)) {
+          return sendJson(res, 400, { error: "invalid_model" });
+        }
+        try {
+          const files = await modelsStore.listModelFiles(modelName);
+          return sendJson(res, 200, {
+            model: modelName,
+            files,
+            source: modelsStore.s3Uri(),
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[models] listModelFiles ${modelName} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "model_files_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const modelManifestMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/models\/([^/]+)\/manifest$/,
+      );
+      if (method === "GET" && modelManifestMatch) {
+        const agentIdPath = decodeURIComponent(modelManifestMatch[1]);
+        const modelName = decodeURIComponent(modelManifestMatch[2]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!modelsStore.enabled) {
+          return sendJson(res, 503, { error: "models_not_configured" });
+        }
+        if (!isSafeModelName(modelName)) {
+          return sendJson(res, 400, { error: "invalid_model" });
+        }
+        try {
+          const manifest = await modelsStore.getModelManifest(modelName);
+          return sendJson(res, 200, {
+            ...manifest,
+            server_time: new Date().toISOString(),
+          });
+        } catch (e) {
+          if (e && (e.code === "model_empty" || e.message === "model_empty")) {
+            return sendJson(res, 404, { error: "model_empty", model: modelName });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[models] manifest ${modelName} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "model_manifest_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const modelObjectMatch = pathname.match(
+        /^\/api\/v1\/agents\/([^/]+)\/installator\/models\/([^/]+)\/objects\/([^/]+)$/,
+      );
+      if (method === "GET" && modelObjectMatch) {
+        const agentIdPath = decodeURIComponent(modelObjectMatch[1]);
+        const modelName = decodeURIComponent(modelObjectMatch[2]);
+        const fileName = decodeURIComponent(modelObjectMatch[3]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        if (!modelsStore.enabled) {
+          return sendJson(res, 503, { error: "models_not_configured" });
+        }
+        if (!isSafeModelName(modelName)) {
+          return sendJson(res, 400, { error: "invalid_model" });
+        }
+        if (!isSafeInstallatorObjectBasename(fileName)) {
+          return sendJson(res, 400, { error: "invalid_object" });
+        }
+        try {
+          const obj = await modelsStore.openModelObject(modelName, fileName);
+          // eslint-disable-next-line no-console
+          console.log(
+            `[models] object ${modelName}/${fileName} agent=${agentIdPath} bytes=${obj.contentLength || "?"} src=${modelsStore.s3Uri()}`,
+          );
+          return pipeS3BodyToResponse(res, obj);
+        } catch (e) {
+          if (e && (e.code === "object_not_found" || e.message === "object_not_found")) {
+            return sendJson(res, 404, { error: "object_not_found", model: modelName, file: fileName });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[models] object ${modelName}/${fileName} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "model_object_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
       }
 
       const logUploadMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/logs\/upload$/);
@@ -2177,8 +3103,9 @@ async function main() {
       }
 
       if (method === "GET" && pathname === "/api/v1/debug/hosts") {
+        if (!debugRoutesEnabled) return sendJson(res, 404, { error: "debug_routes_disabled" });
         const token = getBearerToken(req);
-        if (token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
+        if (!token || token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
         return sendJson(res, 200, { hosts: store.getHostsView(), server_time: new Date().toISOString() });
       }
 
@@ -2194,7 +3121,7 @@ async function main() {
 
       if (method === "GET" && pathname === "/api/v1/alerts") {
         if (!(await authorizeUiRequest(req, res))) return;
-        const q = reqUrl.searchParams;
+        const q = url.searchParams;
         const alerts = store.getPortalAlerts({
           kind: q.get("kind") || undefined,
           environment: q.get("environment") || undefined,
@@ -2202,7 +3129,14 @@ async function main() {
           agent_id: q.get("agent_id") || q.get("host") || undefined,
           since: q.get("since") || undefined,
         });
-        return sendJson(res, 200, { alerts, server_time: new Date().toISOString() });
+        return sendJson(res, 200, {
+          alerts,
+          thresholds: {
+            cpu_percent: store.metricCpuThreshold,
+            memory_percent: store.metricMemThreshold,
+          },
+          server_time: new Date().toISOString(),
+        });
       }
 
       const portalHostMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/);
@@ -2256,8 +3190,9 @@ async function main() {
         }
         if (method === "DELETE") {
           if (!(await authorizeUiRequest(req, res))) return;
+          const pageType = String(url.searchParams.get("type") || "");
           try {
-            const result = store.deleteUiView(viewId, req.portalUserId);
+            const result = store.deleteUiView(viewId, req.portalUserId, pageType);
             return sendJson(res, 200, { ...result, server_time: new Date().toISOString() });
           } catch (e) {
             const msg = e && e.message ? e.message : String(e);
@@ -2410,11 +3345,11 @@ async function main() {
         const instanceKey = q.get("instance_key") || "";
         if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
 
-        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
-        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+        const identity = resolveLogViewIdentity(store, agentId, serviceType, instanceKey);
+        if (!identity) return sendJson(res, 404, { error: "unknown_service_instance" });
 
-        const canonType = svc.service_type || serviceType;
-        const canonKey = svc.instance_key != null ? svc.instance_key : instanceKey;
+        const canonType = identity.canonType;
+        const canonKey = identity.canonKey;
         const instanceKeySlashNorm = String(canonKey).replace(/\\/g, "/");
         const instanceKeyCandidates = [String(canonKey)];
         if (instanceKeySlashNorm !== String(canonKey)) instanceKeyCandidates.push(instanceKeySlashNorm);
@@ -2516,11 +3451,11 @@ async function main() {
         file = path.basename(file.trim());
         if (!file || file === "." || file === "..") return sendJson(res, 400, { error: "file_required" });
 
-        const svc = store.getServiceInstance(agentId, serviceType, instanceKey);
-        if (!svc) return sendJson(res, 404, { error: "unknown_service_instance" });
+        const identity = resolveLogViewIdentity(store, agentId, serviceType, instanceKey);
+        if (!identity) return sendJson(res, 404, { error: "unknown_service_instance" });
 
-        const canonType = svc.service_type || serviceType;
-        const canonKey = svc.instance_key != null ? svc.instance_key : instanceKey;
+        const canonType = identity.canonType;
+        const canonKey = identity.canonKey;
         const instanceKeySlashNorm = String(canonKey).replace(/\\/g, "/");
         const instanceKeyForKey = [String(canonKey)];
         if (instanceKeySlashNorm !== String(canonKey)) instanceKeyForKey.push(instanceKeySlashNorm);
@@ -2769,7 +3704,13 @@ async function main() {
   server.listen(port, () => {
     console.log(`control-plane listening on http://${host}:${port}`);
     console.log(`control-plane state file: ${stateFile}`);
+    console.log(
+      debugRoutesEnabled
+        ? "[debug] /api/v1/debug/* ENABLED (CONTROL_PLANE_DEBUG_TOKEN is set) — do not expose publicly"
+        : "[debug] /api/v1/debug/* disabled (CONTROL_PLANE_DEBUG_TOKEN not set)",
+    );
     console.log(`[commands] catalog mode=${packageCatalog.mode} root=${packageCatalog.describeRoot()}`);
+    console.log(`[script-uploads] mode=${scriptUploads.mode} root=${scriptUploads.describeRoot()}`);
     if (apiLogEnabled) {
       console.log(
         `[api] request logging enabled (/api/*, /auth/*${apiLogHeartbeat ? ", heartbeats" : ""})`,

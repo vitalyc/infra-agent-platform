@@ -1,0 +1,22 @@
+{
+  "version": "1",
+  "rules": [
+    {
+      "rule_id": "augment-exe",
+      "service_type": "augment",
+      "match": {
+        "process_name": "augment*.exe"
+      },
+      "min_instances": 0,
+      "max_instances": 32,
+      "tags": {
+        "product": "augmentor",
+        "runtime": "native"
+      },
+      "config_roots": [],
+      "config_files": [],
+      "log_targets": [],
+      "links": []
+    }
+  ]
+}

@@ -44,6 +44,12 @@
 
 html {
   font-size: var(--font-size);
+  color-scheme: light;
+}
+
+html.dark {
+  /* Native <select>/<option> popups follow OS color-scheme; without this they stay light in dark themes. */
+  color-scheme: dark;
 }
 
 body {
@@ -55,6 +61,20 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-* {
-  border-color: var(--border);
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+}
+
+/* Closed select + option list when the browser honors CSS (Chromium/Firefox). */
+select {
+  background-color: var(--input-background, var(--muted));
+  color: var(--foreground);
+}
+
+select option,
+select optgroup {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
 }
