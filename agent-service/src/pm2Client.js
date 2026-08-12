@@ -27,6 +27,75 @@ function buildPm2Env() {
   return env;
 }
 
+const AXM_COUNTER_KEYS = [
+  "pm2_http_rpm",
+  "pm2_http_p95_ms",
+  "pm2_heap_used_mb",
+  "pm2_heap_usage_pct",
+  "pm2_loop_p95_ms",
+];
+
+const AXM_NAME_MAP = new Map([
+  ["http", "pm2_http_rpm"],
+  ["http p95 latency", "pm2_http_p95_ms"],
+  ["http latency p95", "pm2_http_p95_ms"],
+  ["used heap size", "pm2_heap_used_mb"],
+  ["heap used", "pm2_heap_used_mb"],
+  ["heap usage", "pm2_heap_usage_pct"],
+  ["event loop latency p95", "pm2_loop_p95_ms"],
+  ["event loop p95", "pm2_loop_p95_ms"],
+]);
+
+const AXM_TYPE_MAP = new Map([
+  ["internal/http/meter", "pm2_http_rpm"],
+  ["internal/v8/heap/used", "pm2_heap_used_mb"],
+  ["internal/v8/heap/usage", "pm2_heap_usage_pct"],
+  ["internal/libuv/latency/p95", "pm2_loop_p95_ms"],
+]);
+
+function normalizeAxmName(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function readAxmValue(entry) {
+  if (entry == null) return null;
+  if (typeof entry === "number") return Number.isFinite(entry) ? entry : null;
+  const raw = typeof entry === "object" ? entry.value : entry;
+  if (raw == null || raw === "" || raw === "N/A") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function roundAxmValue(key, n) {
+  const digits = key.endsWith("_ms") ? 2 : 1;
+  const f = 10 ** digits;
+  return Math.round(n * f) / f;
+}
+
+function resolveAxmCounterKey(name, entry) {
+  const fromName = AXM_NAME_MAP.get(normalizeAxmName(name));
+  if (fromName) return fromName;
+  const type = entry && typeof entry === "object" ? String(entry.type || "").trim() : "";
+  return AXM_TYPE_MAP.get(type) || null;
+}
+
+/** Flatten PM2 `pm2_env.axm_monitor` into stable numeric counter keys. Omits missing/N/A. */
+function extractAxmCounters(axmMonitor) {
+  const out = {};
+  if (!axmMonitor || typeof axmMonitor !== "object" || Array.isArray(axmMonitor)) return out;
+  for (const [name, entry] of Object.entries(axmMonitor)) {
+    const key = resolveAxmCounterKey(name, entry);
+    if (!key || Object.prototype.hasOwnProperty.call(out, key)) continue;
+    const n = readAxmValue(entry);
+    if (n == null) continue;
+    out[key] = roundAxmValue(key, n);
+  }
+  return out;
+}
+
 function normalizePm2Process(raw) {
   if (!raw || typeof raw !== "object") return null;
   const env = raw.pm2_env && typeof raw.pm2_env === "object" ? raw.pm2_env : {};
@@ -51,18 +120,32 @@ function normalizePm2Process(raw) {
     err_log: String(env.pm_err_log_path || "").trim(),
     version: env.version != null ? String(env.version) : null,
     monit: raw.monit && typeof raw.monit === "object" ? raw.monit : null,
+    axm_counters: extractAxmCounters(env.axm_monitor || raw.axm_monitor),
   };
+}
+
+function buildPm2SpawnOpts(extra) {
+  const opts = {
+    env: buildPm2Env(),
+    windowsHide: true,
+    ...extra,
+  };
+  // Node 20+ on Windows rejects execFile/spawn of .cmd/.bat without a shell (EINVAL).
+  if (process.platform === "win32") opts.shell = true;
+  return opts;
 }
 
 async function execPm2Jlist() {
   const pm2Cmd = resolvePm2Cmd();
   try {
-    const { stdout } = await execFileAsync(pm2Cmd, ["jlist"], {
-      env: buildPm2Env(),
-      windowsHide: true,
-      maxBuffer: 50 * 1024 * 1024,
-      timeout: 30_000,
-    });
+    const { stdout } = await execFileAsync(
+      pm2Cmd,
+      ["jlist"],
+      buildPm2SpawnOpts({
+        maxBuffer: 50 * 1024 * 1024,
+        timeout: 30_000,
+      }),
+    );
     const trimmed = String(stdout || "").trim();
     if (!trimmed) return { ok: true, processes: [] };
     const parsed = JSON.parse(trimmed);
@@ -78,6 +161,9 @@ async function execPm2Jlist() {
 module.exports = {
   resolvePm2Cmd,
   buildPm2Env,
+  buildPm2SpawnOpts,
   normalizePm2Process,
   execPm2Jlist,
+  extractAxmCounters,
+  AXM_COUNTER_KEYS,
 };
