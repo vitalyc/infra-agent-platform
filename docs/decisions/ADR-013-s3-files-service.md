@@ -58,7 +58,7 @@ Separate process and IAM from fleet control. Reuse the same people and the same 
 
 ## Trade-offs
 
-Gained: isolation, a small RBAC surface, independent deploy later.
+Gained: isolation, a small RBAC surface, independent deploy (own tarball and workflow, same EC2 as control-plane).
 
 Gave up: an extra process and listen port; duplicated auth BFF code; control-plane now has a narrow reverse-proxy for `/api/v1/files*` so the portal can stay same-origin.
 

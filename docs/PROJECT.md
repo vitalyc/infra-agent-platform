@@ -87,7 +87,7 @@ Shipped as **control-plane / agent-service / agent-ui 2.1.2** (September 2026).
 - Injecto Installator replacement is in **dual-run**: portal recipes exist; some sites still run `InstallatorService`.
 - Approval waiters live in agent-service RAM. An agent restart during `awaiting_user` can wedge that host (single in-flight job).
 - `state.json` is flushed whole-file every few seconds. Job history is retained with caps (`CONTROL_PLANE_JOB_RETENTION_*`).
-- `s3-files/` is a sibling Node service (default `:8091`) for operator S3 browse, including versioned Windows installer zips (Products → S3 Files, default root Agent installer). Not in the agent or control-plane deploy tarball yet.
+- `s3-files/` is a sibling Node service (default `:8091`) for operator S3 browse, including versioned Windows installer zips (Products → S3 Files, default root Agent installer). Own GHA workflow **Deploy s3-files** to `/opt/s3-files` on the control-plane EC2 — not inside the control-plane tarball. The portal WC is copied into the control-plane artifact at build time.
 
 ## Near-term roadmap
 

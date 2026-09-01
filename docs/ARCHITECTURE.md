@@ -21,9 +21,12 @@ flowchart TB
   subgraph ourDomain [Our_AWS]
     cp[control-plane]
     portal[Operations_Portal]
+    s3files[s3-files]
     s3[S3 logs and catalogs]
     portal --> cp
     cp --> s3
+    cp -->|"proxy /api/v1/files*"| s3files
+    s3files --> s3
   end
 
   agent -->|"enroll heartbeat jobs logs"| internet
@@ -204,7 +207,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 - Hosts trust control-plane via shared bootstrap secret, then rotating opaque control tokens scoped to `agent_id`.
 - Control-plane trusts agents only with a valid control token for that `agent_id`.
 - Portal: auth-service product RBAC, or Cognito group `COGNITO_ADMIN_GROUP` (code default **`control-plane`**, not `ADMIN`), or legacy bearer.
-- `s3-files`: same auth-service users; mutating verbs require admin roles. Object keys must stay under the selected control-plane root prefix (commands / installator / models / logs). Bytes are proxied by the service (no pre-signed URLs). This does not change ADR-003 (arena hosts still never get pre-signed artifact URLs).
+- `s3-files`: same auth-service users; mutating verbs require admin roles. Object keys must stay under the selected root prefix (Agent installer / commands / installator / models / logs). Bytes are proxied by the service (no pre-signed URLs). This does not change ADR-003 (arena hosts still never get pre-signed artifact URLs).
 - Agent local API is intended loopback-only (`AGENT_LOCAL_BIND` default `127.0.0.1`). App endpoints are unauthenticated on that bind.
 - Debug APIs disabled unless `CONTROL_PLANE_DEBUG_TOKEN` is set.
 - Package path safety: reject `..` / absolute entry paths; zip-slip protection on extract.

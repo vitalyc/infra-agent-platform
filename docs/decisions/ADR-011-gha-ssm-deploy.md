@@ -6,7 +6,7 @@
 
 ## Context
 
-Need a repeatable release of agent-service (many hosts) and control-plane (one host) onto existing EC2 that already run TGI apps.
+Need a repeatable release of agent-service (many hosts) and control-plane (one host, plus sibling `s3-files` on that same host) onto existing EC2 that already run TGI apps.
 
 ## Options considered
 

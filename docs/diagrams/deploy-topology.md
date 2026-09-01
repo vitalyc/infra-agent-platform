@@ -14,8 +14,10 @@ flowchart TB
 
   subgraph linuxHosts [Linux_EC2]
     agentL["/opt/infra-agent PM2 infra-agent-service"]
-    cpHost["/opt/control-plane PM2 infra-control-plane"]
-    s3Host["/opt/s3-files PM2 infra-s3-files"]
+    subgraph planeHost [Control_plane_EC2]
+      cpHost["/opt/control-plane PM2 infra-control-plane"]
+      s3Host["/opt/s3-files PM2 infra-s3-files"]
+    end
   end
 
   subgraph winHosts [Windows_EC2]
