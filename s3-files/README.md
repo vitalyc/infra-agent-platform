@@ -2,7 +2,7 @@
 
 Operator S3 file browser. Same humans as the Operations Portal (auth-service). Admins may upload and delete; everyone else may list and download.
 
-System context: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). Decision: [`docs/decisions/ADR-013-s3-files-service.md`](../docs/decisions/ADR-013-s3-files-service.md).
+System context: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). Decision: [`docs/decisions/ADR-013-s3-files-service.md`](../docs/decisions/ADR-013-s3-files-service.md). Production deploy (same EC2 as control-plane, `/opt/s3-files`): [`deploy/README.md`](../deploy/README.md#deploy-s3-files).
 
 This service is **not** the control-plane artifact proxy and is **not** used by arena hosts.
 

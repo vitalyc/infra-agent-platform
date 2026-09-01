@@ -131,7 +131,7 @@ Same GitHub Actions → S3 → SSM → PM2 pattern as agent-service, but targets
 | `AWS_ROLE_TO_ASSUME` | yes | Same OIDC role as agent deploy |
 | `PLANE_INSTANCE_ID` | yes | `i-0ebd887c59201691d` |
 | `DEPLOY_TARGET_ENV` | optional | `dev` — S3 prefix `control-plane/dev/<version>/` |
-| `CONTROL_PLANE_PORT` | optional | Health check port (default `8090`) |
+| `CONTROL_PLANE_PORT` | optional | Health check port (workflow default **80** if unset; local listen default is 8090) |
 
 ### IAM on the control-plane EC2 instance
 
@@ -183,7 +183,8 @@ First-time on the control-plane host:
 sudo mkdir -p /opt/control-plane/shared/logs /opt/control-plane/shared/data /opt/control-plane/releases
 sudo chown -R ec2-user:ec2-user /opt/control-plane
 sudo -u ec2-user cp /path/to/control-plane/.env.example /opt/control-plane/shared/.env
-# edit: CONTROL_PLANE_BIND=0.0.0.0, tokens, Cognito/auth-service, S3 logs, etc.
+# edit: tokens, Cognito/auth-service, S3 logs, S3_FILES_ORIGIN=http://127.0.0.1:8091, etc.
+# CONTROL_PLANE_BIND is loaded/logged but not passed to listen (Node binds all interfaces when only port is set).
 # CONTROL_PLANE_STATE_FILE=/opt/control-plane/shared/data/control-plane-state.json
 # CONTROL_PLANE_COMMANDS_DIR=/opt/control-plane/current/commands
 # Or load packages from S3 (recommended for production):
@@ -218,6 +219,8 @@ Same GitHub Actions → S3 → SSM → PM2 pattern as control-plane, same EC2 (`
 | `/opt/s3-files/current/` | Symlink to active release |
 | `/opt/s3-files/releases/<version>/` | Extracted tarball (`s3-files/`) |
 
+GitHub variables are the same as control-plane (`AWS_ROLE_TO_ASSUME`, `PLANE_INSTANCE_ID`, `DEPLOY_TARGET_ENV`). Optional `S3_FILES_PORT` (health check; workflow default **8091**).
+
 **Actions → Deploy s3-files → Run workflow**. Health: `http://127.0.0.1:8091/health`. Control-plane proxies portal `/api/v1/files*` to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`).
 
 Installer downloads for operators: `http://vtest.tgirb.com/portal/agent-install` → Products → S3 Files (Agent installer root).
@@ -239,7 +242,7 @@ EC2 tags (`app` / `environment`) only control **discovery**. Deploy still requir
    Empty result = not registered with Systems Manager.
 5. **Onboarding a new host without blocking others** — temporarily remove `app`/`environment` tags from that instance, or set repo variable `EC2_INSTANCE_ID` to the Online IDs only; re-add tags after Fleet Manager shows Online.
 
-Agent and control-plane deploy workflows both validate SSM before `send-command`.
+Agent, control-plane, and s3-files deploy workflows all validate SSM before `send-command`.
 
 ## Post-deploy (agent hosts)
 

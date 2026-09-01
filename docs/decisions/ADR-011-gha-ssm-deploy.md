@@ -6,7 +6,7 @@
 
 ## Context
 
-Need a repeatable release of agent-service (many hosts) and control-plane (one host, plus sibling `s3-files` on that same host) onto existing EC2 that already run TGI apps.
+Need a repeatable release of agent-service (many hosts) and control-plane (one host) onto existing EC2 that already run TGI apps.
 
 ## Options considered
 
@@ -38,4 +38,4 @@ CI agent tarball excludes `agent-ui`. Windows first-time still needs Node + `pm2
 
 ## Consequences
 
-EC2 must be SSM Online. Tags (`app` / `environment`) only affect **discovery**; they do not make SSM work.
+EC2 must be SSM Online. Tags (`app` / `environment`) only affect **discovery**; they do not make SSM work. `s3-files` uses this same pattern on the control-plane host (`/opt/s3-files`, PM2 `infra-s3-files`); it is not bundled into the control-plane tarball.

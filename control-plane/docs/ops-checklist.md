@@ -1,4 +1,4 @@
-# Ops Checklist (agent-service + control-plane)
+# Ops Checklist (agent-service, control-plane, s3-files)
 
 Use this checklist after each deploy or config change. System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Deploy: [`deploy/README.md`](../../deploy/README.md).
 
