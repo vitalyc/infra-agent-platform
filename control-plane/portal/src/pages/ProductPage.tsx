@@ -32,6 +32,7 @@ export function ProductPage({ product, scope }: ProductPageProps) {
       const node = document.createElement(product.element);
       node.setAttribute("api-base", "");
       node.setAttribute("scope", JSON.stringify(scope));
+      node.setAttribute("embedded", "1");
       node.addEventListener("portal-navigate", onPortalNavigate);
       hostRef.current.appendChild(node);
       mounted = node;
@@ -49,7 +50,7 @@ export function ProductPage({ product, scope }: ProductPageProps) {
   return (
     <div className="space-y-3">
       <h1 className="text-lg font-semibold">{product.label}</h1>
-      <div ref={hostRef} className="min-h-[320px] border border-white/10 rounded-lg" />
+      <div ref={hostRef} className="min-h-[320px] border border-border rounded-lg" />
     </div>
   );
 }

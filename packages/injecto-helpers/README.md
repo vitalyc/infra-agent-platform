@@ -1,6 +1,6 @@
 # Injecto helper package (rename current install, smoke)
 
-Windows-only helpers used by portal **Injecto install recipes** and standalone `package_command` jobs.
+Windows-only helpers used by portal **Injecto install recipes** and standalone `package_command` jobs. S3 proxy topology: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Cutover: [`control-plane/docs/injecto-cutover.md`](../../control-plane/docs/injecto-cutover.md).
 
 ## Commands
 

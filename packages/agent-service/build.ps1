@@ -54,13 +54,10 @@ try {
   Copy-Item -LiteralPath $npmrcSrc -Destination (Join-Path $Staging "shared\.npmrc") -Force
 
   if (-not $DefaultEnvFile) {
-    $DefaultEnvFile = "C:\tmp\22\.env"
-  }
-  if (-not (Test-Path -LiteralPath $DefaultEnvFile)) {
     $DefaultEnvFile = Join-Path $PackageRoot ".env.default"
   }
   if (-not (Test-Path -LiteralPath $DefaultEnvFile)) {
-    throw "Missing default env file. Pass -DefaultEnvFile or add packages/agent-service/.env.default"
+    throw "Missing default env file: $DefaultEnvFile. Pass -DefaultEnvFile or add packages/agent-service/.env.default"
   }
   Copy-Item -LiteralPath $DefaultEnvFile -Destination (Join-Path $Staging "shared\.env.default") -Force
   Write-Host "==> Bundled default env from $DefaultEnvFile"

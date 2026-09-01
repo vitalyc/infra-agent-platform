@@ -668,7 +668,6 @@ async function main() {
     await serviceConfigStore.reload();
     const snapshot = store.getInventorySnapshot(Date.now());
     const pids = snapshot.map((x) => x.pid).filter((pid) => pid != null);
-    // Sample system CPU before injecto/process PowerShell probes inflate WMI-style snapshots.
     const systemMetrics = await hostMetrics.collectSystemMetrics();
     const [hostFacts, processMetricsByPid] = await Promise.all([
       hostMetrics.buildHostFacts(),
@@ -738,8 +737,11 @@ async function main() {
     };
   }
 
+  let pushInFlight = false;
   async function pushInventoryTick() {
     if (!controlPlaneBaseUrl) return;
+    if (pushInFlight) return;
+    pushInFlight = true;
     try {
       await ensureEnrolled();
       const payload = await buildHeartbeatPayload();
@@ -766,6 +768,8 @@ async function main() {
         lastPushStatus.enrolled = false;
       }
       lastPushStatus.last_error = e && e.message ? e.message : String(e);
+    } finally {
+      pushInFlight = false;
     }
   }
 
@@ -1158,6 +1162,15 @@ async function main() {
     console.log(`[agent-ui] open http://${host}:${port}/v1/ui/ when jobs use require_user_approval (API needs Bearer if AGENT_UI_BEARER_TOKEN is set)`);
     // eslint-disable-next-line no-console
     console.log(`agent-service pid=${process.pid}`);
+    if (process.platform === "win32") {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[win32] probes: tasklist+statfs+reg.exe, no WMI/PowerShell on heartbeat; ` +
+          `WINDOWS_PROBE_MIN_INTERVAL_MS=${config.WINDOWS_PROBE_MIN_INTERVAL_MS} ` +
+          `WINDOWS_PROBE_DEBUG=${process.env.WINDOWS_PROBE_DEBUG || process.env.AGENT_WINDOWS_DEBUG || "off"} ` +
+          `(powershell leftovers logged as [win32] snapshot powershell-count=…)`,
+      );
+    }
     // eslint-disable-next-line no-console
     //console.log(`[config] safe=${JSON.stringify(config.safe())}`);
     // eslint-disable-next-line no-console

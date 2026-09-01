@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "package_key": "agent-service",
-  "package_version": "2.1.1",
+  "package_version": "2.1.2",
   "commands": [
     {
       "command_ref": "agent-service/install-linux",

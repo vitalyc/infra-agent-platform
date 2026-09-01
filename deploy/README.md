@@ -113,9 +113,12 @@ sudo -u ec2-user cp /path/to/agent-service/.env.example /opt/infra-agent/shared/
 
 ## Architecture
 
-- **agent-service** on all five portal hosts (PM2 `infra-agent-service`) — see workflow **Deploy infra-agent-platform**
-- **control-plane** on a dedicated host (PM2 `infra-control-plane`) — see workflow **Deploy control-plane** and `PLANE_INSTANCE_ID`
+Control-plane vs agent placement, PM2, and CI vs optional NSSM/systemd: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) and [`docs/diagrams/deploy-topology.md`](../docs/diagrams/deploy-topology.md).
+
+- **agent-service** on portal/agent hosts (PM2 `infra-agent-service`) — workflow **Deploy infra-agent-platform**
+- **control-plane** on a dedicated host (PM2 `infra-control-plane`) — workflow **Deploy control-plane** and `PLANE_INSTANCE_ID`
 - **agent-ui** is not in the Linux deploy package; install manually on Windows hosts if needed (`agent-ui/launcher/`)
+- **s3-files** on the control-plane host (PM2 `infra-s3-files`) — workflow **Deploy s3-files**, same `PLANE_INSTANCE_ID`, `/opt/s3-files`
 
 ## Deploy control-plane
 
@@ -149,7 +152,8 @@ Example inline policy:
       "Action": ["s3:GetObject", "s3:ListBucket"],
       "Resource": [
         "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an",
-        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*"
+        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*",
+        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/s3-files/*"
       ]
     }
   ]
@@ -202,6 +206,21 @@ CONTROL_PLANE_BASE_URL=http://<control-plane-host>:8090
 ```bash
 curl -fsS http://127.0.0.1:8090/health
 ```
+
+## Deploy s3-files
+
+Same GitHub Actions → S3 → SSM → PM2 pattern as control-plane, same EC2 (`PLANE_INSTANCE_ID`), different folder.
+
+| Path | Purpose |
+|------|---------|
+| `/opt/s3-files/shared/.env` | Persistent config (seeded from `s3-files/env.default` on first deploy) |
+| `/opt/s3-files/shared/logs/` | PM2 logs |
+| `/opt/s3-files/current/` | Symlink to active release |
+| `/opt/s3-files/releases/<version>/` | Extracted tarball (`s3-files/`) |
+
+**Actions → Deploy s3-files → Run workflow**. Health: `http://127.0.0.1:8091/health`. Control-plane proxies portal `/api/v1/files*` to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`).
+
+Installer downloads for operators: `http://vtest.tgirb.com/portal/agent-install` → Products → S3 Files (Agent installer root).
 
 ### Troubleshooting SSM deploy
 

@@ -104,6 +104,11 @@ module.exports = loadConfig(process.env, {
   AUTH_SERVICE_ISSUER: t.string().optional(),
   /** Internal JWT audience (auth-service default: platform-services). */
   AUTH_SERVICE_AUDIENCE: t.string().default("platform-services"),
+  /**
+   * Origin of the sibling s3-files process. Portal WC calls /api/v1/files* on this
+   * control-plane; those routes are reverse-proxied here (same cookies as the portal).
+   */
+  S3_FILES_ORIGIN: t.string().default("http://127.0.0.1:8091"),
 }, {
   trimStrings: true,
   sources: dotenvInfo.sources,

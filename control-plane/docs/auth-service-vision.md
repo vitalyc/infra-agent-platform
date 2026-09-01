@@ -1,5 +1,7 @@
 # Auth Service Vision (Preparation Notes)
 
+Target auth architecture. Current ladder and rationale: [ADR-007](../../docs/decisions/ADR-007-operator-auth-ladder.md). System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
+
 ## Why this exists
 
 Today `control-plane` authenticates users directly against Cognito.  

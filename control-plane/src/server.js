@@ -32,6 +32,7 @@ const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
+const { isS3FilesApiPath, proxyS3FilesRequest } = require("./s3FilesProxy");
 const { resolveLogViewIdentity } = require("./agentConsoleLogs");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
@@ -2335,6 +2336,12 @@ async function main() {
         return sendJson(res, 200, buildPortalAuthSession(profile, profile.groups || []));
       }
 
+      if (isS3FilesApiPath(pathname)) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const origin = String(config.S3_FILES_ORIGIN || "").trim();
+        return proxyS3FilesRequest(req, res, origin, { sendJson });
+      }
+
       if (method === "POST" && pathname === "/api/v1/agents/enroll") {
         const token = getBearerToken(req);
         if (token !== bootstrapToken) return sendJson(res, 401, { error: "unauthorized" });
@@ -3851,6 +3858,15 @@ async function main() {
       }
 
       if (method === "GET" && pathname.startsWith("/products/")) {
+        if (pathname === "/products/s3-files/index.js" || pathname === "/products/s3-files/index.js/") {
+          const built = path.join(publicDir, "products", "s3-files", "index.js");
+          const src = path.resolve(__dirname, "..", "..", "s3-files", "public", "js", "s3-files-page.js");
+          const filePath = fs.existsSync(built) ? built : src;
+          if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+            const data = fs.readFileSync(filePath);
+            return sendBytes(res, 200, getContentType(filePath), data);
+          }
+        }
         return servePublicFile(res, pathname.slice(1));
       }
 

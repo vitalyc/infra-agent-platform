@@ -1,10 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
 const { buildDiscovery, alignDiscoveryTags, resolveRecordSource, inventoryKey } = require("./discoveryMeta");
-
-const execFileAsync = promisify(execFile);
+const { readTasklistRows } = require("./win32Tasklist");
 
 function normalizeLogTargets(logTargets) {
   if (!Array.isArray(logTargets)) return [];
@@ -73,17 +70,17 @@ function normalizeProcessRow(row) {
 }
 
 async function listProcessesWindows() {
-  const script =
-    "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
-  const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
-    windowsHide: true,
-    maxBuffer: 20 * 1024 * 1024,
-  });
-  const trimmed = String(stdout || "").trim();
-  if (!trimmed) return [];
-  const parsed = JSON.parse(trimmed);
-  const rows = Array.isArray(parsed) ? parsed : [parsed];
-  return rows.map(normalizeProcessRow).filter((x) => x.pid > 0);
+  const rows = await readTasklistRows();
+  return rows
+    .map((row) =>
+      normalizeProcessRow({
+        ProcessId: row.pid,
+        Name: row.name,
+        ExecutablePath: "",
+        CommandLine: "",
+      }),
+    )
+    .filter((x) => x.pid > 0);
 }
 
 /** True when this OS process is the agent itself (must never become a scan inventory row). */

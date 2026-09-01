@@ -77,6 +77,23 @@ if (-not $node) {
   throw "node.exe not found on PATH"
 }
 
+function Stop-StaleLauncherNodes {
+  # No CIM/Get-CimInstance here: that hung on Server 2025 and left this powershell.exe
+  # in Task Manager after logon. Node helper uses pid files + a timed WMIC listing.
+  $stopScript = Join-Path $launcherDir "stop-stale-launchers.mjs"
+  if (-not (Test-Path -LiteralPath $stopScript)) { return }
+  $p = Start-Process -FilePath $node.Source `
+    -ArgumentList ("`"{0}`"" -f $stopScript) `
+    -WorkingDirectory $launcherDir `
+    -WindowStyle Hidden `
+    -PassThru
+  if (-not $p.WaitForExit(4000)) {
+    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+  }
+}
+
+Stop-StaleLauncherNodes
+
 # Quote script path for spaces; Start-Process inherits env (bearer / service URL).
 Start-Process -FilePath $node.Source `
   -ArgumentList ("`"{0}`"" -f $pollScript) `

@@ -27,6 +27,18 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().optional().secret(),
   CONTROL_PLANE_TIMEOUT_MS: t.int().default(3000),
   CONTROL_PLANE_PUSH_MS: t.int().default(5000),
+  /**
+   * Windows-only: minimum interval for leftover PowerShell/WMI probes (console SID,
+   * NVIDIA PnP fallback) and cached Injecto host facts. Heartbeat itself stays at
+   * CONTROL_PLANE_PUSH_MS and uses Node / tasklist / fs.statfs / nvidia-smi / reg.exe.
+   * WMIC is not used: it is absent or CPU-expensive on Windows Server 2025.
+   */
+  WINDOWS_PROBE_MIN_INTERVAL_MS: t.int().default(5 * 60 * 1000),
+  /**
+   * Log every Windows child spawn (tasklist, fsutil, nvidia-smi, reg). PowerShell
+   * spawns, timeouts, and powershell.exe counts are always logged as `[win32]`.
+   */
+  WINDOWS_PROBE_DEBUG: t.bool().default(false),
   PACKAGE_COMMAND_JOB_POLL_MS: t.int().default(15_000),
   /** Directory for package_command extract/work dirs (default: <install-root>/shared/jobs). */
   PACKAGE_COMMAND_JOB_WORK_DIR: t.string().optional(),

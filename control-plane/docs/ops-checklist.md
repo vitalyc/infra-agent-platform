@@ -1,6 +1,6 @@
 # Ops Checklist (agent-service + control-plane)
 
-Use this checklist after each deploy or config change.
+Use this checklist after each deploy or config change. System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Deploy: [`deploy/README.md`](../../deploy/README.md).
 
 ## 1) Control-plane health
 

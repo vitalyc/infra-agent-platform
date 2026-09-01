@@ -47,6 +47,9 @@ echo "Building product bundles..."
   npm run build
 )
 
+mkdir -p "$STAGING/control-plane/public/products/s3-files"
+cp "$ROOT/s3-files/public/js/s3-files-page.js" "$STAGING/control-plane/public/products/s3-files/index.js"
+
 echo "Pruning dev dependencies from control-plane runtime tree..."
 (
   cd "$STAGING/control-plane"

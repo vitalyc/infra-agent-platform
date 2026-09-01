@@ -235,23 +235,10 @@ function Install-AgentUiLauncher {
   $lnk.Save()
   Write-Host "[OK] UI launcher shortcut -> $shortcutPath"
 
-  Register-AgentUiLogonTask -StartPs1 $startPs1
+  # Do not also register an ONLOGON scheduled task: that used to start a second
+  # poll-open + session-tasks pair (6–7 node.exe: PM2 god + agent + 2× launchers).
+  $null = Invoke-Schtasks @("/Delete", "/TN", "InfraAgentUILauncher", "/F")
   Start-AgentUiLauncherNow -StartPs1 $startPs1
-}
-
-function Register-AgentUiLogonTask {
-  param([Parameter(Mandatory)][string]$StartPs1)
-  $taskName = "InfraAgentUILauncher"
-  $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-  $tr = "$psExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StartPs1`""
-  $null = Invoke-Schtasks @("/Delete", "/TN", $taskName, "/F")
-  # /RU INTERACTIVE avoids SID resolution at registration time, which fails in remote PS sessions
-  # (schtasks with no /RU defaults to the calling account, whose SID can't be mapped over WinRM).
-  if (-not (Invoke-Schtasks @("/Create", "/TN", $taskName, "/TR", $tr, "/SC", "ONLOGON", "/RU", "INTERACTIVE", "/RL", "LIMITED", "/F"))) {
-    Write-Warning "Could not register logon scheduled task ${taskName} (Startup shortcut still registered)."
-    return
-  }
-  Write-Host "[OK] UI launcher scheduled task -> $taskName (At logon)"
 }
 
 function Start-AgentUiLauncherNow {

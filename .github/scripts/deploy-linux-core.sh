@@ -19,6 +19,16 @@ PREV="${PREV:-}"
 
 mkdir -p "$SHARED_DIR/logs" "$SHARED_DIR/service-config"
 
+if [ ! -f "$SHARED_DIR/.env" ]; then
+  DEFAULT_ENV="$NEW_DIR/$SERVICE_DIR/env.default"
+  if [ -f "$DEFAULT_ENV" ]; then
+    cp "$DEFAULT_ENV" "$SHARED_DIR/.env"
+    echo "[OK] Seeded $SHARED_DIR/.env from env.default"
+  else
+    echo "[WARN] No $SHARED_DIR/.env and no env.default in this release"
+  fi
+fi
+
 ln -sfn "$SHARED_DIR/.env" "$NEW_DIR/$SERVICE_DIR/.env" || true
 
 cp "$ECOSYSTEM_FILE" "$SHARED_DIR/ecosystem.config.cjs"
