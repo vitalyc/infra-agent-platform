@@ -56,7 +56,7 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 
 - In-memory `Store` flushed to `CONTROL_PLANE_STATE_FILE` (default `data/control-plane-state.json`), typically every 5s.
 - Serves agent APIs, operator APIs, built portal (`public/portal/`), log-viewer HTML.
-- Product plugin bundles: `control-plane/products/hbs-hosts` and portal registry entry for `s3-files` (`vo-s3-files`). File bytes stay in the `s3-files` process; control-plane reverse-proxies `/api/v1/files*` (see [ADR-013](decisions/ADR-013-s3-files-service.md)).
+- Product plugin bundles: `control-plane/products/hbs-hosts` and portal registry entry for `s3-files` (`vo-s3-files`). The WC is copied into the control-plane tarball at build (`public/products/s3-files`). File bytes stay in the `s3-files` process; control-plane reverse-proxies `/api/v1/files*` (see [ADR-013](decisions/ADR-013-s3-files-service.md)).
 - Listen: `server.listen(port)` — **`CONTROL_PLANE_BIND` is loaded and logged but not passed to `listen`**. Production sets `CONTROL_PLANE_PORT` (deploy workflow health defaults to **80** if the GitHub variable is unset).
 
 ### s3-files
@@ -190,13 +190,13 @@ Injecto versions/models: live S3 listed and proxied by control-plane (`installat
 
 | Piece | Where | How |
 |-------|--------|-----|
-| Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA workflow → S3 → SSM → PM2 `infra-control-plane` |
-| s3-files | Not in GHA yet | Local or manual PM2 `infra-s3-files` (`s3-files/ecosystem.config.cjs`) |
+| Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA **Deploy control-plane** → S3 → SSM → PM2 `infra-control-plane` |
+| s3-files | Same EC2 as control-plane, `/opt/s3-files` | Manual GHA **Deploy s3-files** → S3 → SSM → PM2 `infra-s3-files`. Own tarball; first deploy seeds `shared/.env` from `s3-files/env.default`. Local PM2: `s3-files/ecosystem.config.cjs`. |
 | Agent | Linux `/opt/infra-agent` and Windows `C:\infra-agent` | Push `deploy-*` or workflow_dispatch → S3 → SSM split by `PlatformDetails` → PM2 `infra-agent-service` |
-| Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/` and `control-plane/<env>/<version>/` |
+| Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `s3-files/<env>/<version>/` |
 | Region / account | `us-east-1`, account `988025273188` | OIDC role `AWS_ROLE_TO_ASSUME` |
 
-Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`.
+Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`.
 
 Operational runbook: [`deploy/README.md`](../deploy/README.md).
 

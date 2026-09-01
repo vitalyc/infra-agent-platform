@@ -8,6 +8,12 @@ Use this checklist after each deploy or config change. System: [`docs/ARCHITECTU
 - Ensure process is running and not restarting.
 - Confirm memory is stable (no OOM / no `Killed` in system logs).
 
+## 1b) s3-files health (same host)
+
+- `pm2 describe infra-s3-files` (or `pm2 ls`) — process up, not restart-looping.
+- `GET http://127.0.0.1:8091/health` (or `S3_FILES_PORT`).
+- Portal **Products → S3 Files** lists a bucket. If the WC loads but APIs fail, control-plane `S3_FILES_ORIGIN` is wrong or this process is down.
+
 ## 2) UI auth and data visibility
 
 - Login in UI and verify `GET /auth/me` returns `ok: true`.
