@@ -75,10 +75,17 @@ jobs:
       - name: Configure npm (GitHub Packages @tgitech)
         working-directory: s3-files
         run: |
-          {
-            echo "@tgitech:registry=https://npm.pkg.github.com"
-            echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}"
-          } > .npmrc.ci
+          # GITHUB_TOKEN cannot download @tgitech/* published from other repos
+          # (403 permission_denied: read_package). agent-service/.npmrc already
+          # holds the Packages token that control-plane/agent deploys use.
+          if grep -q '_authToken=' ../agent-service/.npmrc 2>/dev/null; then
+            cp ../agent-service/.npmrc .npmrc.ci
+          elif grep -q '_authToken=' ../control-plane/.npmrc 2>/dev/null; then
+            cp ../control-plane/.npmrc .npmrc.ci
+          else
+            echo "::error::No GitHub Packages _authToken in agent-service/.npmrc or control-plane/.npmrc"
+            exit 1
+          fi
 
       - name: Build release tarball
         env:

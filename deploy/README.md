@@ -223,6 +223,8 @@ GitHub variables are the same as control-plane (`AWS_ROLE_TO_ASSUME`, `PLANE_INS
 
 **Actions → Deploy s3-files → Run workflow**. Health: `http://127.0.0.1:8091/health`. Control-plane proxies portal `/api/v1/files*` to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`).
 
+Build `npm ci` needs GitHub Packages auth for `@tgitech/config`. `GITHUB_TOKEN` cannot read that package (cross-repo). The workflow copies `agent-service/.npmrc` (same token control-plane deploy already uses). The token is not included in the release tarball.
+
 Installer downloads for operators: `http://vtest.tgirb.com/portal/agent-install` → Products → S3 Files (Agent installer root).
 
 ### Troubleshooting SSM deploy

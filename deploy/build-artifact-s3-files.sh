@@ -15,13 +15,33 @@ rsync -a \
   --exclude node_modules \
   --exclude .env \
   --exclude '**/.env' \
+  --exclude '.npmrc.ci' \
   "$ROOT/s3-files/" "$STAGING/s3-files/"
+
+# s3-files/.npmrc only points at GitHub Packages; it has no token.
+# GITHUB_TOKEN cannot read @tgitech/* published from other repos (403 read_package).
+# Prefer CI-generated .npmrc.ci, else the same Packages auth agent-service/control-plane already use.
+NPMRC_AUTH=""
+if [[ -f "$ROOT/s3-files/.npmrc.ci" ]] && grep -q '_authToken=' "$ROOT/s3-files/.npmrc.ci"; then
+  NPMRC_AUTH="$ROOT/s3-files/.npmrc.ci"
+elif [[ -f "$ROOT/agent-service/.npmrc" ]] && grep -q '_authToken=' "$ROOT/agent-service/.npmrc"; then
+  NPMRC_AUTH="$ROOT/agent-service/.npmrc"
+elif [[ -f "$ROOT/control-plane/.npmrc" ]] && grep -q '_authToken=' "$ROOT/control-plane/.npmrc"; then
+  NPMRC_AUTH="$ROOT/control-plane/.npmrc"
+fi
+if [[ -z "$NPMRC_AUTH" ]]; then
+  echo "ERROR: GitHub Packages auth missing for @tgitech/*." >&2
+  echo "       Add //npm.pkg.github.com/:_authToken=... (see agent-service/.npmrc)." >&2
+  exit 1
+fi
+cp "$NPMRC_AUTH" "$STAGING/s3-files/.npmrc"
 
 echo "Installing s3-files dependencies..."
 (
   cd "$STAGING/s3-files"
   npm ci --omit=dev --no-audit --no-fund
 )
+rm -f "$STAGING/s3-files/.npmrc" "$STAGING/s3-files/.npmrc.ci"
 
 if [[ "$OUT_FORMAT" == "tgz" ]]; then
   ARTIFACT="$OUT_DIR/release-s3-files.tgz"
