@@ -193,7 +193,7 @@ Injecto versions/models: live S3 listed and proxied by control-plane (`installat
 | Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA **Deploy control-plane** → S3 → SSM → PM2 `infra-control-plane` |
 | s3-files | Same EC2 as control-plane, `/opt/s3-files` | Manual GHA **Deploy s3-files** → S3 → SSM → PM2 `infra-s3-files`. Own tarball; first deploy seeds `shared/.env` from `s3-files/env.default`. Local PM2: `s3-files/ecosystem.config.cjs`. |
 | Agent | Linux `/opt/infra-agent` and Windows `C:\infra-agent` | Push `deploy-*` or workflow_dispatch → S3 → SSM split by `PlatformDetails` → PM2 `infra-agent-service` |
-| Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `s3-files/<env>/<version>/` |
+| Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `control-plane/<env>/s3-files/<version>/` |
 | Region / account | `us-east-1`, account `988025273188` | OIDC role `AWS_ROLE_TO_ASSUME` |
 
 Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`.

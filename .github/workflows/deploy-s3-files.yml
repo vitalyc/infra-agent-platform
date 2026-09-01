@@ -176,7 +176,10 @@ jobs:
       - name: Compute S3 prefix
         id: s3
         run: |
-          PREFIX="${APP_NAME}/${ENV_NAME}/${{ steps.ver.outputs.release_version }}"
+          # Nested under control-plane/* so the existing instance profile
+          # (GetObject on .../control-plane/*) can download. Top-level s3-files/*
+          # is 403 HeadObject until that role is updated.
+          PREFIX="control-plane/${ENV_NAME}/s3-files/${{ steps.ver.outputs.release_version }}"
           echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
           echo "S3 prefix: $PREFIX"
 

@@ -152,8 +152,7 @@ Example inline policy:
       "Action": ["s3:GetObject", "s3:ListBucket"],
       "Resource": [
         "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an",
-        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*",
-        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/s3-files/*"
+        "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*"
       ]
     }
   ]
@@ -224,6 +223,8 @@ GitHub variables are the same as control-plane (`AWS_ROLE_TO_ASSUME`, `PLANE_INS
 **Actions → Deploy s3-files → Run workflow**. Health: `http://127.0.0.1:8091/health`. Control-plane proxies portal `/api/v1/files*` to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`).
 
 Build `npm ci` needs GitHub Packages auth for `@tgitech/config`. `GITHUB_TOKEN` cannot read that package (cross-repo). The workflow copies `agent-service/.npmrc` (same token control-plane deploy already uses). The token is not included in the release tarball.
+
+S3 keys: `control-plane/<env>/s3-files/<version>/` (not top-level `s3-files/`). GitHub OIDC can write a new prefix; the instance profile on `PLANE_INSTANCE_ID` often cannot. Nested under `control-plane/*` matches the GetObject already required for control-plane deploys. SSM `aws s3 cp` as the instance role with **403 HeadObject** means the object prefix is outside that policy.
 
 Installer downloads for operators: `http://vtest.tgirb.com/portal/agent-install` → Products → S3 Files (Agent installer root).
 
