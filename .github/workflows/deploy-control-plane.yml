@@ -219,6 +219,7 @@ jobs:
               KEEP_RELEASES=10 \
               HEALTH_URL=$HEALTH_URL \
               PIPELINE=$PIPELINE \
+              ENSURE_DOTENV=S3_FILES_ORIGIN=http://127.0.0.1:8091 \
               bash /tmp/deploy_ec2.sh
             \"'"
             "rm -f /tmp/release.tgz /tmp/release.tgz.sha256 /tmp/ecosystem.config.cjs /tmp/deploy-linux-core.sh /tmp/deploy_ec2.sh || true"

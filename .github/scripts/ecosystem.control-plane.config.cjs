@@ -17,6 +17,7 @@ module.exports = {
       // instead of letting the heap drift upward whenever the machine has spare RAM.
       node_args: "--max-old-space-size=384",
       env: {
+        ENV_FILE: "/opt/control-plane/shared/.env",
         // The flush path and upload handling allocate and free large buffers continuously. Left at
         // its default, glibc gives each thread its own arena and returns very little of that to the
         // OS, which shows up as RSS far above heap usage.

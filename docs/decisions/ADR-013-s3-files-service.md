@@ -68,7 +68,7 @@ Gave up: an extra process and listen port; duplicated auth BFF code; control-pla
 - Instance role must allow the same buckets control-plane already uses (commands, installator-data, models, logs), plus `infra-agent-platform-packages` for installer zips
 - Control-plane artifact/log S3 paths stay on control-plane
 - GitHub Actions **Deploy s3-files** (same EC2 as control-plane, `/opt/s3-files`, PM2 `infra-s3-files`). First deploy copies `s3-files/env.default` to `shared/.env`.
-- Portal Products → **S3 Files** loads `vo-s3-files` (default root: Agent installer, `s3://infra-agent-platform-packages/infra-agent/`). `/portal/agent-install` redirects there. Control-plane proxies file APIs to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`) with the operator's cookies. Both processes must be running for that page. That prefix is operator download/upload only; arena hosts do not fetch from it.
+- Portal Products → **S3 Files** loads `vo-s3-files` (default root: Agent installer, `s3://infra-agent-platform-packages/infra-agent/`). `/portal/agent-install` redirects there. Control-plane proxies file APIs to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`) with the operator's cookies. Both processes must be running for that page. That prefix is operator download/upload only; arena hosts do not fetch from it. **Deploy control-plane** upserts that origin into `/opt/control-plane/shared/.env`.
 
 ## Follow-up
 

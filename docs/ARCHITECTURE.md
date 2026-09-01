@@ -190,7 +190,7 @@ Injecto versions/models: live S3 listed and proxied by control-plane (`installat
 
 | Piece | Where | How |
 |-------|--------|-----|
-| Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA **Deploy control-plane** → S3 → SSM → PM2 `infra-control-plane` |
+| Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA **Deploy control-plane** → S3 → SSM → PM2 `infra-control-plane`. Deploy upserts `S3_FILES_ORIGIN=http://127.0.0.1:8091` in `shared/.env`. |
 | s3-files | Same EC2 as control-plane, `/opt/s3-files` | Manual GHA **Deploy s3-files** → S3 → SSM → PM2 `infra-s3-files`. Own tarball; first deploy seeds `shared/.env` from `s3-files/env.default`. Local PM2: `s3-files/ecosystem.config.cjs`. |
 | Agent | Linux `/opt/infra-agent` and Windows `C:\infra-agent` | Push `deploy-*` or workflow_dispatch → S3 → SSM split by `PlatformDetails` → PM2 `infra-agent-service` |
 | Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `control-plane/<env>/s3-files/<version>/` |

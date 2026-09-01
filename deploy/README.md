@@ -163,7 +163,7 @@ Portal agent hosts use the same bucket under `infra-agent-platform/*`; copy that
 
 ### Trigger
 
-**Actions → Deploy control-plane → Run workflow** (manual only). Optionally set the `environment` input (e.g. `dev`).
+**Actions → Deploy control-plane → Run workflow** (manual only). Optionally set the `environment` input (e.g. `dev`). Each deploy upserts `S3_FILES_ORIGIN=http://127.0.0.1:8091` in `/opt/control-plane/shared/.env` so the portal proxies `/api/v1/files*` to the sibling s3-files process (bind `127.0.0.1:8091`, not `localhost`, which can be IPv6).
 
 ### Host layout (`/opt/control-plane`)
 

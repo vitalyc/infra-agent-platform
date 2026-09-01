@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared finalize steps for Linux agent-service deploy (Git tarball or package_command install).
 # Required env: APP_NAME BASE_DIR SHARED_DIR NEW_DIR SERVICE_DIR RELEASE_VERSION PIPELINE ECOSYSTEM_FILE
-# Optional: HEALTH_URL KEEP_RELEASES PREV
+# Optional: HEALTH_URL KEEP_RELEASES PREV ENSURE_DOTENV (KEY=value upserted into SHARED_DIR/.env)
 set -euo pipefail
 
 : "${APP_NAME:?APP_NAME is required}"
@@ -30,6 +30,25 @@ if [ ! -f "$SHARED_DIR/.env" ]; then
 fi
 
 ln -sfn "$SHARED_DIR/.env" "$NEW_DIR/$SERVICE_DIR/.env" || true
+
+if [ -n "${ENSURE_DOTENV:-}" ]; then
+  key="${ENSURE_DOTENV%%=*}"
+  val="${ENSURE_DOTENV#*=}"
+  if [ -z "$key" ] || [ "$key" = "$ENSURE_DOTENV" ]; then
+    echo "[ERROR] ENSURE_DOTENV must be KEY=value, got: $ENSURE_DOTENV"
+    exit 1
+  fi
+  if [ ! -f "$SHARED_DIR/.env" ]; then
+    echo "[WARN] No $SHARED_DIR/.env; skip ENSURE_DOTENV $key=$val"
+  else
+    if grep -Eq "^${key}=" "$SHARED_DIR/.env"; then
+      sed -i "s|^${key}=.*|${key}=${val}|" "$SHARED_DIR/.env"
+    else
+      printf '%s=%s\n' "$key" "$val" >> "$SHARED_DIR/.env"
+    fi
+    echo "[OK] Registered $key=$val in $SHARED_DIR/.env"
+  fi
+fi
 
 cp "$ECOSYSTEM_FILE" "$SHARED_DIR/ecosystem.config.cjs"
 
