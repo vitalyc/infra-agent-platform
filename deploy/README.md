@@ -113,9 +113,12 @@ sudo -u ec2-user cp /path/to/agent-service/.env.example /opt/infra-agent/shared/
 
 ## Architecture
 
-- **agent-service** on all five portal hosts (PM2 `infra-agent-service`) — see workflow **Deploy infra-agent-platform**
-- **control-plane** on a dedicated host (PM2 `infra-control-plane`) — see workflow **Deploy control-plane** and `PLANE_INSTANCE_ID`
+Control-plane vs agent placement, PM2, and CI vs optional NSSM/systemd: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) and [`docs/diagrams/deploy-topology.md`](../docs/diagrams/deploy-topology.md).
+
+- **agent-service** on portal/agent hosts (PM2 `infra-agent-service`) — workflow **Deploy infra-agent-platform**
+- **control-plane** on a dedicated host (PM2 `infra-control-plane`) — workflow **Deploy control-plane** and `PLANE_INSTANCE_ID`
 - **agent-ui** is not in the Linux deploy package; install manually on Windows hosts if needed (`agent-ui/launcher/`)
+- **s3-files** on the control-plane host (PM2 `infra-s3-files`) — workflow **Deploy s3-files**, same `PLANE_INSTANCE_ID`, `/opt/s3-files`
 
 ## Deploy control-plane
 
@@ -128,7 +131,7 @@ Same GitHub Actions → S3 → SSM → PM2 pattern as agent-service, but targets
 | `AWS_ROLE_TO_ASSUME` | yes | Same OIDC role as agent deploy |
 | `PLANE_INSTANCE_ID` | yes | `i-0ebd887c59201691d` |
 | `DEPLOY_TARGET_ENV` | optional | `dev` — S3 prefix `control-plane/dev/<version>/` |
-| `CONTROL_PLANE_PORT` | optional | Health check port (default `8090`) |
+| `CONTROL_PLANE_PORT` | optional | Health check port (workflow default **80** if unset; local listen default is 8090) |
 
 ### IAM on the control-plane EC2 instance
 
@@ -160,7 +163,7 @@ Portal agent hosts use the same bucket under `infra-agent-platform/*`; copy that
 
 ### Trigger
 
-**Actions → Deploy control-plane → Run workflow** (manual only). Optionally set the `environment` input (e.g. `dev`).
+**Actions → Deploy control-plane → Run workflow** (manual only). Optionally set the `environment` input (e.g. `dev`). Each deploy upserts `S3_FILES_ORIGIN=http://127.0.0.1:8091` in `/opt/control-plane/shared/.env` so the portal proxies `/api/v1/files*` to the sibling s3-files process (bind `127.0.0.1:8091`, not `localhost`, which can be IPv6).
 
 ### Host layout (`/opt/control-plane`)
 
@@ -179,7 +182,8 @@ First-time on the control-plane host:
 sudo mkdir -p /opt/control-plane/shared/logs /opt/control-plane/shared/data /opt/control-plane/releases
 sudo chown -R ec2-user:ec2-user /opt/control-plane
 sudo -u ec2-user cp /path/to/control-plane/.env.example /opt/control-plane/shared/.env
-# edit: CONTROL_PLANE_BIND=0.0.0.0, tokens, Cognito/auth-service, S3 logs, etc.
+# edit: tokens, Cognito/auth-service, S3 logs, S3_FILES_ORIGIN=http://127.0.0.1:8091, etc.
+# CONTROL_PLANE_BIND is loaded/logged but not passed to listen (Node binds all interfaces when only port is set).
 # CONTROL_PLANE_STATE_FILE=/opt/control-plane/shared/data/control-plane-state.json
 # CONTROL_PLANE_COMMANDS_DIR=/opt/control-plane/current/commands
 # Or load packages from S3 (recommended for production):
@@ -203,6 +207,27 @@ CONTROL_PLANE_BASE_URL=http://<control-plane-host>:8090
 curl -fsS http://127.0.0.1:8090/health
 ```
 
+## Deploy s3-files
+
+Same GitHub Actions → S3 → SSM → PM2 pattern as control-plane, same EC2 (`PLANE_INSTANCE_ID`), different folder.
+
+| Path | Purpose |
+|------|---------|
+| `/opt/s3-files/shared/.env` | Persistent config (seeded from `s3-files/env.default` on first deploy) |
+| `/opt/s3-files/shared/logs/` | PM2 logs |
+| `/opt/s3-files/current/` | Symlink to active release |
+| `/opt/s3-files/releases/<version>/` | Extracted tarball (`s3-files/`) |
+
+GitHub variables are the same as control-plane (`AWS_ROLE_TO_ASSUME`, `PLANE_INSTANCE_ID`, `DEPLOY_TARGET_ENV`). Optional `S3_FILES_PORT` (health check; workflow default **8091**).
+
+**Actions → Deploy s3-files → Run workflow**. Health: `http://127.0.0.1:8091/health`. Control-plane proxies portal `/api/v1/files*` to `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`).
+
+Build `npm ci` needs GitHub Packages auth for `@tgitech/config`. `GITHUB_TOKEN` cannot read that package (cross-repo). The workflow copies `agent-service/.npmrc` (same token control-plane deploy already uses). The token is not included in the release tarball.
+
+S3 keys: `control-plane/<env>/s3-files/<version>/` (not top-level `s3-files/`). GitHub OIDC can write a new prefix; the instance profile on `PLANE_INSTANCE_ID` often cannot. Nested under `control-plane/*` matches the GetObject already required for control-plane deploys. SSM `aws s3 cp` as the instance role with **403 HeadObject** means the object prefix is outside that policy.
+
+Installer downloads for operators: `http://vtest.tgirb.com/portal/agent-install` → Products → S3 Files (Agent installer root).
+
 ### Troubleshooting SSM deploy
 
 If `SendCommand` fails with **InvalidInstanceId** / **Instances not in a valid state for account**, or the **Validate EC2 instances for SSM** step fails:
@@ -220,7 +245,7 @@ EC2 tags (`app` / `environment`) only control **discovery**. Deploy still requir
    Empty result = not registered with Systems Manager.
 5. **Onboarding a new host without blocking others** — temporarily remove `app`/`environment` tags from that instance, or set repo variable `EC2_INSTANCE_ID` to the Online IDs only; re-add tags after Fleet Manager shows Online.
 
-Agent and control-plane deploy workflows both validate SSM before `send-command`.
+Agent, control-plane, and s3-files deploy workflows all validate SSM before `send-command`.
 
 ## Post-deploy (agent hosts)
 

@@ -1,0 +1,288 @@
+name: Deploy s3-files
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Logical deploy target (e.g. dev) — used for S3 prefix, not a GitHub Environment"
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy-s3-files-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  id-token: write
+  contents: read
+  packages: read
+
+env:
+  S3_BUCKET: deployment-storage-988025273188-us-east-1-an
+  AWS_REGION: us-east-1
+  APP_NAME: s3-files
+
+jobs:
+  resolve-env:
+    runs-on: ubuntu-latest
+    outputs:
+      env_name: ${{ steps.env.outputs.name }}
+    steps:
+      - name: Resolve target environment
+        id: env
+        env:
+          DEPLOY_TARGET_ENV: ${{ vars.DEPLOY_TARGET_ENV }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.environment }}" ]; then
+            NAME="${{ inputs.environment }}"
+          elif [ -n "${DEPLOY_TARGET_ENV}" ]; then
+            NAME="${DEPLOY_TARGET_ENV}"
+          else
+            NAME="${GITHUB_REF_NAME#deploy-}"
+          fi
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "Target env (logical): ${NAME}"
+
+  build-and-deploy:
+    needs: resolve-env
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.env_name }}
+    timeout-minutes: 45
+    env:
+      ENV_NAME: ${{ vars.DEPLOY_TARGET_ENV || needs.resolve-env.outputs.env_name }}
+      PLANE_INSTANCE_ID: ${{ vars.PLANE_INSTANCE_ID }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: s3-files/package-lock.json
+
+      - name: Compute release version
+        id: ver
+        run: |
+          BASE="0.1.0"
+          if [ -f s3-files/package.json ]; then
+            BASE=$(node -p "require('./s3-files/package.json').version")
+          fi
+          VERSION="${BASE}.${{ github.run_number }}"
+          echo "release_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Configure npm (GitHub Packages @tgitech)
+        working-directory: s3-files
+        run: |
+          # GITHUB_TOKEN cannot download @tgitech/* published from other repos
+          # (403 permission_denied: read_package). agent-service/.npmrc already
+          # holds the Packages token that control-plane/agent deploys use.
+          if grep -q '_authToken=' ../agent-service/.npmrc 2>/dev/null; then
+            cp ../agent-service/.npmrc .npmrc.ci
+          elif grep -q '_authToken=' ../control-plane/.npmrc 2>/dev/null; then
+            cp ../control-plane/.npmrc .npmrc.ci
+          else
+            echo "::error::No GitHub Packages _authToken in agent-service/.npmrc or control-plane/.npmrc"
+            exit 1
+          fi
+
+      - name: Build release tarball
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ github.workspace }}/s3-files/.npmrc.ci
+        run: |
+          chmod +x deploy/build-artifact-s3-files.sh
+          RELEASE_VERSION="${{ steps.ver.outputs.release_version }}" \
+          OUT_FORMAT=tgz \
+          ./deploy/build-artifact-s3-files.sh
+          mv dist/release-s3-files.tgz release.tgz
+          sha256sum release.tgz > release.tgz.sha256
+
+      - name: Validate deploy configuration
+        env:
+          AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          PLANE_INSTANCE_ID: ${{ vars.PLANE_INSTANCE_ID }}
+        run: |
+          if [ -z "$AWS_ROLE" ]; then
+            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is not set."
+            exit 1
+          fi
+          if [ -z "$PLANE_INSTANCE_ID" ]; then
+            echo "::error::Repository variable PLANE_INSTANCE_ID is not set (same EC2 as control-plane)."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: s3-files-deploy-${{ github.run_id }}
+
+      - name: Resolve EC2 instances
+        id: ec2
+        env:
+          PLANE_INSTANCE_ID: ${{ vars.PLANE_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          IDS="${PLANE_INSTANCE_ID//[[:space:]]/}"
+          echo "instance_ids=$IDS" >> "$GITHUB_OUTPUT"
+          echo "Using PLANE_INSTANCE_ID: ${IDS//,/, }"
+
+      - name: Validate EC2 instance for SSM
+        env:
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          for IID in "${ID_ARR[@]}"; do
+            echo "===== Checking $IID ====="
+            INFO=$(aws ec2 describe-instances \
+              --instance-ids "$IID" \
+              --query 'Reservations[0].Instances[0].{State:State.Name,Region:Placement.AvailabilityZone,Name:Tags[?Key==`Name`].Value|[0]}' \
+              --output json 2>&1) || {
+              echo "::error::EC2 describe-instances failed for $IID. Instance may not exist in account/region $AWS_REGION (workflow uses us-east-1)."
+              echo "$INFO"
+              exit 1
+            }
+            STATE=$(echo "$INFO" | jq -r '.State')
+            AZ=$(echo "$INFO" | jq -r '.Region')
+            NAME=$(echo "$INFO" | jq -r '.Name // "—"')
+            echo "Name=$NAME AZ=$AZ State=$STATE"
+            if [ "$STATE" != "running" ]; then
+              echo "::error::Instance $IID is '$STATE', not running. Start it before deploy."
+              exit 1
+            fi
+            SSM_OUT=$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=$IID" \
+              --output json 2>&1) || {
+              echo "::error::ssm describe-instance-information failed for $IID. Ensure AWS_ROLE_TO_ASSUME allows ssm:DescribeInstanceInformation."
+              echo "$SSM_OUT"
+              exit 1
+            }
+            SSM=$(echo "$SSM_OUT" | jq -r '.InstanceInformationList[0].PingStatus // empty')
+            if [ -z "$SSM" ]; then
+              echo "::error::No SSM managed node record for $IID."
+              echo "API response: $SSM_OUT"
+              exit 1
+            fi
+            if [ "$SSM" = "ConnectionLost" ]; then
+              echo "::error::Instance $IID SSM PingStatus=ConnectionLost. Check amazon-ssm-agent on the host."
+              exit 1
+            fi
+            echo "SSM PingStatus: $SSM"
+          done
+
+      - name: Compute S3 prefix
+        id: s3
+        run: |
+          # Nested under control-plane/* so the existing instance profile
+          # (GetObject on .../control-plane/*) can download. Top-level s3-files/*
+          # is 403 HeadObject until that role is updated.
+          PREFIX="control-plane/${ENV_NAME}/s3-files/${{ steps.ver.outputs.release_version }}"
+          echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+          echo "S3 prefix: $PREFIX"
+
+      - name: Upload to S3
+        run: |
+          P="s3://$S3_BUCKET/${{ steps.s3.outputs.prefix }}"
+          aws s3 cp release.tgz "$P/release.tgz"
+          aws s3 cp release.tgz.sha256 "$P/release.tgz.sha256"
+          aws s3 cp .github/scripts/ecosystem.s3-files.config.cjs "$P/ecosystem.config.cjs"
+          aws s3 cp .github/scripts/deploy-linux-core.sh "$P/deploy-linux-core.sh"
+          aws s3 cp .github/scripts/deploy_ec2.sh "$P/deploy_ec2.sh"
+
+      - name: Deploy via SSM
+        id: deploy
+        env:
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.release_version }}
+          PIPELINE: github/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S3_PREFIX: ${{ steps.s3.outputs.prefix }}
+          S3_FILES_PORT: ${{ vars.S3_FILES_PORT }}
+        run: |
+          set -euo pipefail
+          S3_FILES_PORT="${S3_FILES_PORT:-8091}"
+          HEALTH_URL="http://127.0.0.1:${S3_FILES_PORT}/health"
+
+          SSM_COMMANDS=(
+            "set -euo pipefail"
+            "mkdir -p /opt/s3-files/releases /opt/s3-files/shared/logs"
+            "chown -R ec2-user:ec2-user /opt/s3-files"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz           /tmp/release.tgz"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/release.tgz.sha256    /tmp/release.tgz.sha256"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/ecosystem.config.cjs  /tmp/ecosystem.config.cjs"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/deploy-linux-core.sh /tmp/deploy-linux-core.sh"
+            "aws s3 cp s3://$S3_BUCKET/$S3_PREFIX/deploy_ec2.sh         /tmp/deploy_ec2.sh"
+            "chmod +x /tmp/deploy_ec2.sh /tmp/deploy-linux-core.sh"
+            "runuser -l ec2-user -c 'bash -lc \"
+              APP_NAME=infra-s3-files \
+              INSTALL_ROOT=/opt/s3-files \
+              SERVICE_DIR=s3-files \
+              RELEASE_VERSION=$RELEASE_VERSION \
+              TARBALL_PATH=/tmp/release.tgz \
+              TARBALL_SHA=/tmp/release.tgz.sha256 \
+              ECOSYSTEM=/tmp/ecosystem.config.cjs \
+              KEEP_RELEASES=10 \
+              HEALTH_URL=$HEALTH_URL \
+              PIPELINE=$PIPELINE \
+              bash /tmp/deploy_ec2.sh
+            \"'"
+            "rm -f /tmp/release.tgz /tmp/release.tgz.sha256 /tmp/ecosystem.config.cjs /tmp/deploy-linux-core.sh /tmp/deploy_ec2.sh || true"
+            "echo Current: \$(readlink -f /opt/s3-files/current 2>/dev/null || echo N/A)"
+            "runuser -l ec2-user -c 'pm2 ls || true'"
+          )
+
+          COMMANDS_JSON=$(printf '%s\n' "${SSM_COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${ID_ARR[@]}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy s3-files $RELEASE_VERSION" \
+            --timeout-seconds 900 \
+            --max-concurrency "1" \
+            --max-errors "0" \
+            --parameters "$COMMANDS_JSON" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM CommandId: $COMMAND_ID (${#ID_ARR[@]} instance(s))"
+
+      - name: Wait for SSM deploy and show output
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+          INSTANCE_IDS: ${{ steps.ec2.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra ID_ARR <<< "${INSTANCE_IDS//[[:space:]]/}"
+          FAIL=0
+
+          for IID in "${ID_ARR[@]}"; do
+            echo "===== $IID ====="
+            set +e
+            aws ssm wait command-executed \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$IID"
+            set -e
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$IID" \
+              --output json)
+
+            STATUS=$(echo "$RESULT" | jq -r '.Status')
+            echo "Status: $STATUS"
+            echo "----- STDOUT -----"
+            echo "$RESULT" | jq -r '.StandardOutputContent'
+            echo "----- STDERR -----"
+            echo "$RESULT" | jq -r '.StandardErrorContent'
+            if [ "$STATUS" != "Success" ]; then
+              FAIL=1
+            fi
+          done
+
+          if [ "$FAIL" -ne 0 ]; then
+            exit 1
+          fi

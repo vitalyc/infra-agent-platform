@@ -1,5 +1,5 @@
 /**
- * Runs in the interactive user session (Startup / Scheduled Task / manual).
+ * Runs in the interactive user session (All Users Startup / manual).
  * Polls agent-service for pending package-command approvals and opens a single
  * app-window (Edge or Chrome --app=...) so the operator sees a popup without
  * typing a URL.
@@ -23,63 +23,29 @@
  *   INFRA_AGENT_UI_RAISE_AFTER_SPAWN_MS  default 900 — delay before first raise after spawning Edge/Chrome (window title may not exist immediately)
  *
  * On Windows, Edge/Chrome often exit the spawned child while the real app window
- * keeps running in another process. The launcher then probes running msedge.exe /
- * chrome.exe command lines for this UI URL so we do not stack duplicate --app windows.
+ * keeps running in another process. The launcher then matches the visible window
+ * title (INFRA_AGENT_UI_WINDOW_TITLE_MATCH) so we do not stack duplicate --app windows.
  *
  * If INFRA_AGENT_UI_BEARER_TOKEN is not set, tries to read AGENT_UI_BEARER_TOKEN from:
  *   agent-ui/.env then ../../agent-service/.env (repo layout).
  *
  * PowerShell: use $env:INFRA_AGENT_UI_BEARER_TOKEN = 'your-token' — CMD-style `set A=B` does not set process env for Node.
  */
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bootstrapLauncherEnv } from "./env-bootstrap.mjs";
+import { bindLauncherPidFile } from "./pid-file.mjs";
+import { claimSingleInstance } from "./single-instance.mjs";
 
 const launcherDir = path.dirname(fileURLToPath(import.meta.url));
 
-function readDotEnvKey(filePath, key) {
-  try {
-    if (!fs.existsSync(filePath)) return "";
-    const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
-    for (let line of lines) {
-      const hash = line.indexOf("#");
-      if (hash >= 0) line = line.slice(0, hash);
-      line = line.trim();
-      if (!line) continue;
-      const eq = line.indexOf("=");
-      if (eq <= 0) continue;
-      const k = line.slice(0, eq).trim();
-      if (k !== key) continue;
-      let v = line.slice(eq + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      return v;
-    }
-  } catch {
-    return "";
-  }
-  return "";
-}
-
-function bootstrapBearerFromEnvFiles() {
-  if (String(process.env.INFRA_AGENT_UI_BEARER_TOKEN || "").trim()) return;
-  const agentUiEnv = path.join(launcherDir, "..", ".env");
-  const repoRoot = path.resolve(launcherDir, "..", "..");
-  const agentServiceEnv = path.join(repoRoot, "agent-service", ".env");
-  for (const p of [agentUiEnv, agentServiceEnv]) {
-    const t = readDotEnvKey(p, "AGENT_UI_BEARER_TOKEN") || readDotEnvKey(p, "INFRA_AGENT_UI_BEARER_TOKEN");
-    if (t) {
-      process.env.INFRA_AGENT_UI_BEARER_TOKEN = t;
-      // eslint-disable-next-line no-console
-      console.log("[agent-ui-launcher] using bearer from", p);
-      return;
-    }
-  }
-}
-
-bootstrapBearerFromEnvFiles();
+await claimSingleInstance("infra-agent-ui-poll-open");
+bindLauncherPidFile("poll-open.pid");
+bootstrapLauncherEnv();
 
 const base = (process.env.INFRA_AGENT_SERVICE_URL || "http://127.0.0.1:42873").replace(/\/+$/, "");
 const token = String(process.env.INFRA_AGENT_UI_BEARER_TOKEN || "").trim();
@@ -105,14 +71,6 @@ function isPidAlive(pid) {
   }
 }
 
-/** Substring expected in msedge.exe / chrome.exe --app=… command line for this UI. */
-function commandLineNeedleForUi() {
-  const u = new URL(uiPage);
-  const path = u.pathname.replace(/\/+$/, "") || "/";
-  const p = u.port || (u.protocol === "https:" ? "443" : "80");
-  return `${u.hostname}:${p}${path}`.toLowerCase();
-}
-
 let extPidProbeCache = { at: 0, pid: null };
 const extPidProbeTtlMs = Math.max(1500, Number(process.env.INFRA_AGENT_UI_EXT_PID_PROBE_MS || 5000));
 const windowTitleMatch = String(process.env.INFRA_AGENT_UI_WINDOW_TITLE_MATCH || "infra-agent-ui").trim() || "infra-agent-ui";
@@ -123,38 +81,126 @@ const uiRefocusMs = Math.max(2000, Number(process.env.INFRA_AGENT_UI_REFOCUS_MS 
 const uiRaiseAfterSpawnMs = Math.max(200, Number(process.env.INFRA_AGENT_UI_RAISE_AFTER_SPAWN_MS || 900));
 
 let lastUiRaiseAt = 0;
+/** True after we asked PowerShell to raise/TOPMOST; only then do we spawn a release script. */
+let uiAttentionHeld = false;
 /** True while GET /v1/ui/pending-actions reports queue_snoozed_until (operator chose postpone entire queue). */
 let lastQueueSnoozeActive = false;
-
-/** @returns {number | null} */
-function findPidByCommandLineNeedle(needle) {
-  for (const procName of ["msedge.exe", "chrome.exe"]) {
-    const esc = procName.replace(/'/g, "''");
-    const ps = [
-      "$n = '" + needle + "'",
-      "$p = Get-CimInstance Win32_Process -Filter \"Name='" + esc + "'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($n) } | Select-Object -First 1 -ExpandProperty ProcessId",
-      "if ($p) { [Console]::Out.Write([string]$p) }",
-    ].join("; ");
-    try {
-      const out = execFileSync(powershellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], {
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 12_000,
-        maxBuffer: 256 * 1024,
-      }).trim();
-      const pid = parseInt(out, 10);
-      if (Number.isFinite(pid) && pid > 0) return pid;
-    } catch {
-      /* ignore */
-    }
-  }
-  return null;
-}
 
 function powershellExe() {
   return process.env.SystemRoot
     ? `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
     : "powershell.exe";
+}
+
+function launcherLog(msg) {
+  const line = `[win32-ui] ${new Date().toISOString()} ${msg}`;
+  // eslint-disable-next-line no-console
+  console.log(line);
+  const logFile =
+    process.env.INFRA_AGENT_UI_LOG_FILE || "C:\\infra-agent\\shared\\logs\\agent-ui-launcher.log";
+  try {
+    fs.appendFileSync(logFile, `${line}\n`);
+  } catch {
+    /* log dir may not exist in repo-dev */
+  }
+}
+
+function killProcessTree(pid) {
+  if (!pid || process.platform !== "win32") return;
+  try {
+    const child = spawn(
+      `${process.env.SystemRoot || "C:\\Windows"}\\System32\\taskkill.exe`,
+      ["/T", "/F", "/PID", String(pid)],
+      { windowsHide: true, stdio: "ignore" },
+    );
+    child.unref();
+  } catch {
+    /* ignore */
+  }
+}
+
+let raiseInFlightPid = null;
+
+function spawnPowershell(args, timeoutMs, label) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(powershellExe(), args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err) {
+      launcherLog(`${label} spawn-error ${err && err.message ? err.message : err}`);
+      resolve(null);
+      return;
+    }
+    const pid = child.pid;
+    launcherLog(`${label} spawn pid=${pid} timeoutMs=${timeoutMs}`);
+    let stdout = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      launcherLog(`${label} timeout pid=${pid}`);
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+      killProcessTree(pid);
+    }, timeoutMs);
+    child.stdout.on("data", (buf) => {
+      stdout += buf.toString("utf8");
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      launcherLog(`${label} error pid=${pid} ${err && err.message ? err.message : err}`);
+      resolve(null);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      launcherLog(`${label} close pid=${pid} code=${code} timedOut=${timedOut}`);
+      if (timedOut) return resolve(null);
+      resolve(String(stdout || "").trim());
+    });
+  });
+}
+
+function execPowershellEncoded(scriptBody) {
+  if (process.platform !== "win32" || !scriptBody) return;
+  if (raiseInFlightPid) {
+    launcherLog(`skip raise in-flight pid=${raiseInFlightPid}`);
+    return;
+  }
+  const b64 = Buffer.from(scriptBody, "utf16le").toString("base64");
+  let child;
+  try {
+    child = spawn(
+      powershellExe(),
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-EncodedCommand", b64],
+      { windowsHide: true, stdio: "ignore" },
+    );
+  } catch (err) {
+    launcherLog(`raise spawn-error ${err && err.message ? err.message : err}`);
+    return;
+  }
+  raiseInFlightPid = child.pid;
+  launcherLog(`raise spawn pid=${child.pid}`);
+  const timer = setTimeout(() => {
+    launcherLog(`raise timeout pid=${child.pid}`);
+    try {
+      child.kill();
+    } catch {
+      /* ignore */
+    }
+    killProcessTree(child.pid);
+  }, 8_000);
+  child.on("close", (code) => {
+    clearTimeout(timer);
+    launcherLog(`raise close pid=${child.pid} code=${code}`);
+    raiseInFlightPid = null;
+  });
+  child.on("error", (err) => {
+    clearTimeout(timer);
+    launcherLog(`raise error ${err && err.message ? err.message : err}`);
+    raiseInFlightPid = null;
+  });
 }
 
 function buildRaiseWindowPowershell({ topmost, releaseOnly }) {
@@ -199,17 +245,6 @@ function buildRaiseWindowPowershell({ topmost, releaseOnly }) {
   ].join("\r\n");
 }
 
-function execPowershellEncoded(scriptBody) {
-  if (process.platform !== "win32" || !scriptBody) return;
-  const b64 = Buffer.from(scriptBody, "utf16le").toString("base64");
-  execFile(
-    powershellExe(),
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-EncodedCommand", b64],
-    { windowsHide: true, timeout: 20_000 },
-    () => {},
-  );
-}
-
 /** Restore + foreground (+ optional TOPMOST) the agent UI browser window (match INFRA_AGENT_UI_WINDOW_TITLE_MATCH). */
 function maybeRequestUiAttention(opts) {
   if (!uiRaiseEnabled || process.platform !== "win32") return;
@@ -218,57 +253,61 @@ function maybeRequestUiAttention(opts) {
   const now = Date.now();
   if (!force && now - lastUiRaiseAt < uiRefocusMs) return;
   lastUiRaiseAt = now;
+  uiAttentionHeld = true;
   execPowershellEncoded(buildRaiseWindowPowershell({ topmost: uiTopmost, releaseOnly: false }));
 }
 
 function releaseAgentUiTopmost() {
   if (process.platform !== "win32") return;
+  if (!uiAttentionHeld) return;
+  uiAttentionHeld = false;
   execPowershellEncoded(buildRaiseWindowPowershell({ topmost: false, releaseOnly: true }));
 }
 
 /** Edge often omits --app URL from utility processes; match visible window title. */
-function findPidByWindowTitleMatch() {
-  const sub = windowTitleMatch.replace(/'/g, "''");
-  const ps = [
-    "$sub = '" + sub + "'",
-    "$p = Get-Process msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($sub.ToLower()) } | Select-Object -First 1 -ExpandProperty Id",
-    "if ($p) { [Console]::Out.Write([string]$p) }",
-  ].join("; ");
+let titleProbeInFlight = false;
+async function findPidByWindowTitleMatch() {
+  if (titleProbeInFlight) return null;
+  titleProbeInFlight = true;
   try {
-    const out = execFileSync(powershellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 8000,
-      maxBuffer: 256 * 1024,
-    }).trim();
-    const pid = parseInt(out, 10);
+    const sub = windowTitleMatch.replace(/'/g, "''");
+    const ps = [
+      "$sub = '" + sub + "'",
+      "$p = Get-Process msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($sub.ToLower()) } | Select-Object -First 1 -ExpandProperty Id",
+      "if ($p) { [Console]::Out.Write([string]$p) }",
+    ].join("; ");
+    const out = await spawnPowershell(
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+      3_000,
+      "title-probe",
+    );
+    const pid = parseInt(out || "", 10);
     if (Number.isFinite(pid) && pid > 0) return pid;
   } catch {
     /* ignore */
+  } finally {
+    titleProbeInFlight = false;
   }
   return null;
 }
 
-/** @returns {number | null} */
-function findBrowserPidHostingOurUi() {
+/** @returns {Promise<number | null>} */
+async function findBrowserPidHostingOurUi() {
   if (process.platform !== "win32") return null;
+  if (extPidProbeCache.pid && isPidAlive(extPidProbeCache.pid)) return extPidProbeCache.pid;
   const now = Date.now();
-  if (now - extPidProbeCache.at < extPidProbeTtlMs && extPidProbeCache.pid && isPidAlive(extPidProbeCache.pid)) {
-    return extPidProbeCache.pid;
-  }
-  const needle = commandLineNeedleForUi().replace(/'/g, "''");
-  let found = findPidByCommandLineNeedle(needle);
-  if (!found) found = findPidByWindowTitleMatch();
+  if (now - extPidProbeCache.at < extPidProbeTtlMs) return extPidProbeCache.pid;
+  const found = await findPidByWindowTitleMatch();
   extPidProbeCache = { at: now, pid: found };
   return found;
 }
 
-function shouldSkipOpenBecauseUiAlreadyVisible(key) {
+async function shouldSkipOpenBecauseUiAlreadyVisible(key) {
   if (!key) return true;
 
   if (browserUi.forKey === key && browserUi.pid && isPidAlive(browserUi.pid)) return true;
 
-  const ext = findBrowserPidHostingOurUi();
+  const ext = await findBrowserPidHostingOurUi();
   if (ext && isPidAlive(ext)) {
     browserUi = { pid: ext, forKey: key, child: null };
     return true;
@@ -375,10 +414,10 @@ function logErr(msg) {
   }
 }
 
-function openAppWindowForKey(key) {
+async function openAppWindowForKey(key) {
   if (!key) return false;
   if (Date.now() < spawnBackoffUntil) return false;
-  if (shouldSkipOpenBecauseUiAlreadyVisible(key)) {
+  if (await shouldSkipOpenBecauseUiAlreadyVisible(key)) {
     logSkipDuplicate();
     return false;
   }
@@ -409,7 +448,10 @@ function openAppWindowForKey(key) {
   return true;
 }
 
+let tickInFlight = false;
 async function tick() {
+  if (tickInFlight) return;
+  tickInFlight = true;
   try {
     const data = await fetchJson(`${base}/v1/ui/pending-actions`);
     const key = pendingKeyFromApiResponse(data);
@@ -422,6 +464,7 @@ async function tick() {
       extPidProbeCache = { at: 0, pid: null };
       browserUi = { pid: null, forKey: "", child: null };
       lastUiRaiseAt = 0;
+      // Only when we previously raised the window — not every 2s idle poll (that was ~80% CPU after logon).
       releaseAgentUiTopmost();
       return;
     }
@@ -442,14 +485,14 @@ async function tick() {
       lastPendingKey = key;
       spawnBackoffUntil = 0;
       lastUiRaiseAt = 0;
-      const opened = openAppWindowForKey(key);
+      const opened = await openAppWindowForKey(key);
       if (!opened) maybeRequestUiAttention({ force: true });
       return;
     }
 
     // Same pending set: open again only when no Edge/Chrome --app= window is already running for this URL
     // (tracked child PID is unreliable on Windows because the launcher process often exits early).
-    openAppWindowForKey(key);
+    await openAppWindowForKey(key);
     maybeRequestUiAttention({});
   } catch (e) {
     let msg = e && e.message ? e.message : String(e);
@@ -459,6 +502,8 @@ async function tick() {
         (e && e.body ? " body=" + String(e.body).slice(0, 200) : "");
     }
     logErr(msg);
+  } finally {
+    tickInFlight = false;
   }
 }
 

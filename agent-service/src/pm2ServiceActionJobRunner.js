@@ -1,5 +1,5 @@
 const { spawn } = require("child_process");
-const { resolvePm2Cmd, buildPm2Env } = require("./pm2Client");
+const { resolvePm2Cmd, buildPm2SpawnOpts } = require("./pm2Client");
 
 async function postJson(requestJson, url, token, body, timeoutMs) {
   return requestJson("POST", url, token, body, timeoutMs);
@@ -58,10 +58,7 @@ async function runPm2ServiceActionJob(opts) {
   }
 
   const exitCode = await new Promise((resolve) => {
-    const child = spawn(pm2Cmd, pm2Args, {
-      env: buildPm2Env(),
-      windowsHide: true,
-    });
+    const child = spawn(pm2Cmd, pm2Args, buildPm2SpawnOpts());
     pushLog("stdout", `[agent] pm2 ${pm2Args.join(" ")} pid=${child.pid || "?"}\n`).catch(() => {});
 
     const killTimer = setTimeout(() => {
@@ -93,7 +90,7 @@ async function runPm2ServiceActionJob(opts) {
   let saveCode = 0;
   if (exitCode === 0) {
     saveCode = await new Promise((resolve) => {
-      const child = spawn(pm2Cmd, ["save"], { env: buildPm2Env(), windowsHide: true });
+      const child = spawn(pm2Cmd, ["save"], buildPm2SpawnOpts());
       child.on("error", () => resolve(1));
       child.on("close", (code) => resolve(code == null ? 1 : code));
     });

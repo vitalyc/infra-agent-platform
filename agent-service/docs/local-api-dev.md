@@ -1,6 +1,8 @@
 # agent-service: local API (dev)
 
-The `agent-service` exposes a loopback-only HTTP API for applications.
+Loopback HTTP API for applications. System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Heartbeat fields: [`heartbeat-payload.md`](heartbeat-payload.md).
+
+`AGENT_LOCAL_TOKEN` in `.env.example` is **not read** by `src/config.js`; `/v1/app/*` has no bearer check.
 
 ## Required environment
 
@@ -19,6 +21,8 @@ Optional:
 - `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` (must match `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` on control-plane for enroll)
 - `CONTROL_PLANE_TIMEOUT_MS` (default `3000`)
 - `CONTROL_PLANE_PUSH_MS` (default `5000`)
+- `WINDOWS_PROBE_MIN_INTERVAL_MS` (default `300000`) — Windows-only. Injecto facts and disk volumes are cached this long.
+- `WINDOWS_PROBE_DEBUG` (`1`/`true`) — log every Windows child spawn (`tasklist`, `fsutil`, `reg`, `nvidia-smi`). PowerShell spawns, timeouts, and `powershell.exe` counts are **always** logged as `[win32]` in the agent PM2 out log.
 - `AGENT_ID` (default host name)
 - `PROCESS_DISCOVERY_ENABLED` (`true/false`, default `false`)
 - `PROCESS_DISCOVERY_CONFIG` (path to JSON rules file)
@@ -76,7 +80,7 @@ With `CONTROL_PLANE_BASE_URL` configured, `agent-service` will:
 - enroll to control-plane
 - push service inventory snapshots periodically
 
-Log upload to S3 is implemented when `LOG_UPLOAD_S3_BUCKET` is configured. Job execution remains out of scope for this MVP.
+Log upload to S3 is implemented when `LOG_UPLOAD_S3_BUCKET` is configured. Jobs are in scope: see [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 
 ## Process discovery rules (optional)
 

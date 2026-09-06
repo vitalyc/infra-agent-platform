@@ -12,28 +12,6 @@ const HOSTS_SEED_PRESETS = {
     expandedRow: { defaultTab: "services" },
     readOnly: true,
   },
-  "renderbox-nodes": {
-    id: "renderbox-nodes",
-    title: "RenderBox Nodes",
-    ownerUserId: "system",
-    pageType: "hosts",
-    filters: { products: ["renderbox"] },
-    columns: ["status", "hostName", "os", "cpu", "mem", "gpu", "services", "lastSeen"],
-    sorting: [{ id: "hostName", desc: false }],
-    expandedRow: { defaultTab: "services" },
-    readOnly: true,
-  },
-  "bb-machines": {
-    id: "bb-machines",
-    title: "BB Machines",
-    ownerUserId: "system",
-    pageType: "hosts",
-    filters: { products: ["renderbox", "highlights"], hostTypes: ["injecto"] },
-    columns: ["status", "hostName", "gpu", "injectoVer", "mediaLook", "blfishMode", "nvidiaCount", "services", "alerts", "lastSeen"],
-    sorting: [{ id: "hostName", desc: false }],
-    expandedRow: { defaultTab: "services" },
-    readOnly: true,
-  },
 };
 
 const HOSTS_COLUMN_IDS = [
@@ -60,6 +38,12 @@ const HOSTS_COLUMN_IDS = [
   "metricsAt",
   "hostTags",
   "tagName",
+  "injectoVer",
+  "mediaLook",
+  "mlPlugin",
+  "blfishMode",
+  "blfishDriver",
+  "nvidiaCount",
 ];
 
 function slugifyViewTitle(title) {
@@ -152,6 +136,11 @@ const SERVICES_COLUMN_IDS = [
   "uptime",
   "cpu",
   "mem",
+  "httpRpm",
+  "httpP95",
+  "heapPct",
+  "heapMb",
+  "loopP95",
   "logs",
   "links",
   "install",
@@ -180,6 +169,30 @@ function seedPresetsForPageType(pageType) {
 
 function isReadOnlySeed(pageType, viewId) {
   return Boolean(seedPresetsForPageType(pageType)[String(viewId || "")]);
+}
+
+function findSavedView(views, ownerUserId, viewId, pageType) {
+  const uid = String(ownerUserId || "");
+  const id = String(viewId || "");
+  const pt = pageType != null && pageType !== "" ? String(pageType) : null;
+  return (
+    views.find((v) => {
+      if (!v || v.id !== id || v.ownerUserId !== uid) return false;
+      if (pt != null && v.pageType !== pt) return false;
+      return true;
+    }) || null
+  );
+}
+
+function findSavedViewIndex(views, ownerUserId, viewId, pageType) {
+  const uid = String(ownerUserId || "");
+  const id = String(viewId || "");
+  const pt = pageType != null && pageType !== "" ? String(pageType) : null;
+  return views.findIndex((v) => {
+    if (!v || v.id !== id || v.ownerUserId !== uid) return false;
+    if (pt != null && v.pageType !== pt) return false;
+    return true;
+  });
 }
 
 function normalizeServicesViewPayload(payload, ownerUserId, existing) {
@@ -218,6 +231,8 @@ module.exports = {
   slugifyViewTitle,
   seedPresetsForPageType,
   isReadOnlySeed,
+  findSavedView,
+  findSavedViewIndex,
   normalizeHostsViewPayload,
   normalizeServicesViewPayload,
 };

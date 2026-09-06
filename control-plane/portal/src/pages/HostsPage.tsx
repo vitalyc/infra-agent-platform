@@ -43,6 +43,7 @@ import {
 import { ActionMenu, type ActionMenuItem } from "../components/ActionMenu";
 import { EnvChip } from "../components/EnvChip";
 import { ExpandedHostPanel } from "../components/ExpandedHostPanel";
+import { InvalidateSelectedHostsButton } from "../components/InvalidateHostButton";
 import { PackageJobModal } from "../components/PackageJobModal";
 
 import {
@@ -697,6 +698,21 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     });
   }, []);
 
+  const handleHostsInvalidated = useCallback((agentIds: string[]) => {
+    const gone = new Set(agentIds);
+    setHosts((prev) => prev.filter((h) => !gone.has(h.agent_id)));
+    setExpandedIds((prev) => {
+      const n = new Set(prev);
+      for (const id of gone) n.delete(id);
+      return n;
+    });
+    setRowSelection((prev) => {
+      const n = new Set(prev);
+      for (const id of gone) n.delete(id);
+      return n;
+    });
+  }, []);
+
   const columns = useMemo(
     () => [
       columnHelper.display({ id: "select", header: () => null, cell: () => null }),
@@ -988,7 +1004,15 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
           </button>
 
-
+          <InvalidateSelectedHostsButton
+            hosts={filteredHosts
+              .filter((h) => rowSelection.has(h.agent_id))
+              .map((h) => ({
+                agentId: h.agent_id,
+                displayName: h.display_hostname || h.agent_id,
+              }))}
+            onInvalidated={handleHostsInvalidated}
+          />
 
           <button type="button" className={btnGhostClassName()} onClick={() => setShowColumns(true)}>
 
@@ -1154,7 +1178,13 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                           return (
 
-                            <TableTd key={cell.id} className="w-10 pl-3 pr-2 py-2.5">
+                            <TableTd
+                              key={cell.id}
+                              className={cn(
+                                "w-10 pl-3 pr-2 py-2.5",
+                                isOpen && "border-l-2 border-l-primary",
+                              )}
+                            >
 
                               <input
 
@@ -1217,7 +1247,7 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
                       <tr key={`${row.id}-expanded`}>
 
-                        <td colSpan={row.getVisibleCells().length} className="p-0">
+                        <td colSpan={row.getVisibleCells().length} className="p-0 border-l-2 border-l-primary">
 
                           <ExpandedHostPanel
 

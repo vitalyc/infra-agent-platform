@@ -1,6 +1,6 @@
 # agent-service heartbeat payload
 
-This document describes the JSON body that `agent-service` sends to control-plane on each inventory push:
+JSON body `agent-service` sends on each inventory push. System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Store: [`control-plane/docs/data-model.md`](../../control-plane/docs/data-model.md).
 
 `POST {CONTROL_PLANE_BASE_URL}/api/v1/agents/{agent_id}/heartbeat`
 

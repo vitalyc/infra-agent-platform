@@ -1,13 +1,15 @@
 {
   "name": "control-plane",
-  "version": "2.0.0",
+  "version": "2.1.2",
   "private": true,
   "description": "Minimal control-plane MVP for agent enroll + heartbeat inventory.",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "dev": "node --watch --watch-preserve-output src/server.js",
     "build:portal": "npm run build --prefix portal",
     "build:product:hbs-hosts": "npm run build --prefix products/hbs-hosts",
+    "build:product:s3-files": "node scripts/copy-s3-files-wc.js",
     "dev:portal": "npm run dev --prefix portal",
     "dev:product:hbs-hosts": "npm run dev --prefix products/hbs-hosts"
   },

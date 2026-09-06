@@ -8,50 +8,11 @@
  *   INFRA_AGENT_SESSION_POLL_MS  default 2000
  */
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const launcherDir = path.dirname(fileURLToPath(import.meta.url));
-
-function readDotEnvKey(filePath, key) {
-  try {
-    if (!fs.existsSync(filePath)) return "";
-    const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
-    for (let line of lines) {
-      const hash = line.indexOf("#");
-      if (hash >= 0) line = line.slice(0, hash);
-      line = line.trim();
-      if (!line) continue;
-      const eq = line.indexOf("=");
-      if (eq <= 0) continue;
-      const k = line.slice(0, eq).trim();
-      if (k !== key) continue;
-      let v = line.slice(eq + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      return v;
-    }
-  } catch {
-    return "";
-  }
-  return "";
-}
-
-function bootstrapBearer() {
-  if (String(process.env.INFRA_AGENT_UI_BEARER_TOKEN || "").trim()) return;
-  const agentUiEnv = path.join(launcherDir, "..", ".env");
-  const repoRoot = path.resolve(launcherDir, "..", "..");
-  const agentServiceEnv = path.join(repoRoot, "agent-service", ".env");
-  for (const p of [agentUiEnv, agentServiceEnv]) {
-    const t = readDotEnvKey(p, "AGENT_UI_BEARER_TOKEN") || readDotEnvKey(p, "INFRA_AGENT_UI_BEARER_TOKEN");
-    if (t) {
-      process.env.INFRA_AGENT_UI_BEARER_TOKEN = t;
-      return;
-    }
-  }
-}
+import { bootstrapLauncherEnv } from "./env-bootstrap.mjs";
+import { bindLauncherPidFile } from "./pid-file.mjs";
+import { claimSingleInstance } from "./single-instance.mjs";
 
 function requestJson(method, urlString, bearer, body) {
   const u = new URL(urlString);
@@ -101,9 +62,9 @@ function requestJson(method, urlString, bearer, body) {
 function hivePath(hive) {
   const h = String(hive || "hkcu_injecto");
   if (h === "hkcu_injecto_bf" || h === "medialooks_bf") {
-    return "HKCU:\\Software\\Medialooks\\MFormats\\MFRenderer\\BF";
+    return "HKCU\\Software\\Medialooks\\MFormats\\MFRenderer\\BF";
   }
-  return "HKCU:\\Software\\Injecto";
+  return "HKCU\\Software\\Injecto";
 }
 
 function applyRegistrySet(task) {
@@ -112,34 +73,26 @@ function applyRegistrySet(task) {
   const applied = {};
   const injectoKeys = new Set(["UseBFFifo", "BFOutputBuffers", "MLInputBuffers2", "EnableAIKeying", "Preset", "PresetType"]);
   const medialooksKeys = new Set(["renderer_mode", "input.buffers", "output.buffers"]);
+  const regExe = `${process.env.SystemRoot || process.env.WINDIR || "C:\\Windows"}\\System32\\reg.exe`;
 
   for (const [name, raw] of Object.entries(values)) {
     let regPath = hivePath(hive);
     if (hive === "hkcu_injecto_bf") {
-      if (injectoKeys.has(name)) regPath = "HKCU:\\Software\\Injecto";
-      else if (medialooksKeys.has(name)) regPath = "HKCU:\\Software\\Medialooks\\MFormats\\MFRenderer\\BF";
+      if (injectoKeys.has(name)) regPath = "HKCU\\Software\\Injecto";
+      else if (medialooksKeys.has(name)) regPath = "HKCU\\Software\\Medialooks\\MFormats\\MFRenderer\\BF";
     }
-    const safeName = String(name).replace(/'/g, "''");
-    const safePath = String(regPath).replace(/'/g, "''");
-    let type = "String";
-    let valueExpr;
+    let type = "REG_SZ";
+    let data;
     if (typeof raw === "number" && Number.isInteger(raw)) {
-      type = "DWord";
-      valueExpr = String(raw);
+      type = "REG_DWORD";
+      data = String(raw);
     } else if (typeof raw === "boolean") {
-      type = "DWord";
-      valueExpr = raw ? "1" : "0";
+      type = "REG_DWORD";
+      data = raw ? "1" : "0";
     } else {
-      valueExpr = `'${String(raw).replace(/'/g, "''")}'`;
+      data = String(raw);
     }
-    const script = `
-$ErrorActionPreference = 'Stop'
-if (-not (Test-Path -LiteralPath '${safePath}')) {
-  New-Item -Path '${safePath}' -Force | Out-Null
-}
-New-ItemProperty -LiteralPath '${safePath}' -Name '${safeName}' -Value ${valueExpr} -PropertyType ${type} -Force | Out-Null
-`.trim();
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+    execFileSync(regExe, ["add", regPath, "/v", String(name), "/t", type, "/d", data, "/f"], {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -186,7 +139,9 @@ async function tick(baseUrl, bearer) {
 }
 
 async function main() {
-  bootstrapBearer();
+  await claimSingleInstance("infra-agent-ui-session-tasks");
+  bindLauncherPidFile("session-tasks.pid");
+  bootstrapLauncherEnv();
   const baseUrl = String(process.env.INFRA_AGENT_SERVICE_URL || "http://127.0.0.1:42873").replace(/\/+$/, "");
   const bearer = String(process.env.INFRA_AGENT_UI_BEARER_TOKEN || "").trim();
   const pollMs = Math.max(500, Number(process.env.INFRA_AGENT_SESSION_POLL_MS || 2000));

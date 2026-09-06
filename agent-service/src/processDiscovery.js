@@ -1,10 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
-const { buildDiscovery, alignDiscoveryTags } = require("./discoveryMeta");
-
-const execFileAsync = promisify(execFile);
+const { buildDiscovery, alignDiscoveryTags, resolveRecordSource, inventoryKey } = require("./discoveryMeta");
+const { readTasklistRows } = require("./win32Tasklist");
 
 function normalizeLogTargets(logTargets) {
   if (!Array.isArray(logTargets)) return [];
@@ -68,20 +65,34 @@ function normalizeProcessRow(row) {
     pid: Number(row.ProcessId || row.processId || row.pid || 0),
     name: String(row.Name || row.name || "").trim(),
     executablePath: String(row.ExecutablePath || row.executablePath || "").trim(),
+    commandLine: String(row.CommandLine || row.commandLine || "").trim(),
   };
 }
 
 async function listProcessesWindows() {
-  const script = "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath | ConvertTo-Json -Compress";
-  const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
-    windowsHide: true,
-    maxBuffer: 20 * 1024 * 1024,
-  });
-  const trimmed = String(stdout || "").trim();
-  if (!trimmed) return [];
-  const parsed = JSON.parse(trimmed);
-  const rows = Array.isArray(parsed) ? parsed : [parsed];
-  return rows.map(normalizeProcessRow).filter((x) => x.pid > 0);
+  const rows = await readTasklistRows();
+  return rows
+    .map((row) =>
+      normalizeProcessRow({
+        ProcessId: row.pid,
+        Name: row.name,
+        ExecutablePath: "",
+        CommandLine: "",
+      }),
+    )
+    .filter((x) => x.pid > 0);
+}
+
+/** True when this OS process is the agent itself (must never become a scan inventory row). */
+function isAgentSelfProcess(proc, agentPid = process.pid) {
+  if (!proc) return false;
+  if (Number(proc.pid) === Number(agentPid)) return true;
+  const cmd = String(proc.commandLine || "").toLowerCase();
+  if (!cmd) return false;
+  if (cmd.includes("infra-agent-service")) return true;
+  // Windows install layout / release paths for this agent.
+  if (cmd.includes("\\infra-agent\\") || cmd.includes("/infra-agent/")) return true;
+  return false;
 }
 
 function normalizeDebugLevel(value) {
@@ -92,11 +103,19 @@ function normalizeDebugLevel(value) {
   return "basic";
 }
 
+/** Exact match, or simple `*` glob (e.g. `augment*.exe`). Pattern is already lowercased. */
+function processNameMatches(procName, pattern) {
+  if (!pattern) return true;
+  if (!pattern.includes("*")) return procName === pattern;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(procName);
+}
+
 function evaluateRule(proc, rule) {
   const reasons = [];
   const procName = String(proc.name || "").toLowerCase();
   const exe = String(proc.executablePath || "").toLowerCase();
-  if (rule.match.process_name && procName !== rule.match.process_name) {
+  if (rule.match.process_name && !processNameMatches(procName, rule.match.process_name)) {
     reasons.push(`process_name_mismatch expected="${rule.match.process_name}" actual="${procName}"`);
   }
   if (rule.match.executable_path_contains && !exe.includes(rule.match.executable_path_contains)) {
@@ -173,19 +192,43 @@ class ProcessDiscoveryMonitor {
     }
     const nowIso = new Date().toISOString();
     const currentlyManaged = new Map();
+    const snapshot = this.store.getInventorySnapshot(Date.now());
+    // PIDs already claimed by pm2 / app_register (or another scan key) must not
+    // get a second inventory row from process discovery.
+    const claimedPids = new Map();
+    for (const rec of snapshot) {
+      if (rec.pid == null || !(Number(rec.pid) > 0)) continue;
+      const source = resolveRecordSource(rec);
+      const entry = {
+        key: inventoryKey(rec.service_type, rec.instance_key),
+        source,
+      };
+      const prev = claimedPids.get(rec.pid);
+      if (!prev || (prev.source === "process_scan" && source !== "process_scan")) {
+        claimedPids.set(rec.pid, entry);
+      }
+    }
 
     for (const rule of this.rules) {
       const candidates = rule.match.process_name
-        ? procs.filter((p) => String(p.name || "").toLowerCase() === rule.match.process_name)
+        ? procs.filter((p) => processNameMatches(String(p.name || "").toLowerCase(), rule.match.process_name))
         : procs;
       const matches = [];
       const rejected = [];
       for (const p of candidates) {
+        if (isAgentSelfProcess(p)) {
+          if (this.debug) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[process-discovery][debug] rule=${rule.rule_id} skip agent self pid=${p.pid} name="${p.name}"`,
+            );
+          }
+          continue;
+        }
         const verdict = evaluateRule(p, rule);
         if (verdict.ok) matches.push(p);
         else rejected.push({ proc: p, reasons: verdict.reasons });
       }
-      const count = matches.length;
       if (this.debug) {
         // eslint-disable-next-line no-console
         console.log(
@@ -199,11 +242,40 @@ class ProcessDiscoveryMonitor {
         }
       }
 
-      for (let idx = 0; idx < matches.length; idx += 1) {
-        const proc = matches[idx];
+      const keptMatches = [];
+      for (const proc of matches) {
         const instanceKey = toInstanceKey(proc, "exe_path");
-        const key = `${rule.service_type}::${String(instanceKey).toLowerCase()}`;
+        const key = inventoryKey(rule.service_type, instanceKey);
+        const owner = claimedPids.get(proc.pid);
+        // Never create/refresh a scan row when this PID is already owned by pm2 or
+        // app_register — including when they rewrote *this* key (source flip).
+        if (owner && owner.source !== "process_scan") {
+          if (this.debug) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[process-discovery][debug] skip pid=${proc.pid} rule=${rule.rule_id}: owned by ${owner.key} source=${owner.source}`,
+            );
+          }
+          continue;
+        }
+        if (owner && owner.key !== key) {
+          if (this.debug) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[process-discovery][debug] skip pid=${proc.pid} rule=${rule.rule_id}: already owned by ${owner.key} source=${owner.source}`,
+            );
+          }
+          continue;
+        }
+        keptMatches.push(proc);
         currentlyManaged.set(key, { service_type: rule.service_type, instance_key: instanceKey });
+        claimedPids.set(proc.pid, { key, source: "process_scan" });
+      }
+
+      const count = keptMatches.length;
+      for (let idx = 0; idx < keptMatches.length; idx += 1) {
+        const proc = keptMatches[idx];
+        const instanceKey = toInstanceKey(proc, "exe_path");
 
         const healthStatus = count < rule.min_instances || count > rule.max_instances ? "warn" : "ok";
         const healthReason =
@@ -270,6 +342,12 @@ class ProcessDiscoveryMonitor {
 
     for (const [oldKey, oldInstance] of this.previousManaged.entries()) {
       if (!currentlyManaged.has(oldKey)) {
+        // Only drop rows we still own as process_scan. If PM2 adopted this key,
+        // leave it alone (unregister would delete the pm2-enriched row).
+        const live = this.store.getInventorySnapshot(Date.now()).find(
+          (r) => inventoryKey(r.service_type, r.instance_key) === oldKey,
+        );
+        if (live && resolveRecordSource(live) !== "process_scan") continue;
         this.store.unregister({
           service_type: oldInstance.service_type,
           instance_key: oldInstance.instance_key,
@@ -280,4 +358,10 @@ class ProcessDiscoveryMonitor {
   }
 }
 
-module.exports = { ProcessDiscoveryMonitor };
+module.exports = {
+  ProcessDiscoveryMonitor,
+  isAgentSelfProcess,
+  normalizeProcessRow,
+  processNameMatches,
+  evaluateRule,
+};

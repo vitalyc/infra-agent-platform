@@ -1,4 +1,8 @@
 # Build commands/agent-service.zip for infra-agent package_command (install scripts + agent-service source).
+param(
+  [string]$DefaultEnvFile = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $PackageRoot = $PSScriptRoot                      # packages/agent-service
@@ -48,6 +52,15 @@ try {
   }
   New-Item -ItemType Directory -Force -Path (Join-Path $Staging "shared") | Out-Null
   Copy-Item -LiteralPath $npmrcSrc -Destination (Join-Path $Staging "shared\.npmrc") -Force
+
+  if (-not $DefaultEnvFile) {
+    $DefaultEnvFile = Join-Path $PackageRoot ".env.default"
+  }
+  if (-not (Test-Path -LiteralPath $DefaultEnvFile)) {
+    throw "Missing default env file: $DefaultEnvFile. Pass -DefaultEnvFile or add packages/agent-service/.env.default"
+  }
+  Copy-Item -LiteralPath $DefaultEnvFile -Destination (Join-Path $Staging "shared\.env.default") -Force
+  Write-Host "==> Bundled default env from $DefaultEnvFile"
 
   Copy-Item (Join-Path $ScriptsDir "install.sh") (Join-Path $Staging "install.sh") -Force
   Copy-Item (Join-Path $ScriptsDir "install.ps1") $Staging -Force

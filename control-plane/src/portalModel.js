@@ -146,24 +146,80 @@ function hostProductsFromTags(hostTags) {
   const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
   const products = new Set();
   for (const key of HOST_PRODUCT_TAG_KEYS) {
-    if (ht[key] != null && String(ht[key]).trim()) products.add(String(ht[key]));
+    const v = trimTag(ht[key]);
+    if (v) products.add(v);
   }
-  if (!products.size) products.add("unassigned");
-  return Array.from(products);
+  return products;
 }
 
 function hostEnvironmentsFromTags(hostTags) {
   const ht = hostTags && typeof hostTags === "object" ? hostTags : {};
-  if (ht.environment != null && String(ht.environment).trim()) return [String(ht.environment)];
-  return ["unassigned"];
+  const envs = new Set();
+  const env = trimTag(ht.environment);
+  if (env) envs.add(env);
+  return envs;
 }
 
-function hostProducts(rec) {
-  return hostProductsFromTags(effectiveHostTags(rec));
+function serviceOwnProduct(service) {
+  const s = service || {};
+  const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
+  const group = s.group && typeof s.group === "object" ? s.group : {};
+  return trimTag(tags.product) || trimTag(group.product);
 }
 
-function hostEnvironments(rec) {
-  return hostEnvironmentsFromTags(effectiveHostTags(rec));
+function serviceOwnEnvironment(service) {
+  const s = service || {};
+  const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
+  return trimTag(tags.environment);
+}
+
+/**
+ * Host products = non-dead service products (first) ∪ host/EC2 tags.
+ * Application-level service tags take display priority; filter matches any value.
+ * Set preserves insertion order and uniqueness.
+ */
+function hostProducts(rec, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const products = new Set();
+
+  for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    if (effective.status === "dead") continue;
+    const product = serviceOwnProduct(s);
+    if (product) products.add(product);
+  }
+
+  for (const product of hostProductsFromTags(effectiveHostTags(rec))) {
+    products.add(product);
+  }
+
+  if (!products.size) products.add("unassigned");
+  return Array.from(products);
+}
+
+/**
+ * Host environments = non-dead service environments (first) ∪ host/EC2 tags.
+ * Uses each service's own tags.environment only (no host-env fallback per service).
+ */
+function hostEnvironments(rec, opts) {
+  const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
+  const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const environments = new Set();
+
+  for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    if (effective.status === "dead") continue;
+    const env = serviceOwnEnvironment(s);
+    if (env) environments.add(env);
+  }
+
+  for (const env of hostEnvironmentsFromTags(effectiveHostTags(rec))) {
+    environments.add(env);
+  }
+
+  if (!environments.size) environments.add("unassigned");
+  return Array.from(environments);
 }
 
 /** Host workload class from injecto facts — not a product. */
@@ -181,6 +237,9 @@ function buildHostListItem(rec, opts) {
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
   const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
   const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
+  const ec2InstanceId = typeof ec2.instance_id === "string" && ec2.instance_id.trim() ? ec2.instance_id.trim() : null;
   const injectoSummary = injecto
     ? {
         present: Boolean(injecto.present),
@@ -197,6 +256,7 @@ function buildHostListItem(rec, opts) {
   return {
     agent_id: rec.agent_id,
     display_hostname: displayHostname(hf),
+    ec2_instance_id: ec2InstanceId,
     agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
@@ -209,8 +269,8 @@ function buildHostListItem(rec, opts) {
     host_type: deriveHostType(injectoSummary),
     service_counts: serviceCounts(effectiveServices),
     alert_counts: metricEpisodes.alertCounts(rec.metric_events, nowMs),
-    products: hostProducts(rec),
-    environments: hostEnvironments(rec),
+    products: hostProducts(rec, opts),
+    environments: hostEnvironments(rec, opts),
     last_seen_at: rec.last_seen_at || null,
     agent_version: hf.agent_version || null,
   };

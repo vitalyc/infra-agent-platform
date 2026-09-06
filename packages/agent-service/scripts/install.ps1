@@ -27,16 +27,20 @@ $UiLauncherDir = Join-Path $NewDir "$UiDir\launcher"
 
 Write-Host "Installing $AppName + $UiDir $ReleaseVersion -> $NewDir"
 
-New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs"), (Join-Path $SharedDir "jobs"), (Join-Path $SharedDir "service-config") | Out-Null
+  New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs"), (Join-Path $SharedDir "jobs"), (Join-Path $SharedDir "service-config"), (Join-Path $SharedDir "config") | Out-Null
 
 $envFile = Join-Path $SharedDir ".env"
 if (-not (Test-Path -LiteralPath $envFile)) {
+  $bundledDefault = Join-Path $Root "shared\.env.default"
   $example = Join-Path $ServiceSrc ".env.example"
-  if (Test-Path -LiteralPath $example) {
+  if (Test-Path -LiteralPath $bundledDefault) {
+    Copy-Item -LiteralPath $bundledDefault -Destination $envFile
+    Write-Host "Created $envFile from bundled shared\.env.default"
+  } elseif (Test-Path -LiteralPath $example) {
     Copy-Item -LiteralPath $example -Destination $envFile
     Write-Warning "Created $envFile from .env.example - edit before production use."
   } else {
-    throw "Missing $envFile"
+    throw "Missing $envFile (no bundled shared\.env.default or .env.example)"
   }
 }
 
@@ -177,6 +181,32 @@ function Test-Pm2AppExists {
   return (Invoke-Pm2 @("describe", $Name)) -eq 0
 }
 
+function Get-SchtasksExe {
+  $exe = Join-Path $env:SystemRoot "System32\schtasks.exe"
+  if (Test-Path -LiteralPath $exe) { return $exe }
+  $resolved = Get-Command schtasks.exe -ErrorAction SilentlyContinue
+  if ($resolved) { return $resolved.Source }
+  return $null
+}
+
+function Invoke-Schtasks {
+  param([Parameter(Mandatory)][string[]]$SchtasksArgs)
+  $exe = Get-SchtasksExe
+  if (-not $exe) {
+    Write-Warning "schtasks.exe not found; skipping scheduled task step."
+    return $false
+  }
+  # Native stderr from schtasks (e.g. delete when task missing) must not abort install.ps1.
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $exe @SchtasksArgs 2>&1 | ForEach-Object { Write-Host $_.ToString() }
+    return ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
+
 function Install-AgentUiLauncher {
   $launcherDir = Join-Path $BaseDir "current\$UiDir\launcher"
   $startPs1 = Join-Path $launcherDir "start-hidden.ps1"
@@ -204,6 +234,43 @@ function Install-AgentUiLauncher {
   $lnk.Description = "infra-agent UI launcher (no console)"
   $lnk.Save()
   Write-Host "[OK] UI launcher shortcut -> $shortcutPath"
+
+  # Do not also register an ONLOGON scheduled task: that used to start a second
+  # poll-open + session-tasks pair (6–7 node.exe: PM2 god + agent + 2× launchers).
+  $null = Invoke-Schtasks @("/Delete", "/TN", "InfraAgentUILauncher", "/F")
+  Start-AgentUiLauncherNow -StartPs1 $startPs1
+}
+
+function Start-AgentUiLauncherNow {
+  param([Parameter(Mandatory)][string]$StartPs1)
+  $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+
+  if ($env:USERNAME -ne "SYSTEM") {
+    Write-Host "Starting agent-ui launcher in current user session..."
+    Start-Process -FilePath $psExe `
+      -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", $StartPs1) `
+      -WindowStyle Hidden | Out-Null
+    Write-Host "[OK] agent-ui launcher started"
+    return
+  }
+
+  $loggedOnUser = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+  if (-not $loggedOnUser) {
+    Write-Warning "Install ran as SYSTEM with no interactive user logged on; agent-ui starts at next user logon."
+    return
+  }
+
+  $onceTask = "InfraAgentUI-StartNow"
+  $null = Invoke-Schtasks @("/Delete", "/TN", $onceTask, "/F")
+  $tr = "$psExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StartPs1`""
+  if (-not (Invoke-Schtasks @("/Create", "/TN", $onceTask, "/TR", $tr, "/SC", "ONCE", "/ST", "23:59", "/SD", "01/01/2099", "/RU", $loggedOnUser, "/IT", "/F"))) {
+    Write-Warning "Could not create one-shot UI launcher task for $loggedOnUser (Startup shortcut still registered)."
+    return
+  }
+  $null = Invoke-Schtasks @("/Run", "/TN", $onceTask)
+  Start-Sleep -Seconds 2
+  $null = Invoke-Schtasks @("/Delete", "/TN", $onceTask, "/F")
+  Write-Host "[OK] agent-ui launcher started for $loggedOnUser"
 }
 
 if ($env:Path -notlike "*$Pm2BinDir*") {

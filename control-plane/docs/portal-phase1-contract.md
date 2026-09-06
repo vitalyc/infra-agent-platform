@@ -5,11 +5,13 @@ Audience: control-plane backend, portal shell, product WC authors
 
 Related:
 
-- Design prototype: `Gather UI Requirements` (Figma / React reference)
 - Agent payload: `agent-service/docs/heartbeat-payload.md`
-- Data overview: `docs/ui-data-definition.md`
+- Data model: `control-plane/docs/data-model.md`
 - Agent API: `control-plane/docs/agent-api.md`
-- Auth direction: `control-plane/docs/auth-service-vision.md`
+- Auth: `control-plane/docs/auth-service-vision.md` and [ADR-007](../../docs/decisions/ADR-007-operator-auth-ladder.md)
+- System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)
+
+Phase 1 portal cutover (replace legacy `ui.js`) shipped June 2026. This file keeps the HostsView / product-WC contract. Roadmap and “why” live in [`docs/PROJECT.md`](../../docs/PROJECT.md).
 
 ---
 
@@ -107,8 +109,8 @@ Difference between sub-items = **view config** only (filters, columns, sort).
 | `id` | `title` | Default filters |
 |------|---------|-----------------|
 | `all` | All Hosts | env: all, product: all, host type: all |
-| `renderbox-nodes` | RenderBox Nodes | env: all, product: `renderbox` |
-| `bb-machines` | BB Machines | env: all, product: `renderbox` + `highlights`, host type: `injecto` |
+
+Product/host-type combinations (e.g. former RenderBox Nodes / BB Machines) are user-saved views, not shipped seeds.
 
 Seed presets are **not** stored in the views API (`owner: system`, read-only in UI).
 
@@ -411,7 +413,6 @@ Node server serves:
 ## 13. Open items (non-blocking)
 
 - Exact auth-service HTTP endpoints (login, refresh, verify)
-- BB Machines seed filter fields once role tagging is consistent in inventory
 - Grouping in HostsView schema (reserved)
 
 ---
@@ -421,7 +422,7 @@ Node server serves:
 - [ ] Login only through auth-service
 - [ ] Hosts list polls every 10–15s without services embedded
 - [ ] Expand row fetches services + jobs once per host per session
-- [ ] Seed presets: All Hosts, RenderBox Nodes, BB Machines
+- [ ] Seed presets: All Hosts (product/host-type views via Save as…)
 - [ ] Save as creates server-side view; appears in sidebar
 - [ ] GPU column shows `no data` when absent
 - [ ] `display_hostname` in host column

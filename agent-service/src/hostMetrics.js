@@ -1,21 +1,19 @@
 const fs = require("fs");
 const http = require("http");
 const os = require("os");
-const path = require("path");
-const { execFile } = require("child_process");
-const { promisify } = require("util");
 
 const commandsPlatform = require("./commandsPlatform");
 const agentTags = require("./agentTags");
 const { collectInjectoHostFacts } = require("./injectoCollector");
-
-const execFileAsync = promisify(execFile);
+const { probeMinIntervalMs, listWindowsDriveRoots } = require("./win32Probe");
+const { readTasklistRows } = require("./win32Tasklist");
 const AGENT_VERSION = require("../package.json").version;
 const CLK_TCK = 100;
 
 let lastSystemCpuSample = null;
 const lastProcessCpuSamples = new Map();
 let linuxBootTimeMsCache = null;
+let windowsDiskCache = { at: 0, value: null, inFlight: null };
 
 function requestText(method, urlString, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -239,7 +237,6 @@ async function readLinuxSystemCpuPercent() {
 }
 
 function readWindowsSystemCpuPercent() {
-  // Delta via os.cpus() avoids WMI snapshots taken during our own PowerShell probes.
   return readSystemCpuPercentFromOsCpus();
 }
 
@@ -255,30 +252,62 @@ async function readLinuxDiskVolumes() {
   return volumes;
 }
 
-async function readWindowsDiskVolumes() {
-  const script =
-    "Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\" | Select-Object DeviceID,Size,FreeSpace | ConvertTo-Json -Compress";
-  const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
-    windowsHide: true,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-  const trimmed = String(stdout || "").trim();
-  if (!trimmed) return [];
-  const parsed = JSON.parse(trimmed);
-  const rows = Array.isArray(parsed) ? parsed : [parsed];
-  return rows
-    .map((row) => {
-      const total = Number(row.Size || 0);
-      const free = Number(row.FreeSpace || 0);
-      if (!Number.isFinite(total) || total <= 0) return null;
-      return {
-        mount: String(row.DeviceID || "").trim() || null,
+function statfsWithTimeout(mount, timeoutMs) {
+  return Promise.race([
+    fs.promises.statfs(mount),
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("statfs_timeout")), timeoutMs).unref();
+    }),
+  ]);
+}
+
+async function readWindowsDiskVolumesUncached() {
+  const roots = await listWindowsDriveRoots();
+  const volumes = [];
+  for (const root of roots) {
+    try {
+      const st = await statfsWithTimeout(root, 300);
+      const bsize = Number(st.bsize || st.blockSize || 0);
+      const blocks = Number(st.blocks || 0);
+      const bfree = Number(st.bfree || 0);
+      const bavail = Number(st.bavail != null ? st.bavail : bfree);
+      const total = blocks * bsize;
+      if (!Number.isFinite(total) || total <= 0) continue;
+      const free = bavail * bsize;
+      volumes.push({
+        mount: String(root).replace(/\\$/, "") || root,
         total_bytes: total,
         free_bytes: Number.isFinite(free) ? free : null,
-        used_bytes: Number.isFinite(free) ? Math.max(0, total - free) : null,
-      };
-    })
-    .filter(Boolean);
+        used_bytes: Number.isFinite(bfree * bsize) ? Math.max(0, total - bfree * bsize) : null,
+      });
+    } catch (_) {
+      // skip missing / hung volumes
+    }
+  }
+  return volumes;
+}
+
+async function readWindowsDiskVolumes() {
+  const minIntervalMs = probeMinIntervalMs();
+  const now = Date.now();
+  if (windowsDiskCache.inFlight) return windowsDiskCache.inFlight;
+  if (windowsDiskCache.value && now - windowsDiskCache.at < minIntervalMs) return windowsDiskCache.value;
+  const run = (async () => {
+    try {
+      const value = await readWindowsDiskVolumesUncached();
+      windowsDiskCache = { at: Date.now(), value, inFlight: null };
+      return value;
+    } catch (err) {
+      if (windowsDiskCache.value) {
+        windowsDiskCache = { at: Date.now(), value: windowsDiskCache.value, inFlight: null };
+        return windowsDiskCache.value;
+      }
+      windowsDiskCache = { at: 0, value: null, inFlight: null };
+      throw err;
+    }
+  })();
+  windowsDiskCache = { ...windowsDiskCache, inFlight: run };
+  return run;
 }
 
 async function collectSystemMetrics() {
@@ -375,41 +404,17 @@ async function readLinuxProcessMetrics(pid) {
   };
 }
 
-function parseWmiDateTime(value) {
-  const m = String(value || "").match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/);
-  if (!m) return null;
-  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])).toISOString();
-}
-
-function parseProcessStartTime(value) {
-  const dotNet = String(value || "").match(/\/Date\((\d+)\)\//);
-  if (dotNet) return new Date(Number(dotNet[1])).toISOString();
-  return parseWmiDateTime(value);
-}
-
 async function readWindowsProcessMetricsBatch(pids) {
   if (!pids.length) return new Map();
-  const idList = pids.join(",");
-  const script = `Get-Process -Id ${idList} -ErrorAction SilentlyContinue | Select-Object Id,CPU,WorkingSet64,StartTime | ConvertTo-Json -Compress`;
-
-  const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
-    windowsHide: true,
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const trimmed = String(stdout || "").trim();
-  if (!trimmed) return new Map();
-  const parsed = JSON.parse(trimmed);
-  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const wanted = new Set(pids.map((p) => Number(p)));
+  const rows = await readTasklistRows();
   const out = new Map();
   const nowMs = Date.now();
   for (const row of rows) {
-    const pid = Number(row.Id);
-    if (!Number.isFinite(pid) || pid <= 0) continue;
-    const startedAt = parseProcessStartTime(row.StartTime);
-    const startedMs = startedAt ? Date.parse(startedAt) : NaN;
-    const cpuSeconds = Number(row.CPU);
-    const prev = lastProcessCpuSamples.get(pid);
-    lastProcessCpuSamples.set(pid, { cpuUnits: cpuSeconds, at: nowMs });
+    if (!wanted.has(row.pid)) continue;
+    const cpuSeconds = row.cpuSeconds;
+    const prev = lastProcessCpuSamples.get(row.pid);
+    lastProcessCpuSamples.set(row.pid, { cpuUnits: cpuSeconds, at: nowMs });
 
     let cpuPercent = null;
     if (prev && Number.isFinite(cpuSeconds) && Number.isFinite(prev.cpuUnits)) {
@@ -421,11 +426,11 @@ async function readWindowsProcessMetricsBatch(pids) {
       }
     }
 
-    out.set(pid, {
+    out.set(row.pid, {
       cpu_percent: cpuPercent,
-      memory_bytes: Number.isFinite(Number(row.WorkingSet64)) ? Number(row.WorkingSet64) : null,
-      uptime_seconds: Number.isFinite(startedMs) ? Math.max(0, Math.floor((nowMs - startedMs) / 1000)) : null,
-      started_at: startedAt,
+      memory_bytes: row.memoryBytes,
+      uptime_seconds: null,
+      started_at: null,
       collected_at: new Date().toISOString(),
     });
   }

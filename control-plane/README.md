@@ -1,32 +1,16 @@
-# control-plane (MVP)
+# control-plane
 
-Minimal server for integration testing:
+Central registry, jobs, and Operations Portal. System context: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). Data: [`docs/data-model.md`](docs/data-model.md). Agent HTTP: [`docs/agent-api.md`](docs/agent-api.md). Deploy: [`deploy/README.md`](../deploy/README.md). Injecto cutover: [`docs/injecto-cutover.md`](docs/injecto-cutover.md).
 
-- `POST /api/v1/agents/enroll`
-- `POST /api/v1/agents/{agent_id}/heartbeat`
-- `GET /api/v1/debug/hosts` (debug view)
-- `GET /api/v1/hosts/summary` (compact host -> services view)
-- `GET /api/v1/services/list` (flat services dataset)
-- `GET /api/v1/environments/list` (services with resolved environment)
-- `PUT /api/v1/agents/{agent_id}/tags` (set host tags)
-- `PUT /api/v1/agents/{agent_id}/services/tags` (set tags for a service instance)
-- `PUT /api/v1/agents/{agent_id}/services/metadata` (set product/client grouping + external links)
-- `GET /api/v1/agents/{agent_id}/services/logs` (read log snapshot from S3: full file or tail; requires S3 env on control-plane)
-- `GET /api/v1/agents/{agent_id}/services/log-files` (list log object basenames under the service prefix in S3)
-- `GET /log-viewer` (standalone log viewer page; opened from main UI **Logs** button)
-- `GET /api/v1/tags/hosts` (hosts with tags and services)
-
-Agent API auth notes:
+Minimal local server for integration testing. Auth:
 
 - `POST /api/v1/agents/enroll` requires `Authorization: Bearer <CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN>`
-- `POST /api/v1/agents/{agent_id}/heartbeat` requires an agent `control_token` from enroll
-- `control_token` is short-lived and rotates before expiry; agent should replace it when returned in heartbeat response
+- Heartbeat and other agent calls use the rotating `control_token` from enroll
+- If `AUTH_SERVICE_BASE_URL` is set, UI auth uses auth-service
+- Else if `COGNITO_POOL_ID` and `COGNITO_CLIENT_ID` are set, UI/API auth uses Cognito cookies (`/auth/login`, `/auth/me`, `/auth/refresh`, `/auth/logout`). Access requires membership in `COGNITO_ADMIN_GROUP` (code default **`control-plane`**)
+- Else legacy bearer `CONTROL_PLANE_UI_TOKEN`. `/api/v1/debug/*` requires `CONTROL_PLANE_DEBUG_TOKEN` (no default; unset → 404)
 
-UI auth notes:
-
-- If `COGNITO_POOL_ID` and `COGNITO_CLIENT_ID` are set, UI/API auth uses Cognito cookies (`/auth/login`, `/auth/me`, `/auth/refresh`, `/auth/logout`).
-- UI/API access requires membership in `COGNITO_ADMIN_GROUP` (default `ADMIN`).
-- If Cognito env vars are not set, legacy bearer-token auth remains available via `CONTROL_PLANE_UI_TOKEN` / `CONTROL_PLANE_DEBUG_TOKEN`.
+`control-plane/.env.example` may be empty; copy keys from `src/config.js` or a working host `shared/.env`.
 
 ## Run
 
@@ -36,11 +20,40 @@ cd C:\work\infra-agent-platform\control-plane
 node .\src\server.js
 ```
 
+Serves the **built** portal bundle from `public/portal/`. If you changed anything under
+`portal/src/`, run `npm run build:portal` or the bundle stays stale (see Develop below).
+
 Open UI:
 
 - [http://127.0.0.1:8090/](http://127.0.0.1:8090/)
 - Log viewer (new tab): **Logs** on Services / Environment rows, or [http://127.0.0.1:8090/log-viewer?agent_id=Host1&service_type=RenderBox&instance_key=...](http://127.0.0.1:8090/log-viewer) (query params required)
 - Health/config trace: [http://127.0.0.1:8090/health](http://127.0.0.1:8090/health)
+
+## Develop (hot reload)
+
+Two terminals. Server restarts on `src/**` changes; portal hot-reloads on `portal/src/**` changes.
+
+```powershell
+# terminal 1 — control-plane API on :8090, restarts itself on file change
+cd C:\work\infra-agent-platform\control-plane
+npm run dev
+
+# terminal 2 — Vite dev server on :5175 with HMR
+cd C:\work\infra-agent-platform\control-plane
+npm run dev:portal
+```
+
+Then work at **[http://127.0.0.1:5175/portal/](http://127.0.0.1:5175/portal/)** — not `:8090`.
+
+`:5175` serves the portal from source and proxies everything else to `:8090`
+(`/api`, `/auth`, `/products`, `/login`, `/log-viewer`, `/log-upload-viewer`, `/css`, `/js`,
+`/favicon.png` — see `portal/vite.config.ts`). Cookies work because browsers ignore the port,
+so the session set by `:8090` is sent to `:5175`.
+
+`:8090` keeps serving the last **built** bundle, so it will look stale during development —
+that is expected. `npm run build:portal` before committing or deploying.
+
+`npm run dev` requires Node ≥ 18.11 (`--watch`). agent-service has the same script.
 
 Key env vars:
 
@@ -51,8 +64,9 @@ Key env vars:
 - `COGNITO_POOL_ID` (optional; enables Cognito UI auth when set with client ID)
 - `COGNITO_CLIENT_ID` (optional; enables Cognito UI auth when set with pool ID)
 - `COGNITO_CLIENT_SECRET` (optional; only if your Cognito app client uses a secret)
-- `COGNITO_ADMIN_GROUP` (default `ADMIN`)
+- `COGNITO_ADMIN_GROUP` (default `control-plane`)
 - `COGNITO_COOKIE_SECURE` (default `false`; set `true` behind HTTPS)
+- `S3_FILES_ORIGIN` (default `http://127.0.0.1:8091`) — portal S3 Files page proxies here; run `s3-files` as well
 
 UI features:
 
@@ -119,4 +133,12 @@ Invoke-RestMethod -Method Put `
   -ContentType "application/json" `
   -Body '{"service_type":"RenderBox","instance_key":"C:\\RBJobber","group":{"product":"RenderSuite","client":"ClientA"},"links":[{"label":"Service UI","url":"https://example.local/renderbox"},{"label":"Grafana","url":"https://grafana.local/d/renderbox"}]}'
 ```
+
+## Smoke package job
+
+From the portal (signed in): Hosts → **Smoke job** / **Queue job**. That posts `package_command` for fixture `smoke/hello`.
+
+Without Cognito, `POST /api/v1/jobs` with `Authorization: Bearer` (`CONTROL_PLANE_DEBUG_TOKEN` or `CONTROL_PLANE_UI_TOKEN`). The agent picks up within `PACKAGE_COMMAND_JOB_POLL_MS` (default 15s). Inspect `GET /api/v1/ui/jobs` or debug jobs if the debug token is set.
+
+Job types, states, cancel/defer: [`docs/agent-api.md`](docs/agent-api.md) and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 

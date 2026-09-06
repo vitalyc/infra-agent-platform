@@ -90,6 +90,29 @@ function CpuBar({ value }: { value: number | null | undefined }) {
   );
 }
 
+function counterNum(row: ServiceListItem, key: string): number | undefined {
+  const raw = row.counters?.[key];
+  if (raw == null || raw === "") return undefined;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function formatMs(n: number): string {
+  if (n >= 100) return `${Math.round(n)}ms`;
+  if (n >= 10) return `${n.toFixed(1)}ms`;
+  return `${n.toFixed(2)}ms`;
+}
+
+function MetricDash() {
+  return <span className="text-muted-foreground/40 text-xs font-mono">—</span>;
+}
+
+function MetricMs({ row, value, warnAt, alertAt }: { row: ServiceListItem; value: number | undefined; warnAt: number; alertAt: number }) {
+  if (row.status === "dead" || value == null) return <MetricDash />;
+  const color = value >= alertAt ? "text-red-400" : value >= warnAt ? "text-amber-400" : "text-muted-foreground";
+  return <span className={cn("font-mono text-xs", color)}>{formatMs(value)}</span>;
+}
+
 function buildColumns(
   hideHost: boolean,
   onServiceChanged: (() => void) | undefined,
@@ -245,6 +268,45 @@ function buildColumns(
           </span>
         );
       },
+    }),
+    columnHelper.accessor((r) => counterNum(r, "pm2_http_rpm"), {
+      id: "httpRpm",
+      header: "HTTP rpm",
+      sortUndefined: "last",
+      cell: ({ row, getValue }) => {
+        const value = getValue();
+        if (row.original.status === "dead" || value == null) return <MetricDash />;
+        return <span className="font-mono text-xs text-muted-foreground">{value}</span>;
+      },
+    }),
+    columnHelper.accessor((r) => counterNum(r, "pm2_http_p95_ms"), {
+      id: "httpP95",
+      header: "HTTP p95",
+      sortUndefined: "last",
+      cell: ({ row, getValue }) => <MetricMs row={row.original} value={getValue()} warnAt={200} alertAt={1000} />,
+    }),
+    columnHelper.accessor((r) => counterNum(r, "pm2_heap_usage_pct"), {
+      id: "heapPct",
+      header: "Heap %",
+      sortUndefined: "last",
+      cell: ({ row, getValue }) =>
+        row.original.status === "dead" ? <MetricDash /> : <CpuBar value={getValue() ?? null} />,
+    }),
+    columnHelper.accessor((r) => counterNum(r, "pm2_heap_used_mb"), {
+      id: "heapMb",
+      header: "Heap MB",
+      sortUndefined: "last",
+      cell: ({ row, getValue }) => {
+        const value = getValue();
+        if (row.original.status === "dead" || value == null) return <MetricDash />;
+        return <span className="font-mono text-xs text-muted-foreground">{value}</span>;
+      },
+    }),
+    columnHelper.accessor((r) => counterNum(r, "pm2_loop_p95_ms"), {
+      id: "loopP95",
+      header: "Loop p95",
+      sortUndefined: "last",
+      cell: ({ row, getValue }) => <MetricMs row={row.original} value={getValue()} warnAt={50} alertAt={100} />,
     }),
     columnHelper.display({
       id: "logs",
@@ -595,7 +657,7 @@ export function ServiceInstanceTable({
   if (embedded) {
     return (
       <>
-        <div className="rounded-md border border-border/50 overflow-x-auto overflow-y-visible">{shell}</div>
+        <div className="rounded-md border border-border/50 bg-background overflow-x-auto overflow-y-visible">{shell}</div>
         {modals}
       </>
     );

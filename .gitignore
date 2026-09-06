@@ -2,8 +2,11 @@ node_modules/
 **/node_modules/
 dist/
 .deploy-staging/
+.deploy-staging-control-plane/
+.deploy-staging-s3-files/
 agent-service/.npmrc.ci
 packages/agent-service/.npmrc
+s3-files/.npmrc.ci
 
 # Control-plane frontend build outputs (built in CI via deploy/build-artifact-control-plane.sh)
 control-plane/public/portal/

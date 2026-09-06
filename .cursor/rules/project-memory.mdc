@@ -1,0 +1,14 @@
+---
+description: Persistent project memory and documentation rules
+alwaysApply: true
+---
+
+Read and follow `/AGENTS.md`.
+
+Treat repository documentation as persistent project memory.
+
+Before substantial architectural or implementation work, read the canonical project context specified in `/AGENTS.md`.
+
+When significant decisions or architecture changes occur, update documentation as part of the same work.
+
+Do not maintain duplicate project-level documentation.
