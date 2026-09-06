@@ -1,0 +1,24 @@
+{
+  "name": "s3-files",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Operator S3 file browser: list/download for all users, upload/delete for admins.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch --watch-preserve-output src/server.js",
+    "test": "node --test test/keys.test.js test/auth.test.js test/roots.test.js",
+    "pm2:start": "pm2 start ecosystem.config.cjs --only infra-s3-files",
+    "pm2:stop": "pm2 delete infra-s3-files",
+    "pm2:restart": "pm2 restart infra-s3-files",
+    "pm2:logs": "pm2 logs infra-s3-files"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.678.0",
+    "@tgitech/auth-service-client": "^0.2.0",
+    "@tgitech/config": "^0.3.1",
+    "cookie-parser": "^1.4.7",
+    "express": "^4.21.2"
+  },
+  "license": "MIT"
+}

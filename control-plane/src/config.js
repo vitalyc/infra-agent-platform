@@ -23,6 +23,20 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_METRIC_MEM_THRESHOLD: t.int().default(95),
   CONTROL_PLANE_STATE_FILE: t.string().default(path.join(process.cwd(), "data", "control-plane-state.json")),
   CONTROL_PLANE_STATE_FLUSH_MS: t.int().default(5000),
+  /**
+   * Job history retention. The whole store is resident in memory and rewritten to the state file on
+   * every flush, so terminal jobs have to age out or both grow without bound. Active jobs are never
+   * evicted regardless of these limits. 0 disables the respective bound.
+   */
+  CONTROL_PLANE_JOB_RETENTION_MAX: t.int().default(500),
+  CONTROL_PLANE_JOB_RETENTION_MS: t.int().default(7 * 24 * 60 * 60 * 1000),
+  CONTROL_PLANE_JOB_PRUNE_INTERVAL_MS: t.int().default(60_000),
+  /**
+   * Per-job cap on retained console log characters. A job can stream far more than any consumer
+   * reads: the portal and the run-history console record only ever render the last
+   * 150 * 4000 = 600k chars, so retaining more costs memory nobody can see.
+   */
+  CONTROL_PLANE_JOB_LOG_MAX_CHARS: t.int().default(600_000),
 
   /** Default: repo-root `commands/` (control-plane/src → ../.. = infra-agent-platform root). */
   CONTROL_PLANE_COMMANDS_DIR: t.string().default(path.join(__dirname, "..", "..", "commands")),
@@ -90,6 +104,11 @@ module.exports = loadConfig(process.env, {
   AUTH_SERVICE_ISSUER: t.string().optional(),
   /** Internal JWT audience (auth-service default: platform-services). */
   AUTH_SERVICE_AUDIENCE: t.string().default("platform-services"),
+  /**
+   * Origin of the sibling s3-files process. Portal WC calls /api/v1/files* on this
+   * control-plane; those routes are reverse-proxied here (same cookies as the portal).
+   */
+  S3_FILES_ORIGIN: t.string().default("http://127.0.0.1:8091"),
 }, {
   trimStrings: true,
   sources: dotenvInfo.sources,

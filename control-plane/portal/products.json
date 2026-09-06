@@ -7,6 +7,13 @@
       "element": "vo-hbs-hosts",
       "bundle": "/products/hbs-hosts/index.js",
       "devBundle": "http://localhost:5176/src/hbs-hosts-page.js"
+    },
+    {
+      "id": "s3-files",
+      "label": "S3 Files",
+      "route": "/products/s3-files",
+      "element": "vo-s3-files",
+      "bundle": "/products/s3-files/index.js"
     }
   ]
 }

@@ -1,4 +1,4 @@
-const { execPm2Jlist } = require("./pm2Client");
+const { execPm2Jlist, AXM_COUNTER_KEYS } = require("./pm2Client");
 const { pm2LogTargets } = require("./inventoryMerge");
 const {
   buildDiscovery,
@@ -180,7 +180,18 @@ function buildPm2Counters(proc) {
     if (proc.monit.memory != null) counters.pm2_memory = Number(proc.monit.memory);
   }
   if (proc.pm_uptime != null) counters.pm2_uptime_ms = Number(proc.pm_uptime);
+  if (proc.axm_counters && typeof proc.axm_counters === "object") {
+    Object.assign(counters, proc.axm_counters);
+  }
   return counters;
+}
+
+function mergePm2Counters(prev, pm2) {
+  const next = { ...(prev && typeof prev === "object" ? prev : {}), ...pm2 };
+  for (const key of AXM_COUNTER_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(pm2, key)) delete next[key];
+  }
+  return next;
 }
 
 class Pm2DiscoveryMonitor {
@@ -223,10 +234,8 @@ class Pm2DiscoveryMonitor {
     const result = await execPm2Jlist();
     if (!result.ok) {
       this.lastError = result.error || "pm2_jlist_failed";
-      if (this.debug) {
-        // eslint-disable-next-line no-console
-        console.log(`[pm2-discovery][debug] jlist failed: ${this.lastError}`);
-      }
+      // eslint-disable-next-line no-console
+      console.error(`[pm2-discovery] jlist failed: ${this.lastError}`);
       return;
     }
     this.lastError = null;
@@ -326,10 +335,7 @@ class Pm2DiscoveryMonitor {
               reason: `pm2 status=${proc.status || "unknown"}`,
               observed_at: nowIso,
             },
-            counters: {
-              ...(prevMeta.counters && typeof prevMeta.counters === "object" ? prevMeta.counters : {}),
-              ...buildPm2Counters(proc),
-            },
+            counters: mergePm2Counters(prevMeta.counters, buildPm2Counters(proc)),
             discovery,
             _pm2_log_targets: logTargetsFromPm2,
           }
@@ -355,10 +361,7 @@ class Pm2DiscoveryMonitor {
               reason: `pm2 status=${proc.status || "unknown"}`,
               observed_at: nowIso,
             },
-            counters: {
-              ...(prevMeta.counters && typeof prevMeta.counters === "object" ? prevMeta.counters : {}),
-              ...buildPm2Counters(proc),
-            },
+            counters: mergePm2Counters(prevMeta.counters, buildPm2Counters(proc)),
             discovery,
             _pm2_log_targets: logTargetsFromPm2,
           };
@@ -407,4 +410,6 @@ module.exports = {
   dropSamePidOrphans,
   resolveInstanceKey,
   parseExcludeList,
+  buildPm2Counters,
+  mergePm2Counters,
 };

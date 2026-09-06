@@ -1,6 +1,7 @@
 const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
+const fsp = require("fs/promises");
 const path = require("path");
 const { S3Client, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } = require("@aws-sdk/client-s3");
 const { createAuthFacade } = require("@tgitech/cognito-auth");
@@ -31,6 +32,7 @@ const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
 const { createRequestLogger } = require("./requestLog");
+const { isS3FilesApiPath, proxyS3FilesRequest } = require("./s3FilesProxy");
 const { resolveLogViewIdentity } = require("./agentConsoleLogs");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 
@@ -260,14 +262,28 @@ function formatJobLogText(job) {
     .join("");
 }
 
+function jobLogEventChars(ev) {
+  if (!ev) return 0;
+  return (ev.text != null ? String(ev.text).length : 0) + (ev.chunk != null ? String(ev.chunk).length : 0);
+}
+
+function sumJobLogChars(events) {
+  if (!Array.isArray(events)) return 0;
+  let total = 0;
+  for (const ev of events) total += jobLogEventChars(ev);
+  return total;
+}
+
 /** Deep clone job for API / stdout; drops internal counters and structured log chunks. */
 function publicJobSnapshot(job) {
   if (!job || !job.job_id) return null;
   try {
-    const o = JSON.parse(JSON.stringify(job));
-    delete o._logPreviewPrinted;
+    // log_events are excluded from the clone rather than deleted after it: they are the bulk of a
+    // job's bytes and are replaced by log_text below, so round-tripping them through
+    // JSON.stringify/JSON.parse only to drop them dominated this call on job list endpoints.
+    const { log_events: _logEvents, _logPreviewPrinted, _logChars, ...rest } = job;
+    const o = JSON.parse(JSON.stringify(rest));
     o.log_text = formatJobLogText(job);
-    delete o.log_events;
     const staleInfo = assessJobStale(job);
     o.stale = staleInfo.stale;
     o.stale_reason = staleInfo.stale_reason;
@@ -319,8 +335,12 @@ class Store {
     this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
     this.jobs = new Map();
     this.jobSeq = 1;
+    this.jobRetentionMax = Math.max(0, Number(o.jobRetentionMax ?? 500));
+    this.jobRetentionMs = Math.max(0, Number(o.jobRetentionMs ?? 7 * 24 * 60 * 60 * 1000));
+    this.jobLogMaxChars = Math.max(0, Number(o.jobLogMaxChars ?? 600_000));
     this.uiViews = [];
     this.dirty = false;
+    this._flushing = false;
   }
 
   _serviceKey(serviceType, instanceKey) {
@@ -401,7 +421,43 @@ class Store {
     out.state_events = Array.isArray(out.state_events) ? out.state_events : [];
     if (!out.created_at) out.created_at = new Date().toISOString();
     if (!out.status) out.status = "queued";
+    // A state file written before the log budget existed can carry unbounded log_events.
+    out._logChars = sumJobLogChars(out.log_events);
+    this._trimJobLogEvents(out);
     return out;
+  }
+
+  /**
+   * Evict aged-out terminal jobs. Active jobs are never dropped: an agent may still be executing one
+   * and will post state/log/result against its job_id, and getAssignmentsForAgent has to keep
+   * reporting it. Terminal jobs are ordered oldest-first, so the loop can stop at the first keeper.
+   */
+  pruneJobs(nowMs = Date.now()) {
+    if (!this.jobRetentionMax && !this.jobRetentionMs) return 0;
+    const finishedAt = (job) => Date.parse(job.result_at || job.updated_at || job.created_at || "") || 0;
+    const terminal = [];
+    for (const job of this.jobs.values()) {
+      if (JOB_TERMINAL_STATUSES.has(String(job.status || ""))) terminal.push(job);
+    }
+    if (!terminal.length) return 0;
+    terminal.sort((a, b) => finishedAt(a) - finishedAt(b));
+
+    const cutoffMs = this.jobRetentionMs > 0 ? nowMs - this.jobRetentionMs : null;
+    let evicted = 0;
+    for (const job of terminal) {
+      const at = finishedAt(job);
+      const tooOld = cutoffMs != null && at > 0 && at < cutoffMs;
+      const overCapacity = this.jobRetentionMax > 0 && this.jobs.size > this.jobRetentionMax;
+      if (!tooOld && !overCapacity) break;
+      this.jobs.delete(job.job_id);
+      evicted += 1;
+    }
+    if (evicted) {
+      this.markDirty();
+      // eslint-disable-next-line no-console
+      console.log(`[jobs] pruned ${evicted} terminal job(s); ${this.jobs.size} retained`);
+    }
+    return evicted;
   }
 
   _nextJobId() {
@@ -893,6 +949,29 @@ class Store {
     return { ok: true };
   }
 
+  /**
+   * Drop oldest console chunks until the job is within both the event-count and character budgets.
+   * The character budget is the one that matters for memory: 2000 events of streamed output can be
+   * anything from a few KB to tens of MB, and every one of those bytes is resident and re-serialized
+   * into the state file on each flush.
+   */
+  _trimJobLogEvents(job) {
+    const events = job.log_events;
+    if (!Array.isArray(events)) return;
+    const maxEvents = 2000;
+    let dropped = 0;
+    while (events.length > maxEvents) {
+      job._logChars -= jobLogEventChars(events.shift());
+      dropped += 1;
+    }
+    // Keep at least one event so a single oversized chunk still shows something.
+    while (this.jobLogMaxChars > 0 && events.length > 1 && job._logChars > this.jobLogMaxChars) {
+      job._logChars -= jobLogEventChars(events.shift());
+      dropped += 1;
+    }
+    if (dropped) job.log_events_dropped = (job.log_events_dropped || 0) + dropped;
+  }
+
   appendJobLog(jobId, agentId, payload) {
     const job = this._assertJobAgent(jobId, agentId);
     const terminal = new Set(["succeeded", "failed", "user_rejected", "cancelled", "deferred"]);
@@ -906,8 +985,8 @@ class Store {
       chunk: payload.chunk != null ? String(payload.chunk) : null,
     };
     job.log_events.push(ev);
-    const max = 2000;
-    while (job.log_events.length > max) job.log_events.shift();
+    job._logChars = (typeof job._logChars === "number" ? job._logChars : 0) + jobLogEventChars(ev);
+    this._trimJobLogEvents(job);
     const nowIso = new Date().toISOString();
     job.updated_at = nowIso;
     job.last_log_at = nowIso;
@@ -1118,22 +1197,123 @@ class Store {
     return { control_token: token, control_token_expires_at: expiresAt };
   }
 
-  flushToDisk() {
-    if (!this.stateFile || !this.dirty) return;
-    const dir = path.dirname(this.stateFile);
-    fs.mkdirSync(dir, { recursive: true });
-    const state = {
+  /**
+   * Serialized without indentation on purpose: heartbeats keep the store permanently dirty, so this
+   * string is rebuilt on every flush interval, and pretty-printing inflated each one by roughly 2x
+   * for a file no human reads directly (pipe it through `jq` when you need to).
+   */
+  _serializeState() {
+    return JSON.stringify({
       version: 3,
       saved_at: new Date().toISOString(),
       agents: Array.from(this.agents.values()),
       jobs: Array.from(this.jobs.values()),
       job_seq: this.jobSeq,
       ui_views: this.uiViews,
-    };
-    const tmpPath = `${this.stateFile}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf8");
+    });
+  }
+
+  /**
+   * Synchronous flush, for the shutdown path where returning to the event loop is not an option.
+   *
+   * `force` exists because a periodic async flush may be mid-await when the signal arrives: it has
+   * already cleared `dirty` but its write will never finish, so honouring `dirty` here would exit
+   * having persisted nothing. Writes via its own tmp path so it cannot interleave with that
+   * in-flight write at the byte level.
+   */
+  flushToDisk({ force = false } = {}) {
+    if (!this.stateFile) return false;
+    if (!this.dirty && !force) return false;
+    fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+    const tmpPath = `${this.stateFile}.tmp-sync`;
+    fs.writeFileSync(tmpPath, this._serializeState(), "utf8");
     fs.renameSync(tmpPath, this.stateFile);
     this.dirty = false;
+    return true;
+  }
+
+  /**
+   * Periodic flush. Async so writing a multi-MB state file does not stall every in-flight heartbeat
+   * and portal poll, and re-entrancy guarded so two flushes never race on the shared tmp path.
+   * `dirty` is cleared before serializing: any mutation landing during the await re-marks it and is
+   * picked up by the next tick, whereas clearing afterwards would discard it.
+   */
+  async flushToDiskAsync() {
+    if (!this.stateFile || !this.dirty || this._flushing) return false;
+    this._flushing = true;
+    this.dirty = false;
+    const tmpPath = `${this.stateFile}.tmp`;
+    try {
+      const data = this._serializeState();
+      await fsp.mkdir(path.dirname(this.stateFile), { recursive: true });
+      await fsp.writeFile(tmpPath, data, "utf8");
+      await fsp.rename(tmpPath, this.stateFile);
+      return true;
+    } catch (e) {
+      this.dirty = true;
+      throw e;
+    } finally {
+      this._flushing = false;
+    }
+  }
+
+  /**
+   * Coarse in-memory footprint for diagnosing RSS growth without taking a heap snapshot. Counts
+   * rather than sizes: the point is to show which collection is growing, not to be exact.
+   */
+  describeFootprint() {
+    let serviceInstances = 0;
+    let metricEvents = 0;
+    let agentLogUploadEvents = 0;
+    for (const rec of this.agents.values()) {
+      serviceInstances += Array.isArray(rec.service_instances) ? rec.service_instances.length : 0;
+      metricEvents += Array.isArray(rec.metric_events) ? rec.metric_events.length : 0;
+      agentLogUploadEvents += Array.isArray(rec.log_upload_events) ? rec.log_upload_events.length : 0;
+    }
+
+    let activeJobs = 0;
+    let jobLogEvents = 0;
+    let jobLogChars = 0;
+    const byWeight = [];
+    for (const job of this.jobs.values()) {
+      if (JOB_ACTIVE_STATUSES.has(String(job.status || ""))) activeJobs += 1;
+      const events = Array.isArray(job.log_events) ? job.log_events.length : 0;
+      const chars = sumJobLogChars(job.log_events);
+      jobLogEvents += events;
+      jobLogChars += chars;
+      byWeight.push({ job_id: job.job_id, status: job.status || null, log_events: events, log_chars: chars });
+    }
+    byWeight.sort((a, b) => b.log_chars - a.log_chars);
+
+    let stateFileBytes = null;
+    try {
+      if (this.stateFile) stateFileBytes = fs.statSync(this.stateFile).size;
+    } catch {
+      /* state file not written yet */
+    }
+
+    return {
+      agents: this.agents.size,
+      control_tokens: this.tokens.size,
+      service_instances: serviceInstances,
+      metric_events: metricEvents,
+      agent_log_upload_events: agentLogUploadEvents,
+      server_log_upload_events: this.serverLogUploadEvents.length,
+      server_log_lines: this.serverLogLines.length,
+      ui_views: this.uiViews.length,
+      jobs: this.jobs.size,
+      active_jobs: activeJobs,
+      job_log_events: jobLogEvents,
+      job_log_chars: jobLogChars,
+      heaviest_jobs: byWeight.slice(0, 10),
+      state_file_bytes: stateFileBytes,
+      limits: {
+        job_retention_max: this.jobRetentionMax,
+        job_retention_ms: this.jobRetentionMs,
+        job_log_max_chars: this.jobLogMaxChars,
+        server_log_max_lines: this.serverLogMaxLines,
+      },
+    };
   }
 
   enroll(payload) {
@@ -1898,8 +2078,12 @@ async function main() {
     controlTokenTtlSeconds,
     controlTokenRotateBeforeSeconds,
     serverLogMaxLines: Math.max(200, Number(config.CONTROL_PLANE_SERVER_LOG_MAX_LINES || 2000)),
+    jobRetentionMax: config.CONTROL_PLANE_JOB_RETENTION_MAX,
+    jobRetentionMs: config.CONTROL_PLANE_JOB_RETENTION_MS,
+    jobLogMaxChars: config.CONTROL_PLANE_JOB_LOG_MAX_CHARS,
   });
   store.loadFromDisk();
+  store.pruneJobs();
 
   const commandsBucket = String(config.CONTROL_PLANE_COMMANDS_S3_BUCKET || "").trim() || null;
   const commandsRegion =
@@ -2150,6 +2334,12 @@ async function main() {
           );
         }
         return sendJson(res, 200, buildPortalAuthSession(profile, profile.groups || []));
+      }
+
+      if (isS3FilesApiPath(pathname)) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const origin = String(config.S3_FILES_ORIGIN || "").trim();
+        return proxyS3FilesRequest(req, res, origin, { sendJson });
       }
 
       if (method === "POST" && pathname === "/api/v1/agents/enroll") {
@@ -3102,6 +3292,31 @@ async function main() {
         });
       }
 
+      /**
+       * Memory/footprint probe. Answers the question pm2's RSS column cannot: how much of the
+       * process is JS heap vs everything else, and which store collection is responsible.
+       * A large `rss` next to a small `heapUsed` points at buffers/allocator retention rather than
+       * at retained objects.
+       */
+      if (method === "GET" && pathname === "/api/v1/debug/memory") {
+        if (!debugRoutesEnabled) return sendJson(res, 404, { error: "debug_routes_disabled" });
+        const token = getBearerToken(req);
+        if (!token || token !== debugToken) return sendJson(res, 401, { error: "unauthorized" });
+        const mem = process.memoryUsage();
+        return sendJson(res, 200, {
+          memory_bytes: {
+            rss: mem.rss,
+            heap_total: mem.heapTotal,
+            heap_used: mem.heapUsed,
+            external: mem.external,
+            array_buffers: mem.arrayBuffers,
+          },
+          store: store.describeFootprint(),
+          uptime_seconds: Math.round(process.uptime()),
+          server_time: new Date().toISOString(),
+        });
+      }
+
       if (method === "GET" && pathname === "/api/v1/debug/hosts") {
         if (!debugRoutesEnabled) return sendJson(res, 404, { error: "debug_routes_disabled" });
         const token = getBearerToken(req);
@@ -3643,6 +3858,15 @@ async function main() {
       }
 
       if (method === "GET" && pathname.startsWith("/products/")) {
+        if (pathname === "/products/s3-files/index.js" || pathname === "/products/s3-files/index.js/") {
+          const built = path.join(publicDir, "products", "s3-files", "index.js");
+          const src = path.resolve(__dirname, "..", "..", "s3-files", "public", "js", "s3-files-page.js");
+          const filePath = fs.existsSync(built) ? built : src;
+          if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+            const data = fs.readFileSync(filePath);
+            return sendBytes(res, 200, getContentType(filePath), data);
+          }
+        }
         return servePublicFile(res, pathname.slice(1));
       }
 
@@ -3720,24 +3944,31 @@ async function main() {
   });
 
   const flushTimer = setInterval(() => {
-    try {
-      store.flushToDisk();
-    } catch (e) {
+    store.flushToDiskAsync().catch((e) => {
       // eslint-disable-next-line no-console
       console.error("control-plane flush failed:", e && e.message ? e.message : e);
-    }
+    });
   }, stateFlushMs);
 
-  process.on("SIGINT", () => {
+  // Separate, slower cadence than the flush: pruning walks and sorts every terminal job, which is
+  // pointless work to repeat every few seconds.
+  const pruneTimer = setInterval(() => {
+    try {
+      store.pruneJobs();
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error("control-plane job prune failed:", e && e.message ? e.message : e);
+    }
+  }, Math.max(stateFlushMs, Number(config.CONTROL_PLANE_JOB_PRUNE_INTERVAL_MS || 60_000)));
+
+  function shutdown() {
     clearInterval(flushTimer);
-    try { store.flushToDisk(); } catch {}
+    clearInterval(pruneTimer);
+    try { store.flushToDisk({ force: true }); } catch {}
     process.exit(0);
-  });
-  process.on("SIGTERM", () => {
-    clearInterval(flushTimer);
-    try { store.flushToDisk(); } catch {}
-    process.exit(0);
-  });
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
 
 main().catch((e) => {

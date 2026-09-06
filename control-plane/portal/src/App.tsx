@@ -86,6 +86,7 @@ export default function App() {
         <Route path="logs" element={<LogsPage />} />
         <Route path="jobs" element={<JobsPage />} />
         <Route path="alerts" element={<AlertsPage />} />
+        <Route path="agent-install" element={<Navigate to="/products/s3-files" replace />} />
         <Route path="injecto/install" element={<InjectoInstallPage />} />
         <Route path="products/:productId" element={<ProductRoute products={products} scope={session.scope} />} />
       </Route>

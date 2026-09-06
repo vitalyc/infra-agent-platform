@@ -217,7 +217,7 @@ If there are no jobs, `pending_jobs` is an empty array.
 
 ### `package_command` job (install operations layer)
 
-When `type` is `package_command`, the agent must **materialize the full package** (download / verify / extract) before spawning the process. The working directory for the child process is the **package root** after extraction. See [install-operations design](../../docs/install-operations-design.md).
+When `type` is `package_command`, the agent must **materialize the full package** (download / verify / extract) before spawning the process. The working directory for the child process is the **package root** after extraction. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) and [ADR-008](../../docs/decisions/ADR-008-package-command-model.md).
 
 Example `pending_jobs` entry:
 
@@ -473,7 +473,7 @@ or, for a job that was still queued:
 
 "Deferred" used to be a one-way terminal status with no way back — an operator clicking Defer
 silently ended the job, with no indication of how long it was snoozed or how to bring it back
-(see docs/review-2026-07.md and docs/improvement-plan.md item 0.1). It is now a **requeue**, not a
+(July 2026; see [ADR-006](../../docs/decisions/ADR-006-operator-gate-and-auto-accept.md)). It is now a **requeue**, not a
 terminal state.
 
 ### `POST {BASE}/api/v1/jobs/{job_id}/defer`
@@ -660,6 +660,8 @@ Else:
 
 - `GET {BASE}/api/v1/agents/{agent_id}/tags?since={revision}`
 
-## Related design
+## Related
 
-- [Install / command operations](../../docs/install-operations-design.md) — lifecycle, `agent-ui` gating, and rollout phases.
+- [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) — current system, job lifecycle, Windows gate
+- [ADR-008](../../docs/decisions/ADR-008-package-command-model.md) — package/command model
+- [`agent-ui/docs/architecture.md`](../../agent-ui/docs/architecture.md) — local approve/defer/prepare

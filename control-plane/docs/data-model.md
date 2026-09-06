@@ -1,174 +1,100 @@
-# control-plane Data Model (MVP)
+# control-plane data model (current)
 
-This is a conceptual model for storing inventory, tags, templates, and jobs.
+This is what the JSON store and portal APIs actually hold. Not a future relational schema.
+
+Canonical behavior: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Agent payload fields: [`agent-service/docs/heartbeat-payload.md`](../../agent-service/docs/heartbeat-payload.md). HTTP: [`agent-api.md`](agent-api.md).
+
+## Persistence
+
+- In-memory `Store` in `src/server.js`
+- Flushed to `CONTROL_PLANE_STATE_FILE` (default `data/control-plane-state.json`)
+- Schema version written as `3`; treat the file as opaque JSON maps (`agents`, `jobs`, `ui_views`, tokens)
+- Single process only. Job history capped by `CONTROL_PLANE_JOB_RETENTION_*` and `CONTROL_PLANE_JOB_LOG_MAX_CHARS`
+
+There is no SQL database. There is no `Template` table. `desired_tags_revision` is hardcoded `0`.
 
 ## Identifiers
 
-- `agent_id`: stable per host agent (example: derived from agent public key hash)
-- `service_type`: string enum-like value (example: `RenderBox`, `Syncer`)
-- `instance_key`: app-defined identifier per host-local instance (example: `C:\RBJobber`)
-- `instance_id`: canonical string derived from `(service_type, instance_key)` and stored by agent
+| Id | Scope | How it is assigned |
+|----|--------|-------------------|
+| `agent_id` | Host | Agent: `AGENT_ID` else EC2 instance-id else hostname |
+| `service_type` | Service | App or discovery rule |
+| `instance_key` | Service | App-defined; composite uniqueness `(agent_id, service_type, instance_key)` case-insensitive on key |
+| `instance_id` | Agent-local | Derived hash on the agent; **not** a primary portal key |
+| `job_id` | Job | Control-plane generated |
 
-Unique constraints:
+## Agent record
 
-- `unique(agent_id)`
-- `unique(agent_id, service_type, instance_key)` for service instances
+Stored per `agent_id`:
 
-## Entities
+- `host_facts` — os, hostname, `display_hostname`, `commands_platform` (`win` \| `AL2023`), network, optional `network.ec2`, optional `host_facts.injecto`, `config_tags`, `agent_version`
+- `host_status` — health, uptime, system CPU/mem/disk, log_upload
+- `tags` — operator `PUT /api/v1/agents/{id}/tags`
+- `service_instances[]` — last heartbeat snapshot plus operator metadata overlays
+- `last_seen_at`, control-token hash/expiry
+- derived: `metrics_peaks`, `metric_events` (episode ring)
 
-### 1) Agent
+## Service instance record
 
-Stores host identity and lifecycle.
+From heartbeat, persisted on the agent document:
 
-Fields:
+- Identity: `service_type`, `instance_key`, `pid`, `version`
+- `tags`, `group` (`product`/`client`), `links`
+- `install_root`, `config_roots`, `config_files`, `log_targets`, `safe_config`
+- `discovery`, `shared_pid`, `counters`, `health`, `last_started_at`, `process_metrics`
+- Server: `first_seen_at`, `last_seen_at`, `missing_since_at`, `status` (`live` \| `missing` \| `dead`)
 
-- `agent_id` (PK)
-- `created_at`, `updated_at`
-- `host_facts` (JSON blob)
-  - hostname
-  - os
-  - aws { instance_id, region, asg_name, ami_id }
-- `control_token_hash` (server stores hash, not plain token)
-- `last_seen_at`
-- `status` (active, unreachable, decommissioned)
+Operator can `PUT` service tags and metadata (`group` + `links`).
 
-### 2) ServiceInstance
+## Jobs
 
-Represents one application instance reported by an agent.
+One job document per `job_id` (not a separate JobRun table). Types: `package_command`, `injecto_recipe`, `pm2_service_action`, `service_config_update`.
 
-Fields:
+States used in code: `queued`, `awaiting_user`, `downloading`, `running`, `succeeded`, `failed`, `user_rejected`, `cancelled`. Defer keeps `queued` plus `retry_after` / `defer_count`.
 
-- `id` (or composite keys)
-- `agent_id` (FK)
-- `service_type`
-- `instance_key`
-- `instance_id` (optional but convenient)
-- `version`
-- `install_root`
-- `config_roots` (array)
-- `config_files` (array)
-- `log_targets` (array)
-- `last_seen_at`
-- `last_reported_at`
-- `meta` (JSON blob)
+Also: `log_events`, `state_events`, `progress`, `cancel_requested_at`, `target_agent_ids`, policy (`require_user_approval`, `user_approval_auto_accept_on_timeout`).
 
-### 3) AgentLease (optional)
+## UI views
 
-If you want explicit lease expiry handling.
+Saved portal views in the same JSON file (`ui_views`), per user. Seed presets are code, not rows. Contract: [`portal-phase1-contract.md`](portal-phase1-contract.md).
 
-Fields:
+## Tags
 
-- `agent_id`
-- `expires_at`
-- `lease_seconds`
-- `updated_at`
+Flat `object` maps, not normalized tag entities. Environment/product can come from app tags, `AGENT_TAG_*`, EC2 tags, or operator PUTs — resolvers are duplicated and not fully consistent.
 
-### 4) Tags
+Typical environment resolution for a service row (server `portalModel.js`; client may differ):
 
-Server-managed key/value labels used for grouping and targeting.
+```
+AGENT_TAG_ENVIRONMENT OR service.tags.environment OR EC2 tag environment
+OR host_facts.config_tags.ENVIRONMENT OR "unassigned"
+```
 
-Fields:
+`host_type` is derived: injecto facts `present` or `injecto_version` → `injecto`, else `general`. Not a product tag.
 
-- `tag_id`
-- `key` (environment, role, name, owner, stack, etc.)
-- `value`
-- optional `scope` (global vs per-service-type)
+## Inventory APIs used by the portal
 
-Assignments:
+Poll interval is about 15s. Auth: auth-service / Cognito cookies / UI bearer.
 
-- `host_tags`: map of `agent_id -> tags[]`
-- `job_target_tags`: map of job -> tags query
+| Endpoint | Role |
+|----------|------|
+| `GET /api/v1/hosts/summary` | Hosts page (`hosts[]`, `server_time`) |
+| `GET /api/v1/services/list` | Services (and Environment, which derives env client-side) |
+| `GET /api/v1/environments/list` | Exists; UI typically does not use it |
 
-Revisioning:
+Host summary fields: `agent_id`, `agent_status`, `commands_platform`, `os_family`, `tags`, `host_type`, `injecto`, nested `services[]`, `status_counters`, `service_count`, `log_upload_status`, `last_seen_at`, `host_facts`, `summary`, `services_short`.
 
-- `tags_revision` increments on changes
+Service list fields: `host` (= agent_id), `host_tags`, `service` (= service_type), `instance_key`, `pid`, `tags`, `group`, `links`, `status`, `heartbeat`, config/log/`safe_config` for the config modal, plus `counters` / `health` (persisted now; June 2026 “not stored” note is obsolete).
 
-### 5) Template
+### Operator mutations
 
-Defined per `service_type`.
+| Action | Method |
+|--------|--------|
+| Set host tags | `PUT /api/v1/agents/{id}/tags` |
+| Set service tags | `PUT /api/v1/agents/{id}/services/tags` |
+| Set group + links | `PUT /api/v1/agents/{id}/services/metadata` |
+| Delete dead service | `DELETE /api/v1/agents/{id}/services?service_type=&instance_key=` |
+| Delete host | `DELETE /api/v1/agents/{id}` |
 
-Fields:
+Logs: `GET /api/v1/agents/{id}/services/log-files` and `.../logs` (query `file`, `mode`, `lines`, `max_bytes`). See [`../README.md`](../README.md).
 
-- `template_id`
-- `service_type`
-- `config_spec`:
-  - allowlisted roots
-  - file path templates with variables (`{{install_root}}`, `{{instance_key}}`, etc.)
-  - list of config file definitions (id, kind, max_size)
-- `log_spec`:
-  - file glob templates
-- optional validation rules
-- `created_at`, `updated_at`
-
-### 6) Job
-
-High-level scheduled intent.
-
-Fields:
-
-- `job_id`
-- `type` (install_package, run_command, collect_file, apply_config, restart_service, etc.)
-- `created_by`
-- `created_at`
-- `target`:
-  - either `hosts[]` (agent_id list)
-  - or tag query
-  - or direct `service instances` scopes
-- `status` (queued, running, succeeded, failed, cancelled)
-- `audit` metadata
-
-### 7) JobRun
-
-Per-target execution record (agent-specific execution).
-
-Fields:
-
-- `job_run_id`
-- `job_id` (FK)
-- `agent_id`
-- `scope` (service_type + instance_key or host-only)
-- `command_spec` (what to execute)
-- `timeout_seconds`
-- `disruptive` (bool)
-- `state` (pending, running, succeeded, failed, cancelled)
-- `started_at`, `ended_at`
-- `exit_code`, `cancelled`, `reason`
-
-### 8) JobLogEvent
-
-Streaming stdout/stderr and optional structured logs.
-
-Fields:
-
-- `job_run_id` or `job_id`
-- `stream` (stdout, stderr)
-- `offset` (monotonic per stream)
-- `ts`
-- `message` (or chunk pointer if stored elsewhere)
-
-### 9) FileSnapshot
-
-Used for config snapshots.
-
-Fields:
-
-- `snapshot_id`
-- `agent_id`
-- `service_instance_id`
-- `path`
-- `sha256`
-- `size`
-- `ts`
-- `content_ref` (pointer to blob store) or inline content if small
-- optional `redaction_info`
-
-## Audit Trail
-
-For every write action (tag change, job creation, config apply), store:
-
-- `who` (user/service)
-- `when`
-- `what` (entity ids + diff or version)
-- `where` (agent_id/scope)
-- result status
-
+The portal also has Jobs, Alerts, Injecto Script Maker, and saved views — see [`portal-phase1-contract.md`](portal-phase1-contract.md) and [`agent-api.md`](agent-api.md). Column sets in the React app have grown past the June 2026 three-tab MVP.

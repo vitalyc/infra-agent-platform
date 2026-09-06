@@ -5,11 +5,13 @@ Audience: control-plane backend, portal shell, product WC authors
 
 Related:
 
-- Design prototype: `Gather UI Requirements` (Figma / React reference)
 - Agent payload: `agent-service/docs/heartbeat-payload.md`
-- Data overview: `docs/ui-data-definition.md`
+- Data model: `control-plane/docs/data-model.md`
 - Agent API: `control-plane/docs/agent-api.md`
-- Auth direction: `control-plane/docs/auth-service-vision.md`
+- Auth: `control-plane/docs/auth-service-vision.md` and [ADR-007](../../docs/decisions/ADR-007-operator-auth-ladder.md)
+- System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)
+
+Phase 1 portal cutover (replace legacy `ui.js`) shipped June 2026. This file keeps the HostsView / product-WC contract. Roadmap and “why” live in [`docs/PROJECT.md`](../../docs/PROJECT.md).
 
 ---
 

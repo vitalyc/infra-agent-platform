@@ -1,20 +1,15 @@
 # agent-ui Architecture
 
-## Purpose
-
-`agent-ui` is a Windows-only helper that allows interactive users to respond to disruptive operations controlled by `agent-service`.
-
-## Goals
-
-- do not surprise active users with installs or restarts
-- keep UI logic out of the system service
-- make defer/cancel flows simple and visible
+Windows-only helper for interactive users responding to disruptive operations. System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Approval policy: [ADR-006](../../docs/decisions/ADR-006-operator-gate-and-auto-accept.md). Job sequence: [`docs/diagrams/job-approval.md`](../../docs/diagrams/job-approval.md).
 
 ## Runtime Model
 
-- started at user logon
-- runs in the interactive user session
-- communicates only with local `agent-service`
+- started at user logon via **one** All Users Startup shortcut (`InfraAgentUI.lnk` → `start-hidden.ps1`)
+- `start-hidden.ps1` starts exactly two Node processes: `poll-open.mjs` and `session-tasks.mjs` (single-instance named pipes; a second start exits)
+- Do not also register an ONLOGON scheduled task — that duplicated the pair (6–7 `node.exe` with PM2)
+- Idle polls must **not** spawn PowerShell: `releaseAgentUiTopmost` runs only after a real window raise. Previously every 2s idle tick spawned `Add-Type` + `Get-Process`, which is why CPU looked fine before login (no launcher) and jumped to 80–90% after login.
+- Window-title PowerShell (`Get-Process msedge,chrome`) runs only when the last known browser PID is gone, not every few seconds while the window is still open.
+- `start-hidden.ps1` must not use CIM; leftover launcher Node PIDs are stopped via pid files + a timed WMIC helper so logon does not leave extra `powershell.exe` in Task Manager.
 
 ## Main Responsibilities
 
@@ -65,9 +60,9 @@ Suggested local endpoints on `agent-service`:
 - `POST /v1/ui/session-tasks/{id}/complete` — ACK from session helper
 - `POST /v1/ui/restart/abort`
 
-The **approve UI** (`public/app.js`) stays decision-only. HKCU writes are handled by `launcher/session-tasks.mjs` (started from `start-hidden.ps1` alongside the approve poller).
+The **approve UI** (`public/app.js`) stays decision-only. HKCU writes are handled by `launcher/session-tasks.mjs` via `reg.exe` (started from `start-hidden.ps1` alongside the approve poller).
 
-Install and update prompts for **package command** jobs should use the same approve / defer / cancel model; see [`docs/install-operations-design.md`](../../docs/install-operations-design.md).
+Install and update prompts for **package command** jobs use the same approve / defer / cancel model; see [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 
 ## Security
 
