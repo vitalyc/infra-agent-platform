@@ -62,7 +62,7 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 ### s3-files
 
 - Own process and listen bind (`S3_FILES_BIND` is passed to `listen`).
-- Browses the **same S3 buckets/prefixes as control-plane**: commands catalog, installator-data/versions, tgi-prod-models/models, and logs when configured. Env names match `CONTROL_PLANE_*`. Local dotenv also reads `control-plane/.env` if `s3-files/.env` is missing.
+- Browses the **same S3 buckets/prefixes as control-plane**: commands catalog (UI **Install packages** — the zips from Queue package job), installator-data/versions, tgi-prod-models/models, and logs when configured. Env names match `CONTROL_PLANE_*`. Local dotenv also reads `control-plane/.env` if `s3-files/.env` is missing.
 - Also browses `s3://infra-agent-platform-packages/infra-agent/` for versioned `infra-agent-installer` zips (`INFRA_AGENT_INSTALLER_S3_BUCKET` / `_PREFIX`).
 - Auth-service BFF (same humans as the portal) or local bearer `S3_FILES_UI_TOKEN`.
 - RBAC: `S3_FILES_ADMIN_ROLES` (default `admin`, `infra-admin`) may PUT/DELETE; other sessions list and download.
@@ -171,7 +171,7 @@ Types implemented:
 
 **One in-flight job per agent process.** See [ADR-009](decisions/ADR-009-single-in-flight-job.md).
 
-Windows: if `policy.require_user_approval`, wait on agent-ui (`awaiting_user`). Linux skips the UI gate. `user_approval_auto_accept_on_timeout` defaults **true** (`!== false` in code). See [ADR-006](decisions/ADR-006-operator-gate-and-auto-accept.md).
+Windows: if `policy.require_user_approval`, wait on agent-ui (`awaiting_user`). Linux skips the UI gate. `user_approval_auto_accept_on_timeout` defaults **true** (`!== false` in code). Portal Jobs and Host → Job History show a live countdown on the `AWAITING_USER` badge (API `approval_wait`, or client-side from `policy` + first `awaiting_user` event). See [ADR-006](decisions/ADR-006-operator-gate-and-auto-accept.md).
 
 Defer: agent POSTs `/api/v1/jobs/{id}/defer` → status stays `queued` with `retry_after` (not a terminal `deferred`). `POST .../run-now` clears the snooze (portal operator or owning agent).
 

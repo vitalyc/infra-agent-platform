@@ -12,7 +12,7 @@ const ROOT_SPECS = [
   },
   {
     id: "commands",
-    label: "Commands",
+    label: "Install packages",
     bucketKey: "CONTROL_PLANE_COMMANDS_S3_BUCKET",
     prefixKey: "CONTROL_PLANE_COMMANDS_S3_PREFIX",
     regionKey: "CONTROL_PLANE_COMMANDS_S3_REGION",

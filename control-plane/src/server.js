@@ -245,7 +245,13 @@ const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
 const DEFAULT_DEFER_MINUTES = 10;
 const MAX_DEFER_MINUTES = 24 * 60;
 
-const { normalizeJobProgress, assessJobStale, JOB_ACTIVE_STATUSES, JOB_TERMINAL_STATUSES } = require("./jobProgress");
+const {
+  normalizeJobProgress,
+  assessJobStale,
+  describeApprovalWait,
+  JOB_ACTIVE_STATUSES,
+  JOB_TERMINAL_STATUSES,
+} = require("./jobProgress");
 
 /** Concatenate streamed stdout/stderr chunks into one plain-text console log. */
 function formatJobLogText(job) {
@@ -287,6 +293,7 @@ function publicJobSnapshot(job) {
     const staleInfo = assessJobStale(job);
     o.stale = staleInfo.stale;
     o.stale_reason = staleInfo.stale_reason;
+    o.approval_wait = describeApprovalWait(job);
     return o;
   } catch {
     return null;

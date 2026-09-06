@@ -13,6 +13,7 @@ import {
 import { LogTextActions } from "./LogTextActions";
 import { InvalidateHostButton } from "./InvalidateHostButton";
 import { CancelJobButton } from "./CancelJobButton";
+import { ApprovalWaitCountdown } from "./ApprovalWaitCountdown";
 import { ServiceInstanceTable } from "./ServiceInstanceTable";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import {
@@ -115,6 +116,11 @@ function HostJobHistory({
                 <span>·</span>
                 <span className={jobStatusTextClass(job.status)}>{job.status}</span>
               </div>
+              {job.status === "awaiting_user" ? (
+                <div className="pl-3.5 text-[10px] font-mono text-amber-600 dark:text-amber-400">
+                  <ApprovalWaitCountdown job={job} />
+                </div>
+              ) : null}
               <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/40">
                 {formatJobWhen(job.updated_at || job.created_at)}
               </div>
@@ -136,8 +142,9 @@ function HostJobHistory({
                 )}
               </div>
               <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-muted-foreground/60 flex-wrap">
-                <span className={cn("inline-flex px-1.5 py-0.5 rounded border uppercase", jobStatusClass(active.status))}>
+                <span className={cn("inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border uppercase", jobStatusClass(active.status))}>
                   {active.status}
+                  {active.status === "awaiting_user" ? <ApprovalWaitCountdown job={active} variant="badge" /> : null}
                 </span>
                 <span>·</span>
                 <span>{active.job_id}</span>
@@ -147,6 +154,9 @@ function HostJobHistory({
                   <span className="text-amber-600 dark:text-amber-400 animate-pulse">· cancelling…</span>
                 ) : null}
               </div>
+              {active.status === "awaiting_user" ? (
+                <ApprovalWaitCountdown job={active} variant="detail" className="mt-2" />
+              ) : null}
             </div>
             <div className="relative flex-1 min-h-0 min-w-0">
               <LogTextActions

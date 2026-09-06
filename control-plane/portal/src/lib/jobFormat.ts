@@ -1,4 +1,4 @@
-import type { JobProgress, JobSnapshot } from "../api/client";
+import type { JobApprovalWait, JobProgress, JobSnapshot } from "../api/client";
 import { dualTheme } from "./statusUi";
 
 // Must mirror the backend's actual terminal set (control-plane/src/jobProgress.js's
@@ -159,6 +159,89 @@ export function formatRetryCountdown(retryAfter?: string | null): string {
   const h = Math.floor(remainingMin / 60);
   const m = remainingMin % 60;
   return `retrying in ${h}h${m ? ` ${m}m` : ""}`;
+}
+
+export function formatClockDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    const mm = m % 60;
+    return mm ? `${h}h ${mm}m` : `${h}h`;
+  }
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+/** Live remaining time until approval auto-accept / expire. Uses deadline_at so the UI can tick locally. */
+export function formatApprovalRemaining(deadlineAt?: string | null, nowMs = Date.now()): string {
+  if (!deadlineAt) return "";
+  const deadlineMs = Date.parse(deadlineAt);
+  if (!Number.isFinite(deadlineMs)) return "";
+  const remainingMs = deadlineMs - nowMs;
+  if (remainingMs <= 0) return "now";
+  return formatClockDuration(remainingMs / 1000);
+}
+
+export function formatApprovalCountdown(
+  wait: { deadline_at: string; auto_accept: boolean } | null | undefined,
+  nowMs = Date.now(),
+): string {
+  if (!wait) return "";
+  const clock = formatApprovalRemaining(wait.deadline_at, nowMs);
+  if (!clock) return "";
+  if (clock === "now") return wait.auto_accept ? "auto-accepting now" : "timed out";
+  return wait.auto_accept ? `auto-accept in ${clock}` : `expires in ${clock}`;
+}
+
+type ApprovalEvent = { at?: string; state?: string; detail?: { reason?: string } };
+
+function firstAwaitingUserAt(job: {
+  state_events?: ApprovalEvent[];
+  updated_at?: string | null;
+  created_at?: string | null;
+}): string | null {
+  const events = Array.isArray(job.state_events) ? job.state_events : [];
+  for (const ev of events) {
+    if (String(ev?.state || "") !== "awaiting_user") continue;
+    if (ev.detail?.reason === "approval_auto_accepted") continue;
+    if (ev.at) return ev.at;
+  }
+  return job.updated_at || job.created_at || null;
+}
+
+/**
+ * Live wait info for awaiting_user. Prefers control-plane `approval_wait`; otherwise
+ * derives deadline from policy + first awaiting_user event (or updated_at). Portal
+ * package jobs default to 600s auto-accept.
+ */
+export function resolveApprovalWait(job: JobSnapshot, nowMs = Date.now()): JobApprovalWait | null {
+  if (String(job.status || "") !== "awaiting_user") return null;
+  const fromApi = job.approval_wait;
+  if (fromApi && fromApi.deadline_at && Number.isFinite(Date.parse(fromApi.deadline_at))) {
+    const deadlineMs = Date.parse(fromApi.deadline_at);
+    const remainingMs = deadlineMs - nowMs;
+    return {
+      ...fromApi,
+      remaining_seconds: Math.max(0, Math.ceil(remainingMs / 1000)),
+      elapsed: remainingMs <= 0,
+    };
+  }
+  const rawTimeout = job.policy?.user_approval_timeout_seconds;
+  const timeoutSec = rawTimeout != null && Number.isFinite(Number(rawTimeout)) && Number(rawTimeout) > 0 ? Number(rawTimeout) : 600;
+  const startedAt = firstAwaitingUserAt(job);
+  const startedMs = Date.parse(startedAt || "");
+  if (!Number.isFinite(startedMs)) return null;
+  const deadlineMs = startedMs + timeoutSec * 1000;
+  const remainingMs = deadlineMs - nowMs;
+  return {
+    started_at: new Date(startedMs).toISOString(),
+    deadline_at: new Date(deadlineMs).toISOString(),
+    timeout_seconds: timeoutSec,
+    auto_accept: job.policy?.user_approval_auto_accept_on_timeout !== false,
+    remaining_seconds: Math.max(0, Math.ceil(remainingMs / 1000)),
+    elapsed: remainingMs <= 0,
+  };
 }
 
 export function jobStatusClass(status: string): string {

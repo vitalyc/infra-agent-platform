@@ -251,6 +251,15 @@ export type JobProgress = {
   pid?: number | null;
 };
 
+export type JobApprovalWait = {
+  started_at: string;
+  deadline_at: string;
+  timeout_seconds: number;
+  auto_accept: boolean;
+  remaining_seconds: number;
+  elapsed: boolean;
+};
+
 export type JobSnapshot = {
   job_id: string;
   type?: string;
@@ -286,6 +295,14 @@ export type JobSnapshot = {
   log_event_count?: number;
   timeout_seconds?: number | null;
   disruptive?: boolean;
+  /** Present while status is awaiting_user — used for the portal auto-accept countdown. */
+  approval_wait?: JobApprovalWait | null;
+  policy?: {
+    require_user_approval?: boolean;
+    user_approval_timeout_seconds?: number;
+    user_approval_auto_accept_on_timeout?: boolean;
+  };
+  state_events?: Array<{ at?: string; state?: string; detail?: { reason?: string } }>;
   entry?: { relative_path?: string; kind?: string };
   package?: { package_key?: string; package_version?: string };
 };
