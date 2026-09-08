@@ -46,7 +46,9 @@ When `LOG_UPLOAD_S3_BUCKET` is set, the agent periodically uploads files matched
 
 Startup logs: `[log-upload] configured: ...` and either `started` or `disabled`. If you set `CONTROL_PLANE_LOGS_S3_BUCKET` but not `LOG_UPLOAD_S3_BUCKET`, a warning explains the mistake.
 
-Object key layout is shared with the control-plane via `lib/logs-s3.js`.
+On SIGTERM/SIGINT the agent clears the upload interval, waits for an in-flight tick if any, then runs one extra tick. The wait is capped at 20 seconds (`[log-upload] shutdown flush ok|timeout`) so a hung PutObject cannot block instance terminate forever.
+
+Object key layout is shared with the control-plane via `lib/logs-s3.js`. Nested glob matches keep directories (job UUID folders). Flat files still upload as a single basename.
 
 ### On-prem mode (no direct AWS access on agent host)
 

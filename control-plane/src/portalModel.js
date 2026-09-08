@@ -1,6 +1,7 @@
 const path = require("path");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 const metricEpisodes = require("./metricEpisodes");
+const { uniqueMacs } = require("./macAddress");
 
 function displayHostname(hostFacts) {
   const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
@@ -229,34 +230,57 @@ function deriveHostType(injecto) {
   return "general";
 }
 
+/** Unique canonical MACs from heartbeat network.macs and/or interfaces[].mac. */
+function hostMacs(hostFacts) {
+  const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  const raw = [];
+  if (Array.isArray(network.macs)) {
+    for (const m of network.macs) raw.push(m);
+  }
+  if (Array.isArray(network.interfaces)) {
+    for (const row of network.interfaces) {
+      if (row && row.mac) raw.push(row.mac);
+    }
+  }
+  return uniqueMacs(raw);
+}
+
+function injectoSummaryFromFacts(hf) {
+  const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
+  const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  if (!injecto) return { injecto: null, nvidia };
+  return {
+    nvidia,
+    injecto: {
+      present: Boolean(injecto.present),
+      injecto_version: injecto.injecto_version || null,
+      medialook_version: injecto.medialook_version || null,
+      medialook_plugin: injecto.medialook_plugin || null,
+      bluefish_mode: injecto.bluefish_mode || null,
+      bluefish_version: injecto.bluefish_version || null,
+      nvidia_gpu_count: nvidia.length,
+      collected_at: injecto.collected_at || null,
+    },
+  };
+}
+
 function buildHostListItem(rec, opts) {
   const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
   const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
   const hf = rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
   const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
-  const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
-  const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
+  const { injecto: injectoSummary, nvidia } = injectoSummaryFromFacts(hf);
   const network = hf.network && typeof hf.network === "object" ? hf.network : {};
   const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
   const ec2InstanceId = typeof ec2.instance_id === "string" && ec2.instance_id.trim() ? ec2.instance_id.trim() : null;
-  const injectoSummary = injecto
-    ? {
-        present: Boolean(injecto.present),
-        injecto_version: injecto.injecto_version || null,
-        medialook_version: injecto.medialook_version || null,
-        medialook_plugin: injecto.medialook_plugin || null,
-        bluefish_mode: injecto.bluefish_mode || null,
-        bluefish_version: injecto.bluefish_version || null,
-        nvidia_gpu_count: nvidia.length,
-        collected_at: injecto.collected_at || null,
-      }
-    : null;
 
   return {
     agent_id: rec.agent_id,
     display_hostname: displayHostname(hf),
     ec2_instance_id: ec2InstanceId,
+    macs: hostMacs(hf),
     agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
@@ -383,4 +407,5 @@ module.exports = {
   hostProducts,
   hostEnvironments,
   deriveHostType,
+  hostMacs,
 };

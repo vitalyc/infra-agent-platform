@@ -13,9 +13,11 @@
       "interfaces": [
         {
           "interface": "ens5",
-          "address": "10.0.1.42"
+          "address": "10.0.1.42",
+          "mac": "02:42:ac:11:00:02"
         }
       ],
+      "macs": ["02:42:ac:11:00:02"],
       "primary_ip": "10.0.1.42",
       "ec2": {
         "instance_id": "i-0abc123def4567890",

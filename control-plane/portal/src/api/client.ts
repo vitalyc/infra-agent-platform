@@ -24,6 +24,8 @@ export type HostListItem = {
   display_hostname: string | null;
   /** EC2 instance id from host_facts.network.ec2 when available (e.g. i-0518…). */
   ec2_instance_id?: string | null;
+  /** Canonical MACs from heartbeat (`aa:bb:…`). Empty until the host agent reports them. */
+  macs?: string[];
   agent_status: string;
   os_family: string | null;
   commands_platform: string | null;
@@ -193,6 +195,7 @@ export type PackagesResponse = {
   platform?: string | null;
   platforms?: string[];
   agent_id?: string | null;
+  audience?: string | null;
   packages: PackageListItem[];
   server_time?: string;
 };
@@ -695,6 +698,7 @@ export function deleteAgent(agentId: string) {
 
 export type LogFileEntry = {
   basename: string;
+  rel_path?: string;
   key: string;
   size: number;
   last_modified: string | null;

@@ -143,6 +143,8 @@ Request:
 }
 ```
 
+The live agent call uses query params, not this JSON body. Send `file_rel` for nested paths (`<jobUUID>/General-date.log`); `file_basename` remains the leaf name for older agents. Control-plane prefers `file_rel`.
+
 Response `200`:
 
 ```json
@@ -563,94 +565,20 @@ Response `200`:
 
 ## 8) Operator API — package catalog and job creation
 
-These routes are called from the **control plane UI** or automation using **operator session / API credentials**, not the host agent token. Exact auth mechanism is implementation-specific (cookies, API keys, or OIDC).
+Operator-facing install integration (list Windows packages, `POST /api/v1/jobs`, poll status + `log_text`) is documented in [`operator-integration-api.md`](operator-integration-api.md). Do not use this section as the job body contract — the current `package_command` request requires `package.artifact` (`url` + `sha256`) and `entry.relative_path`.
 
-**Implemented in MVP (alongside section 4 assignments):**
+Agent-authenticated downloads (not for integrators):
 
-- `GET {BASE}/api/v1/fixtures/package-command-smoke/meta` — returns `sha256`, `entry_relative_path`, and labels for the in-repo smoke zip (Hosts UI “Smoke job” uses this).
-- `GET {BASE}/api/v1/packages` — lists packages under `CONTROL_PLANE_COMMANDS_DIR` (default: repo-root `commands/`: `*.zip` stems + directories).
-- `GET {BASE}/api/v1/packages/{package_key}/commands` — runnable entries (zip root scan or one-level directory scan).
-- `GET {BASE}/api/v1/packages/{package_key}/artifact-meta` — `sha256` + `size_bytes` for zip packages (for building job JSON).
-- `GET {BASE}/api/v1/agents/{agent_id}/command-bundles/{package_key}.zip` — agent-authenticated download of `commands/{package_key}.zip`.
-- `GET {BASE}/api/v1/agents/{agent_id}/script-uploads/{upload_id}.zip` — agent-authenticated download of a Script Maker tmp Custom User File (staging before Publish into `commands/win/`, `commands/AL2023/`, or cross-platform `commands/*.zip`).
-- `GET {BASE}/api/v1/ui/jobs?limit=` — recent jobs for operators (same auth as `/api/v1/hosts/summary`).
-- `POST {BASE}/api/v1/jobs` — create a `package_command` job (body as in subsection below).
+- `GET {BASE}/api/v1/agents/{agent_id}/command-bundles/{package_key}.zip`
+- `GET {BASE}/api/v1/agents/{agent_id}/command-bundles/{platform}/{package_key}.zip`
+- `GET {BASE}/api/v1/agents/{agent_id}/script-uploads/{upload_id}.zip`
 
-The JSON shapes in the subsections below match the **current** `GET /packages` and `GET /packages/{key}/commands` responses where noted; optional fields like `latest_version` / pagination are not implemented yet.
+Smoke fixture (portal Hosts “Smoke job”):
 
-### `GET {BASE}/api/v1/packages`
+- `GET {BASE}/api/v1/fixtures/package-command-smoke/meta`
+- `GET {BASE}/api/v1/agents/{agent_id}/fixtures/package-command-smoke.zip`
 
-Lists packages discovered on disk under `CONTROL_PLANE_COMMANDS_DIR` (each `*.zip` stem and each subdirectory that is not shadowed by a same-named zip).
-
-Response `200` (example):
-
-```json
-{
-  "commands_dir": "C:\\\\work\\\\infra-agent-platform\\\\commands",
-  "packages": [
-    { "package_key": "smoke", "kind": "zip" }
-  ],
-  "server_time": "2026-05-14T10:00:00.000Z"
-}
-```
-
-### `GET {BASE}/api/v1/packages/{package_key}/commands`
-
-Lists commands for a package (no `version` query yet; zip contents are scanned at request time).
-
-Response `200` (example):
-
-```json
-{
-  "package_key": "smoke",
-  "kind": "zip",
-  "commands": [
-    {
-      "command_ref": "smoke/hello",
-      "display_name": "smoke\\\\hello",
-      "entry_relative_path": "hello.bat",
-      "disruptive": true
-    }
-  ],
-  "server_time": "2026-05-14T10:00:00.000Z"
-}
-```
-
-Index rules:
-
-- Prefer `commands.json` inside the package (see [commands.manifest.schema.json](../../docs/schemas/commands.manifest.schema.json)).
-- Otherwise the server may derive commands by scanning allowlisted extensions (`.exe`, `.bat`, `.cmd`) — policy choice; see design doc open questions.
-
-### `POST {BASE}/api/v1/jobs`
-
-Creates a job targeting one or more hosts (minimal shape; targeting details are implementation-flexible).
-
-Request (single host, package command):
-
-```json
-{
-  "type": "package_command",
-  "targets": {
-    "agent_ids": ["Host1"]
-  },
-  "command_ref": "cudasnik/update_1.3.6.8",
-  "package_version": "1.3.6.8",
-  "policy": {
-    "require_user_approval": true,
-    "materialize_before_user_approval": false
-  },
-  "timeout_seconds": 7200
-}
-```
-
-Response `201`:
-
-```json
-{
-  "job_id": "job-pkg-42",
-  "per_target": [{ "agent_id": "Host1", "status": "queued" }]
-}
-```
+Index rules for zip contents: prefer `commands.json` ([commands.manifest.schema.json](../../docs/schemas/commands.manifest.schema.json)); otherwise scan allowlisted extensions (`.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`).
 
 ## 9) Desired tags pull (optional for MVP)
 
@@ -662,6 +590,7 @@ Else:
 
 ## Related
 
+- [`operator-integration-api.md`](operator-integration-api.md) — operator packages / install job / status+log
 - [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) — current system, job lifecycle, Windows gate
 - [ADR-008](../../docs/decisions/ADR-008-package-command-model.md) — package/command model
 - [`agent-ui/docs/architecture.md`](../../agent-ui/docs/architecture.md) — local approve/defer/prepare

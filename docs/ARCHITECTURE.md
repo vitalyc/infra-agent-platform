@@ -113,7 +113,7 @@ Pull (poll):
 
 Heartbeat responses may include a rotated `control_token`. Assignments include `pending_jobs`, `deferred_jobs`, `cancelled_job_ids`, and `active_job_pids` (orphan reconciliation).
 
-Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
+Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Operator install integration (packages, `POST /jobs`, job status/log): [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
 
 ## Identity
 
@@ -156,7 +156,9 @@ Agent tails `log_targets` of kind `file_glob`. `kind: stdout` is not collected.
 - `LOG_UPLOAD_MODE=s3` — agent PutObject (needs AWS creds / instance role)
 - `LOG_UPLOAD_MODE=control_plane` — agent posts to CP; CP writes S3 (on-prem hosts with no AWS)
 
-Object key layout: `lib/logs-s3.js` → `{prefix}/{agentId}/{serviceType}/{instanceKeyHash}/{basename}`.
+On SIGTERM/SIGINT the agent stops the upload interval, waits for an in-flight tick if any, then runs one extra tick (capped at ~20s) so ASG scale-in can still push the last file snapshots.
+
+Object key layout: `lib/logs-s3.js` → `{prefix}/{agentId}/{serviceType}/{instanceKeyHash}/{relativePath}`. Nested glob matches keep folder segments (e.g. `log/<jobUUID>/General-date.log`). Flat files stay a single basename, same as before.
 
 Portal log viewer reads the same bucket (`CONTROL_PLANE_LOGS_S3_*`).
 
@@ -182,7 +184,7 @@ Cancel: `POST /api/v1/jobs/{id}/cancel`
 
 Approval waiters are **RAM-only** in `localUiBridge.js`. Agent restart during `awaiting_user` can leave the job off the assignment queue with no waiter — and single-in-flight then blocks later jobs. Operator cancel of `awaiting_user` was added to unwedge that case from the portal.
 
-Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json).
+Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (`package_key` prefix `injecto-`).
 
 Injecto versions/models: live S3 listed and proxied by control-plane (`installator-data/versions/`, `tgi-prod-models/models/`). Agent uses `s3_tree` (manifest + per-file GET). Zip packages are sha256-checked; the `s3_tree` path checks size (etag on the manifest is not used as an integrity check today).
 

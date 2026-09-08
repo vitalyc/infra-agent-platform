@@ -27,7 +27,7 @@ There is no SQL database. There is no `Template` table. `desired_tags_revision` 
 
 Stored per `agent_id`:
 
-- `host_facts` — os, hostname, `display_hostname`, `commands_platform` (`win` \| `AL2023`), network, optional `network.ec2`, optional `host_facts.injecto`, `config_tags`, `agent_version`
+- `host_facts` — os, hostname, `display_hostname`, `commands_platform` (`win` \| `AL2023`), network (`interfaces`, `macs`, optional `network.ec2`), optional `host_facts.injecto`, `config_tags`, `agent_version`
 - `host_status` — health, uptime, system CPU/mem/disk, log_upload
 - `tags` — operator `PUT /api/v1/agents/{id}/tags`
 - `service_instances[]` — last heartbeat snapshot plus operator metadata overlays

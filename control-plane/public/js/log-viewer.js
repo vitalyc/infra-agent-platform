@@ -259,10 +259,18 @@
     URL.revokeObjectURL(objectUrl);
   }
 
+  function fileId(f) {
+    return (f && (f.rel_path || f.basename)) || "";
+  }
+
+  function fileLabel(f) {
+    return fileId(f) || "?";
+  }
+
   function renderFileList(files, meta) {
     const q = getFileFilterQuery();
     const filtered = q
-      ? (files || []).filter((f) => String(f.basename || "").toLowerCase().includes(q))
+      ? (files || []).filter((f) => fileId(f).toLowerCase().includes(q) || String(f.basename || "").toLowerCase().includes(q))
       : (files || []);
     fileListEl.innerHTML = "";
     const j = meta || {};
@@ -295,17 +303,19 @@
       return;
     }
     filesToRender.forEach((f) => {
+      const id = fileId(f);
+      const label = fileLabel(f);
       const basename = f.basename || "";
       const row = document.createElement("div");
       row.className = "list-group-item log-file-row d-flex align-items-center justify-content-between gap-2";
-      row.dataset.file = basename;
+      row.dataset.file = id;
 
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-sm btn-link p-0 log-file-item text-start flex-grow-1";
-      btn.dataset.file = basename;
-      btn.textContent = (basename || "?") + " (" + formatBytes(f.size) + ")";
-      if (basename === selectedFile) {
+      btn.dataset.file = id;
+      btn.textContent = label + " (" + formatBytes(f.size) + ")";
+      if (id === selectedFile) {
         btn.classList.add("active");
         row.classList.add("active");
       }
@@ -328,12 +338,12 @@
       dl.href = "#";
       dl.setAttribute("download", basename || "log.txt");
       dl.setAttribute("title", "Download log file");
-      dl.setAttribute("aria-label", "Download " + (basename || "log file"));
+      dl.setAttribute("aria-label", "Download " + (label || "log file"));
       dl.innerHTML = "<i class='fa-solid fa-download' aria-hidden='true'></i>";
       dl.addEventListener("click", async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        await downloadLogFile(basename);
+        await downloadLogFile(id);
       });
 
       const loadingIcon = document.createElement("span");

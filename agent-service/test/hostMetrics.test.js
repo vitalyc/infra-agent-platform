@@ -1,6 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { computeCpuPercentFromDelta, sampleOsCpuTimes } = require("../src/hostMetrics");
+const {
+  computeCpuPercentFromDelta,
+  sampleOsCpuTimes,
+  collectLocalNetworkInterfaces,
+} = require("../src/hostMetrics");
+const { macKey } = require("../src/macAddress");
 
 test("computeCpuPercentFromDelta returns null without previous sample", () => {
   assert.equal(computeCpuPercentFromDelta(null, { idle: 100, total: 200 }), null);
@@ -23,4 +28,21 @@ test("sampleOsCpuTimes returns idle/total counters", () => {
   assert.ok(Number.isFinite(sample.idle));
   assert.ok(Number.isFinite(sample.total));
   assert.ok(sample.total >= sample.idle);
+});
+
+test("collectLocalNetworkInterfaces includes macs and per-interface mac", () => {
+  const net = collectLocalNetworkInterfaces();
+  assert.ok(Array.isArray(net.interfaces));
+  assert.ok(Array.isArray(net.macs));
+  for (const row of net.interfaces) {
+    assert.ok(row.interface);
+    assert.ok(row.address);
+    if (row.mac != null) {
+      assert.match(row.mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/);
+    }
+  }
+  for (const mac of net.macs) {
+    assert.match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/);
+    assert.ok(macKey(mac));
+  }
 });

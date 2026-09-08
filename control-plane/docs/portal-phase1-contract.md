@@ -8,6 +8,7 @@ Related:
 - Agent payload: `agent-service/docs/heartbeat-payload.md`
 - Data model: `control-plane/docs/data-model.md`
 - Agent API: `control-plane/docs/agent-api.md`
+- Operator install integration: `control-plane/docs/operator-integration-api.md`
 - Auth: `control-plane/docs/auth-service-vision.md` and [ADR-007](../../docs/decisions/ADR-007-operator-auth-ladder.md)
 - System: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)
 
