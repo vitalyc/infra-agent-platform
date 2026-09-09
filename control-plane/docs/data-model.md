@@ -21,7 +21,8 @@ There is no SQL database. There is no `Template` table. `desired_tags_revision` 
 | `service_type` | Service | App or discovery rule |
 | `instance_key` | Service | App-defined; composite uniqueness `(agent_id, service_type, instance_key)` case-insensitive on key |
 | `instance_id` | Agent-local | Derived hash on the agent; **not** a primary portal key |
-| `job_id` | Job | Control-plane generated |
+| `job_id` | Job | Control-plane generated (`job-N`). One stored job per host for package/recipe fan-out |
+| `batch_id` | Job group (display) | Control-plane generated (`batch-N`) when a POST targets more than one host |
 
 ## Agent record
 
@@ -50,9 +51,11 @@ Operator can `PUT` service tags and metadata (`group` + `links`).
 
 One job document per `job_id` (not a separate JobRun table). Types: `package_command`, `injecto_recipe`, `pm2_service_action`, `service_config_update`.
 
+`package_command` and `injecto_recipe` fan out: one stored job per host (`target_agent_ids` length 1). A multi-host POST stamps the same `batch_id` on those jobs for grouping in the portal. See [ADR-014](../../docs/decisions/ADR-014-one-job-per-host.md).
+
 States used in code: `queued`, `awaiting_user`, `downloading`, `running`, `succeeded`, `failed`, `user_rejected`, `cancelled`. Defer keeps `queued` plus `retry_after` / `defer_count`.
 
-Also: `log_events`, `state_events`, `progress`, `cancel_requested_at`, `target_agent_ids`, policy (`require_user_approval`, `user_approval_auto_accept_on_timeout`).
+Also: `log_events`, `state_events`, `progress`, `cancel_requested_at`, `target_agent_ids`, `batch_id`, policy (`require_user_approval`, `user_approval_auto_accept_on_timeout`).
 
 ## UI views
 

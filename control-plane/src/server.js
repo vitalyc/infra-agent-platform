@@ -283,6 +283,37 @@ function sumJobLogChars(events) {
   return total;
 }
 
+function dedupeAgentIds(agentIds) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of agentIds || []) {
+    const id = String(raw || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/** Fill `{agent_id}` (or a baked /agents/<id>/command-bundles/ path) for this host. */
+function resolveArtifactUrlForAgent(urlStr, agentId) {
+  let resolved = String(urlStr || "");
+  if (!resolved) return resolved;
+  const encoded = encodeURIComponent(agentId);
+  if (resolved.includes("{agent_id}")) {
+    return resolved.replace(/\{agent_id\}/g, encoded);
+  }
+  return resolved.replace(/(\/api\/v1\/agents\/)([^/]+)(\/command-bundles\/)/, `$1${encoded}$3`);
+}
+
+function rewritePackageArtifactForAgent(pkg, agentId) {
+  if (!pkg || typeof pkg !== "object") return pkg;
+  const artifact = pkg.artifact && typeof pkg.artifact === "object" ? { ...pkg.artifact } : null;
+  if (!artifact) return pkg;
+  if (artifact.url) artifact.url = resolveArtifactUrlForAgent(artifact.url, agentId);
+  return { ...pkg, artifact };
+}
+
 /** Deep clone job for API / stdout; drops internal counters and structured log chunks. */
 function publicJobSnapshot(job) {
   if (!job || !job.job_id) return null;
@@ -345,6 +376,7 @@ class Store {
     this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
     this.jobs = new Map();
     this.jobSeq = 1;
+    this.batchSeq = 1;
     this.jobRetentionMax = Math.max(0, Number(o.jobRetentionMax ?? 500));
     this.jobRetentionMs = Math.max(0, Number(o.jobRetentionMs ?? 7 * 24 * 60 * 60 * 1000));
     this.jobLogMaxChars = Math.max(0, Number(o.jobLogMaxChars ?? 600_000));
@@ -420,6 +452,12 @@ class Store {
       if (m) maxSeq = Math.max(maxSeq, Number(m[1]) + 1);
     }
     this.jobSeq = Math.max(1, maxSeq);
+    let maxBatchSeq = Number.isFinite(Number(data.batch_seq)) ? Number(data.batch_seq) : 1;
+    for (const j of this.jobs.values()) {
+      const m = String(j.batch_id || "").match(/^batch-(\d+)$/);
+      if (m) maxBatchSeq = Math.max(maxBatchSeq, Number(m[1]) + 1);
+    }
+    this.batchSeq = Math.max(1, maxBatchSeq);
     this.uiViews = Array.isArray(data.ui_views) ? data.ui_views : [];
     this.dirty = false;
   }
@@ -427,6 +465,7 @@ class Store {
   _normalizeJobRecord(j) {
     const out = { ...j };
     out.target_agent_ids = Array.isArray(out.target_agent_ids) ? out.target_agent_ids.map(String) : [];
+    out.batch_id = out.batch_id != null && String(out.batch_id).trim() ? String(out.batch_id).trim() : null;
     out.log_events = Array.isArray(out.log_events) ? out.log_events : [];
     out.state_events = Array.isArray(out.state_events) ? out.state_events : [];
     if (!out.created_at) out.created_at = new Date().toISOString();
@@ -476,11 +515,31 @@ class Store {
     return id;
   }
 
+  _nextBatchId() {
+    const id = `batch-${this.batchSeq}`;
+    this.batchSeq += 1;
+    return id;
+  }
+
+  _jobCreateResponse(jobs, batchId) {
+    const jobIds = jobs.map((j) => j.job_id);
+    return {
+      job_id: jobIds[0],
+      job_ids: jobIds,
+      ...(batchId ? { batch_id: batchId } : {}),
+      per_target: jobs.map((job) => ({
+        agent_id: job.target_agent_ids[0],
+        job_id: job.job_id,
+        status: job.status || "queued",
+      })),
+    };
+  }
+
   createPackageCommandJob(payload) {
     const type = String(payload.type || "").trim();
     if (type !== "package_command") throw new Error("invalid_job_type");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (!agentIds.length) throw new Error("agent_ids_required");
     const commandRef = String(payload.command_ref || "").trim();
     if (!commandRef) throw new Error("command_ref_required");
@@ -493,65 +552,71 @@ class Store {
     if (!isS3Tree && !artifact.sha256) throw new Error("package_artifact_required");
     if (!entry.relative_path) throw new Error("entry_relative_path_required");
     const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
-    const jobId = this._nextJobId();
-    const job = this._normalizeJobRecord({
-      job_id: jobId,
-      type: "package_command",
-      status: "queued",
-      command_ref: commandRef,
-      package_key: String(pkg.package_key || "").trim() || null,
-      package_version: String(payload.package_version || pkg.package_version || "").trim() || null,
-      package: {
+    const nowIso = new Date().toISOString();
+    const batchId = agentIds.length > 1 ? this._nextBatchId() : null;
+    const created = [];
+    for (const agentId of agentIds) {
+      const jobId = this._nextJobId();
+      const job = this._normalizeJobRecord({
+        job_id: jobId,
+        type: "package_command",
+        status: "queued",
+        command_ref: commandRef,
         package_key: String(pkg.package_key || "").trim() || null,
-        package_version: String(pkg.package_version || "").trim() || null,
-        artifact: {
-          kind: artifactKind,
-          url: String(artifact.url),
-          sha256: artifact.sha256 ? String(artifact.sha256).toLowerCase().trim() : null,
-          size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
-          source: artifact.source != null ? String(artifact.source).trim() || null : null,
-          name: artifact.name != null ? String(artifact.name).trim() || null : null,
+        package_version: String(payload.package_version || pkg.package_version || "").trim() || null,
+        package: {
+          package_key: String(pkg.package_key || "").trim() || null,
+          package_version: String(pkg.package_version || "").trim() || null,
+          artifact: {
+            kind: artifactKind,
+            url: resolveArtifactUrlForAgent(String(artifact.url), agentId),
+            sha256: artifact.sha256 ? String(artifact.sha256).toLowerCase().trim() : null,
+            size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+            source: artifact.source != null ? String(artifact.source).trim() || null : null,
+            name: artifact.name != null ? String(artifact.name).trim() || null : null,
+          },
         },
-      },
-      entry: {
-        relative_path: String(entry.relative_path).replace(/\\/g, "/"),
-        argv_extra: Array.isArray(entry.argv_extra) ? entry.argv_extra.map(String) : [],
-        kind: String(entry.kind || "exe"),
-      },
-      policy: {
-        require_user_approval: Boolean(policy.require_user_approval),
-        materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
-        user_approval_timeout_seconds:
-          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
-        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
-        user_approval_prompt:
-          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
-            ? {
-                title:
-                  policy.user_approval_prompt.title != null
-                    ? String(policy.user_approval_prompt.title).trim() || null
-                    : null,
-                description:
-                  policy.user_approval_prompt.description != null
-                    ? String(policy.user_approval_prompt.description).trim() || null
-                    : null,
-              }
-            : null,
-      },
-      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
-      disruptive: Boolean(payload.disruptive),
-      target_agent_ids: agentIds,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-    this.jobs.set(jobId, job);
+        entry: {
+          relative_path: String(entry.relative_path).replace(/\\/g, "/"),
+          argv_extra: Array.isArray(entry.argv_extra) ? entry.argv_extra.map(String) : [],
+          kind: String(entry.kind || "exe"),
+        },
+        policy: {
+          require_user_approval: Boolean(policy.require_user_approval),
+          materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
+          user_approval_timeout_seconds:
+            policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+          user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+          user_approval_prompt:
+            policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+              ? {
+                  title:
+                    policy.user_approval_prompt.title != null
+                      ? String(policy.user_approval_prompt.title).trim() || null
+                      : null,
+                  description:
+                    policy.user_approval_prompt.description != null
+                      ? String(policy.user_approval_prompt.description).trim() || null
+                      : null,
+                }
+              : null,
+        },
+        timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+        disruptive: Boolean(payload.disruptive),
+        target_agent_ids: [agentId],
+        ...(batchId ? { batch_id: batchId } : {}),
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+      this.jobs.set(jobId, job);
+      created.push(job);
+    }
     this.markDirty();
     // eslint-disable-next-line no-console
-    console.log(`[jobs] created ${jobId} package_command targets=${agentIds.join(",")} ref=${commandRef}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((agent_id) => ({ agent_id, status: "queued" })),
-    };
+    console.log(
+      `[jobs] created ${created.map((j) => j.job_id).join(",")} package_command targets=${agentIds.join(",")} ref=${commandRef}${batchId ? ` batch=${batchId}` : ""}`,
+    );
+    return this._jobCreateResponse(created, batchId);
   }
 
   createPm2ServiceActionJob(payload) {
@@ -560,7 +625,7 @@ class Store {
     const action = String(payload.action || "").trim().toLowerCase();
     if (action !== "restart" && action !== "stop") throw new Error("invalid_pm2_action");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (agentIds.length !== 1) throw new Error("pm2_service_action_single_agent_required");
     const scope = payload.scope && typeof payload.scope === "object" ? payload.scope : {};
     const serviceType = String(scope.service_type || "").trim();
@@ -592,17 +657,14 @@ class Store {
     this.markDirty();
     // eslint-disable-next-line no-console
     console.log(`[jobs] created ${jobId} pm2_service_action agent=${agentId} action=${action} pm2=${pm2Name} service=${serviceType}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
-    };
+    return this._jobCreateResponse([job], null);
   }
 
   createServiceConfigUpdateJob(payload) {
     const type = String(payload.type || "").trim();
     if (type !== "service_config_update") throw new Error("invalid_job_type");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (agentIds.length !== 1) throw new Error("service_config_update_single_agent_required");
     const scope = payload.scope && typeof payload.scope === "object" ? payload.scope : {};
     const serviceType = String(scope.service_type || payload.service_type || "").trim();
@@ -666,19 +728,14 @@ class Store {
     this.markDirty();
     // eslint-disable-next-line no-console
     console.log(`[jobs] created ${jobId} service_config_update agent=${agentId} service=${serviceType}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
-    };
+    return this._jobCreateResponse([job], null);
   }
 
   createInjectoRecipeJob(payload) {
     const type = String(payload.type || "").trim();
     if (type !== "injecto_recipe") throw new Error("invalid_job_type");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids)
-      ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean)
-      : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (!agentIds.length) throw new Error("agent_ids_required");
     const stepsIn = Array.isArray(payload.steps) ? payload.steps : [];
     if (!stepsIn.length) throw new Error("steps_required");
@@ -739,50 +796,65 @@ class Store {
       };
     });
     const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
-    const jobId = this._nextJobId();
-    const job = this._normalizeJobRecord({
-      job_id: jobId,
-      type: "injecto_recipe",
-      status: "queued",
-      command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
-      steps,
-      recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
-      policy: {
-        require_user_approval: policy.require_user_approval !== false,
-        user_approval_timeout_seconds:
-          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
-        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
-        user_approval_prompt:
-          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
-            ? {
-                title:
-                  policy.user_approval_prompt.title != null
-                    ? String(policy.user_approval_prompt.title).trim() || null
-                    : null,
-                description:
-                  policy.user_approval_prompt.description != null
-                    ? String(policy.user_approval_prompt.description).trim() || null
-                    : null,
-              }
-            : {
-                title: "Injecto install recipe",
-                description: `Run ${steps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
-              },
-      },
-      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
-      disruptive: payload.disruptive !== false,
-      target_agent_ids: agentIds,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-    this.jobs.set(jobId, job);
+    const nowIso = new Date().toISOString();
+    const batchId = agentIds.length > 1 ? this._nextBatchId() : null;
+    const created = [];
+    for (const agentId of agentIds) {
+      const jobId = this._nextJobId();
+      const hostSteps = steps.map((s) => {
+        if (s.op !== "package_command") {
+          return { ...s, values: s.values && typeof s.values === "object" ? { ...s.values } : {} };
+        }
+        return {
+          ...s,
+          package: rewritePackageArtifactForAgent(s.package, agentId),
+        };
+      });
+      const job = this._normalizeJobRecord({
+        job_id: jobId,
+        type: "injecto_recipe",
+        status: "queued",
+        command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
+        steps: hostSteps,
+        recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
+        policy: {
+          require_user_approval: policy.require_user_approval !== false,
+          user_approval_timeout_seconds:
+            policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+          user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+          user_approval_prompt:
+            policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+              ? {
+                  title:
+                    policy.user_approval_prompt.title != null
+                      ? String(policy.user_approval_prompt.title).trim() || null
+                      : null,
+                  description:
+                    policy.user_approval_prompt.description != null
+                      ? String(policy.user_approval_prompt.description).trim() || null
+                      : null,
+                }
+              : {
+                  title: "Injecto install recipe",
+                  description: `Run ${hostSteps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
+                },
+        },
+        timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+        disruptive: payload.disruptive !== false,
+        target_agent_ids: [agentId],
+        ...(batchId ? { batch_id: batchId } : {}),
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+      this.jobs.set(jobId, job);
+      created.push(job);
+    }
     this.markDirty();
     // eslint-disable-next-line no-console
-    console.log(`[jobs] created ${jobId} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
-    };
+    console.log(
+      `[jobs] created ${created.map((j) => j.job_id).join(",")} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}${batchId ? ` batch=${batchId}` : ""}`,
+    );
+    return this._jobCreateResponse(created, batchId);
   }
 
   createJob(payload) {
@@ -1219,6 +1291,7 @@ class Store {
       agents: Array.from(this.agents.values()),
       jobs: Array.from(this.jobs.values()),
       job_seq: this.jobSeq,
+      batch_seq: this.batchSeq,
       ui_views: this.uiViews,
     });
   }

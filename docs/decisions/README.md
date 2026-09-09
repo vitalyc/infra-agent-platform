@@ -19,6 +19,7 @@ This directory contains significant technical, architectural, infrastructure, an
 | [ADR-011](ADR-011-gha-ssm-deploy.md) | GitHub Actions OIDC → S3 → SSM → PM2 | Accepted | 2026-05-25 |
 | [ADR-012](ADR-012-windows-and-linux.md) | Dual OS agents; agent-ui Windows-only | Accepted | 2026-04-16 |
 | [ADR-013](ADR-013-s3-files-service.md) | Standalone `s3-files` service for operator S3 browse (not a CP plugin) | Accepted | 2026-08-31 |
+| [ADR-014](ADR-014-one-job-per-host.md) | One job document per host; multi-target POST fans out | Accepted | 2026-09-09 |
 
 ## Status values
 

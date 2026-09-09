@@ -50,7 +50,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   const [selectedIdx, setSelectedIdx] = useState("");
   const [requireApproval, setRequireApproval] = useState(approvalSupported);
   const [queueing, setQueueing] = useState(false);
-  const [queuedJobId, setQueuedJobId] = useState<string | null>(null);
+  const [queuedJobIds, setQueuedJobIds] = useState<string[]>([]);
+  const [queuedBatchId, setQueuedBatchId] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,7 +70,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
       setPackages([]);
       setCatalogError(null);
       setSelectedIdx("");
-      setQueuedJobId(null);
+      setQueuedJobIds([]);
+      setQueuedBatchId(null);
       setQueueError(null);
       return;
     }
@@ -80,7 +82,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
     setOptions([]);
     setPackages([]);
     setSelectedIdx("");
-    setQueuedJobId(null);
+    setQueuedJobIds([]);
+    setQueuedBatchId(null);
     setQueueError(null);
 
     loadPackageCommandOptions(primaryHost.agent_id, hostPlatform)
@@ -129,14 +132,15 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
     setQueueing(true);
     setQueueError(null);
     try {
-      const jobId = await queuePackageCommandJob({
+      const result = await queuePackageCommandJob({
         hosts: agentIds,
         hostPlatform,
         choice,
         requireUserApproval: approvalSupported && requireApproval,
       });
-      setQueuedJobId(jobId || null);
-      onQueued?.(agentIds, jobId);
+      setQueuedJobIds(result.job_ids);
+      setQueuedBatchId(result.batch_id);
+      onQueued?.(agentIds, result.job_id);
     } catch (e) {
       setQueueError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -144,7 +148,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
     }
   }
 
-  const queueDisabled = loading || queueing || !!queuedJobId || !options.length || mixedPlatforms || !targets.length;
+  const queueDisabled = loading || queueing || queuedJobIds.length > 0 || !options.length || mixedPlatforms || !targets.length;
 
   return (
     <PortalModal
@@ -162,7 +166,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
             onClick={() => void handleQueue()}
             className={btnPrimaryClassName("px-3 py-1.5 text-xs disabled:opacity-40 disabled:cursor-not-allowed")}
           >
-            {queueing ? "Queueing…" : targets.length > 1 ? `Queue job on ${targets.length} hosts` : "Queue job"}
+            {queueing ? "Queueing…" : targets.length > 1 ? `Queue ${targets.length} jobs` : "Queue job"}
           </button>
         </>
       }
@@ -280,26 +284,32 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         <div className="text-xs border border-border rounded-md p-3 bg-muted/20 min-h-[4rem] max-h-52 overflow-auto font-mono">
           {loading && <div className="text-muted-foreground">Loading command catalog…</div>}
           {queueError && <div className="text-red-400">{queueError}</div>}
-          {queuedJobId && (
+          {queuedJobIds.length > 0 && (
             <div className="space-y-2 text-foreground">
               <div>
-                Queued package job {queuedJobId}
-                {targets.length > 1 ? ` on ${targets.length} hosts` : ""}.
+                Queued {queuedJobIds.length} {queuedJobIds.length === 1 ? "job" : "jobs"}
+                {queuedBatchId ? ` (${queuedBatchId})` : ""}
+                {targets.length > 1 ? ` — one per host` : ""}.
               </div>
+              {queuedJobIds.length > 1 && (
+                <div className="text-muted-foreground">
+                  {queuedJobIds.join(", ")}
+                </div>
+              )}
               <div className="flex flex-wrap gap-3">
                 <Link
-                  to={`/jobs?job=${encodeURIComponent(queuedJobId)}`}
+                  to={`/jobs?job=${encodeURIComponent(queuedJobIds[0])}`}
                   className="text-primary hover:underline"
                   onClick={onClose}
                 >
-                  View job log →
+                  {queuedJobIds.length > 1 ? "View jobs →" : "View job log →"}
                 </Link>
-                {targets.length === 1 && (
+                {targets.length === 1 && queuedJobIds[0] && (
                   <button
                     type="button"
                     className="text-primary hover:underline"
                     onClick={() => {
-                      onQueued?.(agentIds, queuedJobId);
+                      onQueued?.(agentIds, queuedJobIds[0]);
                       onClose();
                     }}
                   >

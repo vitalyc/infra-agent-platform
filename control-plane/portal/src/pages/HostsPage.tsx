@@ -1384,7 +1384,9 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
           hosts={packageJobHosts}
           onClose={() => setPackageJobHosts(null)}
           onQueued={(agentIds, jobId) => {
-            setFocusJob({ agentId: agentIds[0], jobId });
+            if (agentIds.length === 1) {
+              setFocusJob({ agentId: agentIds[0], jobId });
+            }
             setExpandedIds((prev) => {
               const next = new Set(prev);
               for (const id of agentIds) next.add(id);

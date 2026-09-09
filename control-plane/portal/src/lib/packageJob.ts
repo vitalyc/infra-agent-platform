@@ -61,7 +61,7 @@ function buildArtifactUrlSuffixTemplate(choice: PackageCommandOption, hostPlatfo
   return `/api/v1/agents/{agent_id}/command-bundles/${encodeURIComponent(choice.package_key)}.zip`;
 }
 
-/** Single-host jobs resolve {agent_id}; multi-host jobs keep the placeholder for each agent at download time. */
+/** Single-host jobs resolve {agent_id}; multi-host jobs keep the placeholder — control-plane fills it per fanned-out job. */
 function buildArtifactUrlForJob(
   hosts: string[],
   choice: PackageCommandOption,
@@ -145,7 +145,7 @@ export async function queuePackageCommandJob(opts: {
   hostPlatform: string;
   choice: PackageCommandOption;
   requireUserApproval: boolean;
-}): Promise<string> {
+}): Promise<{ job_id: string; job_ids: string[]; batch_id: string | null }> {
   const { hosts, hostPlatform, choice, requireUserApproval } = opts;
   const agentIds = hosts.map((h) => String(h || "").trim()).filter(Boolean);
   if (!agentIds.length) throw new Error("No target hosts selected.");
@@ -195,7 +195,17 @@ export async function queuePackageCommandJob(opts: {
     disruptive: Boolean(choice.disruptive),
   };
   const result = await createPackageJob(body);
-  return String(result.job_id || "");
+  const jobId = String(result.job_id || "");
+  const jobIds = Array.isArray(result.job_ids) && result.job_ids.length
+    ? result.job_ids.map((id) => String(id))
+    : jobId
+      ? [jobId]
+      : [];
+  return {
+    job_id: jobId,
+    job_ids: jobIds,
+    batch_id: result.batch_id ? String(result.batch_id) : null,
+  };
 }
 
 /** True when agent-ui (interactive Approve/Defer/Reject) is expected on the host. */
@@ -232,7 +242,7 @@ export async function queueRestartHostJob(opts: {
     hostPlatform,
     choice,
     requireUserApproval,
-  });
+  }).then((result) => result.job_id);
 }
 
 export type { PackageArtifactMeta };

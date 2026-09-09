@@ -171,7 +171,7 @@ Types implemented:
 - `pm2_service_action`
 - `service_config_update`
 
-**One in-flight job per agent process.** See [ADR-009](decisions/ADR-009-single-in-flight-job.md).
+**One in-flight job per agent process.** See [ADR-009](decisions/ADR-009-single-in-flight-job.md). `POST /api/v1/jobs` with several `agent_ids` creates **one job document per host** (shared `batch_id` for display). Status, logs, and assignments are not shared across hosts. See [ADR-014](decisions/ADR-014-one-job-per-host.md).
 
 Windows: if `policy.require_user_approval`, wait on agent-ui (`awaiting_user`). Linux skips the UI gate. `user_approval_auto_accept_on_timeout` defaults **true** (`!== false` in code). Portal Jobs and Host → Job History show a live countdown on the `AWAITING_USER` badge (API `approval_wait`, or client-side from `policy` + first `awaiting_user` event). See [ADR-006](decisions/ADR-006-operator-gate-and-auto-accept.md).
 

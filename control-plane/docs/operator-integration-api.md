@@ -46,7 +46,7 @@ GET  /api/v1/ui/jobs/{job_id}   (poll until terminal)
      → status, log_text
 ```
 
-The agent polls assignments (default 15s), so a queued job is not instant. One in-flight job per host.
+The agent polls assignments (default 15s), so a queued job is not instant. One in-flight job per host. Several `agent_ids` create one job per host ([ADR-014](../../docs/decisions/ADR-014-one-job-per-host.md)).
 
 ---
 
@@ -203,7 +203,7 @@ Unknown package: `404` `{ "error": "unknown_package" }`.
 }
 ```
 
-`sha256` is required when creating the job. Substitute `{agent_id}` in the URL template with the target host (or keep the placeholder for multi-host jobs; the agent fills it at download time).
+`sha256` is required when creating the job. Substitute `{agent_id}` in the URL template with the target host, or keep the placeholder — control-plane fills it on each fanned-out job.
 
 The zip is fetched by the **agent** with its control token. Integrators do not download the bundle.
 
@@ -266,13 +266,14 @@ Response `201`:
 ```json
 {
   "job_id": "job-42",
-  "per_target": [{ "agent_id": "Zeev1", "status": "queued" }]
+  "job_ids": ["job-42"],
+  "per_target": [{ "agent_id": "Zeev1", "job_id": "job-42", "status": "queued" }]
 }
 ```
 
-Validation errors: `400` `{ "error": "<code>" }` (`agent_ids_required`, `command_ref_required`, `package_artifact_required`, `entry_relative_path_required`, …).
+Several `agent_ids` (same OS) create one job per host. `job_id` is the first created job; use `job_ids` / `per_target` for the rest. Those jobs share a `batch_id` (for example `batch-12`) for display only. Each host still runs at most one job at a time.
 
-You may pass several `agent_ids` (same OS). Each host still runs at most one job at a time.
+Validation errors: `400` `{ "error": "<code>" }` (`agent_ids_required`, `command_ref_required`, `package_artifact_required`, `entry_relative_path_required`, …).
 
 ---
 
@@ -289,6 +290,8 @@ Read these fields:
 | Field | Meaning |
 |-------|---------|
 | `status` | Lifecycle (below) |
+| `target_agent_ids` | The one host this job runs on |
+| `batch_id` | Present when this job was created as part of a multi-host POST (display only) |
 | `log_text` | Concatenated stdout/stderr. Stderr lines are prefixed `[stderr] ` |
 | `progress` | Live snapshot (`percent`, `phase`, `pid`, …) while downloading/running |
 | `approval_wait` | Present while `awaiting_user` (deadline / remaining seconds) |
@@ -312,35 +315,85 @@ Jobs for one host. Add `full=1` for the same snapshot as the detail route (inclu
 
 ---
 
-## curl (local bearer)
+## curl (4 calls)
+
+Set `BASE` to the control-plane origin (`http://127.0.0.1:8090` locally, or `https://vtest.tgirb.com` in prod). Auth is `Authorization: Bearer`.
 
 ```bash
-BASE=http://127.0.0.1:8090
-TOKEN=your-ui-token
-AGENT=Zeev1
-PKG=injecto-helpers
+BASE=https://vtest.tgirb.com
+TOKEN=your-access-token
+```
 
-# Portal Host column (agent_id). Windows computer name DESKTOP-FC6L8U4 also works.
+### 1. Query host
+
+```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/v1/hosts/lookup?hostname=Zeev1&host_type=injecto"
+```
 
+Optional params: `ec2_instance_id=i-…`, `mac=AA-BB-CC-DD-EE-FF`. Windows computer name also works: `hostname=DESKTOP-FC6L8U4`. Use `agent_id` from `matches[0]`.
+
+### 2. Query Injecto packages
+
+```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/v1/packages?platform=win&audience=injecto"
+```
+
+Then, for the chosen zip (example `injecto-helpers`), get `command_ref` and `sha256`:
+
+```bash
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/v1/packages/injecto-helpers/commands?agent_id=Zeev1"
 
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$BASE/api/v1/packages/$PKG/commands?agent_id=$AGENT"
+  "$BASE/api/v1/packages/injecto-helpers/artifact-meta?agent_id=Zeev1"
+```
 
-curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$BASE/api/v1/packages/$PKG/artifact-meta?agent_id=$AGENT"
+### 3. Start job on host
 
+Copy `sha256`, `entry_relative_path`, and `command_ref` from step 2.
+
+```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d @job.json \
+  -d '{
+    "type": "package_command",
+    "targets": { "agent_ids": ["Zeev1"] },
+    "command_ref": "injecto-helpers/rename",
+    "package_version": "1.0.0",
+    "package": {
+      "package_key": "injecto-helpers",
+      "package_version": "1.0.0",
+      "artifact": {
+        "kind": "zip",
+        "url": "https://vtest.tgirb.com/api/v1/agents/Zeev1/command-bundles/injecto-helpers.zip",
+        "sha256": "abc...",
+        "size_bytes": 12345
+      }
+    },
+    "entry": { "relative_path": "rename.ps1", "kind": "powershell" },
+    "policy": {
+      "require_user_approval": true,
+      "user_approval_timeout_seconds": 600,
+      "user_approval_auto_accept_on_timeout": true
+    },
+    "timeout_seconds": 3600,
+    "disruptive": true
+  }' \
   "$BASE/api/v1/jobs"
+```
 
+Response `201` includes `job_id` (for example `job-42`).
+
+### 4. Get job status
+
+```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/v1/ui/jobs/job-42"
 ```
+
+Read `status` and `log_text`. Poll until `succeeded`, `failed`, `user_rejected`, or `cancelled`.
 
 ---
 

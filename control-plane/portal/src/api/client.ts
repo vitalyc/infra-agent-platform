@@ -289,6 +289,7 @@ export type JobSnapshot = {
   package_key?: string | null;
   package_version?: string | null;
   target_agent_ids?: string[];
+  batch_id?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
   last_log_at?: string | null;
@@ -498,8 +499,15 @@ export function fetchInstallatorModels() {
   return apiFetch<InstallatorModelsResponse>("/api/v1/installator/models");
 }
 
+export type CreateJobResponse = {
+  job_id: string;
+  job_ids?: string[];
+  batch_id?: string | null;
+  per_target?: Array<{ agent_id: string; job_id?: string; status: string }>;
+};
+
 export function createPackageJob(body: Record<string, unknown>) {
-  return apiFetch<{ job_id: string }>("/api/v1/jobs", {
+  return apiFetch<CreateJobResponse>("/api/v1/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
