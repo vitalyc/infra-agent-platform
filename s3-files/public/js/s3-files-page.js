@@ -384,8 +384,8 @@ class VoS3Files extends HTMLElement {
             <div class="locked-uri" title="${escapeHtml(lockedRoot.s3_uri || "")}">${escapeHtml(lockedRoot.s3_uri || lockedRoot.label)}</div>
           </div>`
       : `<div class="bucket-pick">
-            <label for="rootSelect">Select Bucket</label>
-            <select id="rootSelect" title="Control-plane S3 bucket">${rootOptions}</select>
+            <label for="rootSelect">Select location</label>
+            <select id="rootSelect" title="S3 location">${rootOptions}</select>
           </div>`;
 
     this._shadow.innerHTML = `

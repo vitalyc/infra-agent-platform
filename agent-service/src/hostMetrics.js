@@ -4,6 +4,7 @@ const os = require("os");
 
 const commandsPlatform = require("./commandsPlatform");
 const agentTags = require("./agentTags");
+const { formatMacAddress, uniqueMacs } = require("./macAddress");
 const { collectInjectoHostFacts } = require("./injectoCollector");
 const { probeMinIntervalMs, listWindowsDriveRoots } = require("./win32Probe");
 const { readTasklistRows } = require("./win32Tasklist");
@@ -124,6 +125,7 @@ async function fetchEc2Metadata() {
 
 function collectLocalNetworkInterfaces() {
   const interfaces = [];
+  const macCandidates = [];
   const ifaces = os.networkInterfaces();
   for (const [name, addrs] of Object.entries(ifaces)) {
     if (!Array.isArray(addrs)) continue;
@@ -131,11 +133,14 @@ function collectLocalNetworkInterfaces() {
       if (!addr || addr.internal) continue;
       const family = addr.family;
       if (family !== "IPv4" && family !== 4) continue;
-      interfaces.push({ interface: name, address: addr.address });
+      const mac = formatMacAddress(addr.mac);
+      interfaces.push({ interface: name, address: addr.address, mac });
+      if (mac) macCandidates.push(mac);
     }
   }
   return {
     interfaces,
+    macs: uniqueMacs(macCandidates),
     primary_ip: interfaces.length ? interfaces[0].address : null,
   };
 }
@@ -480,6 +485,7 @@ module.exports = {
   AGENT_VERSION,
   buildHostFacts,
   collectNetworkInfo,
+  collectLocalNetworkInterfaces,
   collectSystemMetrics,
   collectProcessMetrics,
   metricsForPid,

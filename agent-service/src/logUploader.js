@@ -62,6 +62,51 @@ async function expandLogTargets(logTargets) {
   return Array.from(files);
 }
 
+/**
+ * Directory prefix of a glob before the first wildcard.
+ * Nested: C:/app/log plus star-star/star.log → C:/app/log
+ * Flat: C:/app/logs/star.log → C:/app/logs
+ */
+function globRootDir(pattern) {
+  const posix = String(pattern || "").replace(/\\/g, "/");
+  const star = posix.search(/[*?]/);
+  const before = (star === -1 ? posix : posix.slice(0, star)).replace(/\/+$/, "");
+  const asFs = before.replace(/\//g, path.sep);
+  if (star === -1) return path.dirname(path.resolve(asFs));
+  return path.resolve(asFs);
+}
+
+function relPathUnderGlob(absPath, globPattern) {
+  const root = globRootDir(globPattern);
+  let rel;
+  try {
+    rel = path.relative(root, absPath);
+  } catch {
+    return path.basename(absPath);
+  }
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return path.basename(absPath);
+  return rel.replace(/\\/g, "/");
+}
+
+/**
+ * Unique absolute files with a relative path from the matching glob root.
+ * Nested job folders stay distinct (unlike collapsing on basename).
+ */
+async function expandLogTargetsWithRel(logTargets) {
+  /** @type {Map<string, string>} */
+  const byAbs = new Map();
+  if (!Array.isArray(logTargets)) return [];
+  for (const t of logTargets) {
+    if (!t || t.kind !== "file_glob" || !t.value) continue;
+    const pattern = String(t.value).replace(/\\/g, "/");
+    const paths = await fg(pattern, { absolute: true, onlyFiles: true, unique: true, followSymbolicLinks: false });
+    for (const p of paths) {
+      if (!byAbs.has(p)) byAbs.set(p, relPathUnderGlob(p, t.value));
+    }
+  }
+  return Array.from(byAbs.entries()).map(([absPath, relPath]) => ({ absPath, relPath }));
+}
+
 async function readTailBytes(absPath, maxBytes) {
   const st = await fsp.stat(absPath);
   const size = st.size;
@@ -77,22 +122,23 @@ async function readTailBytes(absPath, maxBytes) {
   }
 }
 
-async function selectNewestFilePerBasename(paths) {
-  const byBasename = new Map();
-  for (const absPath of paths || []) {
+async function selectNewestFilePerRelPath(entries) {
+  const byRel = new Map();
+  for (const entry of entries || []) {
+    const absPath = entry.absPath;
+    const relPath = entry.relPath || path.basename(absPath);
     let st;
     try {
       st = await fsp.stat(absPath);
     } catch {
       continue;
     }
-    const basename = path.basename(absPath);
-    const current = byBasename.get(basename);
+    const current = byRel.get(relPath);
     if (!current || Number(st.mtimeMs || 0) > Number(current.mtimeMs || 0)) {
-      byBasename.set(basename, { absPath, mtimeMs: Number(st.mtimeMs || 0) });
+      byRel.set(relPath, { absPath, relPath, mtimeMs: Number(st.mtimeMs || 0) });
     }
   }
-  return Array.from(byBasename.values()).map((x) => x.absPath);
+  return Array.from(byRel.values()).map((x) => ({ absPath: x.absPath, relPath: x.relPath }));
 }
 
 class LogUploader {
@@ -120,20 +166,22 @@ class LogUploader {
     return Boolean(this.client && this.bucket);
   }
 
-  async uploadOneFile(serviceType, instanceKey, absPath) {
+  async uploadOneFile(serviceType, instanceKey, absPath, relPath) {
     const basename = path.basename(absPath);
+    const fileRelPath = relPath || basename;
     const key = buildLogObjectKey({
       prefix: this.prefix,
       agentId: this.agentId,
       serviceType,
       instanceKey,
+      fileRelPath,
       fileBasename: basename,
     });
     const { buf, truncated, size, mtimeMs } = await readTailBytes(absPath, this.maxUploadBytes);
     const cacheKey = absPath;
     const prev = this.lastUploaded.get(cacheKey);
     if (prev && prev.size === size && prev.mtimeMs === mtimeMs) {
-      return { skipped: true, key, basename };
+      return { skipped: true, key, basename, relPath: fileRelPath };
     }
 
     const body = buf;
@@ -142,6 +190,7 @@ class LogUploader {
         serviceType,
         instanceKey,
         absPath,
+        relPath: fileRelPath,
         key,
         body,
         truncated,
@@ -171,7 +220,7 @@ class LogUploader {
       const target = this.mode === "control_plane" ? `control-plane:${key}` : `s3://${this.bucket}/${key}`;
       console.log(`[log-upload] upload ok ${target} bytes=${body.length} src_size=${size} truncated=${truncated}`);
     }
-    return { skipped: false, key, basename, bytes: body.length, truncated, size };
+    return { skipped: false, key, basename, relPath: fileRelPath, bytes: body.length, truncated, size };
   }
 
   /**
@@ -190,13 +239,13 @@ class LogUploader {
       }
       return;
     }
-    let paths = [];
+    let entries = [];
     try {
-      paths = await expandLogTargets(targets);
+      entries = await expandLogTargetsWithRel(targets);
       if (this.verbose) {
         // eslint-disable-next-line no-console
-        console.log(`[log-upload] ${serviceType} (${instanceKey}): glob -> ${paths.length} file(s)`, paths);
-      } else if (paths.length === 0) {
+        console.log(`[log-upload] ${serviceType} (${instanceKey}): glob -> ${entries.length} file(s)`, entries.map((e) => e.absPath));
+      } else if (entries.length === 0) {
         // eslint-disable-next-line no-console
         console.log(
           `[log-upload] ${serviceType} (${instanceKey}): log_targets matched 0 files (patterns: ${targets
@@ -212,14 +261,14 @@ class LogUploader {
       console.warn(`[log-upload] ${serviceType} (${instanceKey}): glob error: ${msg}`);
       return;
     }
-    const dedupedPaths = await selectNewestFilePerBasename(paths);
-    if (this.verbose && dedupedPaths.length !== paths.length) {
+    const deduped = await selectNewestFilePerRelPath(entries);
+    if (this.verbose && deduped.length !== entries.length) {
       // eslint-disable-next-line no-console
       console.log(
-        `[log-upload] ${serviceType} (${instanceKey}): deduped by basename ${paths.length} -> ${dedupedPaths.length} (kept newest mtime per file name)`,
+        `[log-upload] ${serviceType} (${instanceKey}): deduped by rel path ${entries.length} -> ${deduped.length} (kept newest mtime per relative path)`,
       );
     }
-    for (const absPath of dedupedPaths) {
+    for (const { absPath, relPath } of deduped) {
       try {
         await fsp.access(absPath, fs.constants.R_OK);
       } catch {
@@ -231,19 +280,19 @@ class LogUploader {
         continue;
       }
       try {
-        const r = await this.uploadOneFile(serviceType, instanceKey, absPath);
+        const r = await this.uploadOneFile(serviceType, instanceKey, absPath, relPath);
         if (r.skipped) {
           results.skipped += 1;
           if (this.verbose) {
             // eslint-disable-next-line no-console
-            console.log(`[log-upload] skip unchanged: ${r.basename} (${absPath})`);
+            console.log(`[log-upload] skip unchanged: ${r.relPath || r.basename} (${absPath})`);
           }
         } else {
           results.ok += 1;
           if (!this.verbose) {
             // eslint-disable-next-line no-console
             const target = this.mode === "control_plane" ? `control-plane:${r.key}` : `s3://${this.bucket}/${r.key}`;
-            console.log(`[log-upload] uploaded ${r.basename} -> ${target} (${r.bytes} bytes)`);
+            console.log(`[log-upload] uploaded ${r.relPath || r.basename} -> ${target} (${r.bytes} bytes)`);
           }
         }
       } catch (e) {
@@ -314,6 +363,9 @@ class LogUploader {
 module.exports = {
   LogUploader,
   expandLogTargets,
+  expandLogTargetsWithRel,
+  globRootDir,
+  relPathUnderGlob,
   agentConsoleTargets,
   defaultAgentConsoleGlobs,
   AGENT_CONSOLE_SERVICE_TYPE,

@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { InMemoryInventoryStore } = require("./store");
 const { LogUploader } = require("./logUploader");
+const { createTickGate } = require("./logUploadTickGate");
 const { ProcessDiscoveryMonitor } = require("./processDiscovery");
 const { Pm2DiscoveryMonitor, dropSamePidOrphans } = require("./pm2Discovery");
 const { runPackageCommandJob, isProcessAlive } = require("./packageCommandJobRunner");
@@ -558,6 +559,7 @@ async function main() {
       service_type: String(args.serviceType || ""),
       instance_key: String(args.instanceKey || ""),
       file_basename: path.basename(args.absPath),
+      file_rel: String(args.relPath || path.basename(args.absPath)),
       source_path: String(args.absPath || "").slice(0, 1024),
       upload_truncated: Boolean(args.truncated) ? "true" : "false",
       original_size: String(Number(args.size || 0)),
@@ -603,23 +605,19 @@ async function main() {
     uploadViaControlPlane: uploadLogViaControlPlane,
   });
   let logUploadTimer = null;
-  let logUploadTickInFlight = false;
+  const logUploadGate = createTickGate(async () => {
+    await logUploader.tick();
+  });
   async function runLogUploadTick() {
-    if (logUploadTickInFlight) {
-      if (logVerbose) {
+    try {
+      const result = await logUploadGate.tick();
+      if (result && result.skipped && logVerbose) {
         // eslint-disable-next-line no-console
         console.log("[log-upload] skip tick: previous tick still in progress");
       }
-      return;
-    }
-    logUploadTickInFlight = true;
-    try {
-      await logUploader.tick();
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error("[log-upload] tick failed:", err && err.message ? err.message : err);
-    } finally {
-      logUploadTickInFlight = false;
     }
   }
   if (logUploader.enabled()) {
@@ -1177,7 +1175,10 @@ async function main() {
     console.table(config.trace());
   });
 
-  process.on("SIGINT", () => {
+  let shuttingDown = false;
+  async function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
     clearInterval(cleanupTimer);
     clearInterval(pushTimer);
     if (packageJobTimer) clearInterval(packageJobTimer);
@@ -1185,17 +1186,26 @@ async function main() {
     processDiscovery.stop();
     pm2Discovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
+    if (logUploader.enabled()) {
+      try {
+        const outcome = await logUploadGate.flush();
+        // eslint-disable-next-line no-console
+        console.log(`[log-upload] shutdown flush ${outcome}`);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(
+          "[log-upload] shutdown flush failed:",
+          err && err.message ? err.message : err,
+        );
+      }
+    }
     server.close(() => process.exit(0));
+  }
+  process.on("SIGINT", () => {
+    shutdown().catch(() => process.exit(0));
   });
   process.on("SIGTERM", () => {
-    clearInterval(cleanupTimer);
-    clearInterval(pushTimer);
-    if (packageJobTimer) clearInterval(packageJobTimer);
-    if (cancelPollTimer) clearInterval(cancelPollTimer);
-    processDiscovery.stop();
-    pm2Discovery.stop();
-    if (logUploadTimer) clearInterval(logUploadTimer);
-    server.close(() => process.exit(0));
+    shutdown().catch(() => process.exit(0));
   });
 }
 

@@ -39,7 +39,7 @@ Admin if any auth-service role matches `S3_FILES_ADMIN_ROLES` (default `admin,in
 | `S3_FILES_BIND` | `127.0.0.1` | Listen address |
 | `S3_FILES_PORT` | `8091` | Listen port |
 | `S3_FILES_BUCKET` / `S3_FILES_PREFIX` | unset | Optional extra root named `custom` |
-| `CONTROL_PLANE_COMMANDS_S3_BUCKET` | unset | Commands catalog bucket (shown when set) |
+| `CONTROL_PLANE_COMMANDS_S3_BUCKET` | unset | Package-job zips (`agent-service.zip`, `win/`, …). UI label: **Install packages** |
 | `CONTROL_PLANE_COMMANDS_S3_PREFIX` | `commands` | |
 | `CONTROL_PLANE_INSTALLATOR_DATA_S3_BUCKET` | `installator-data` | Installator versions |
 | `CONTROL_PLANE_INSTALLATOR_DATA_S3_PREFIX` | `versions` | |
@@ -80,4 +80,4 @@ All `/api/v1/*` routes require a session. Mutations require admin.
 
 ## UI
 
-Web Component `vo-s3-files` (same pattern as HBS Hosts). Dropdown of buckets (Agent installer first / default), folder listing, breadcrumb, download. Admins also get upload (including drag-and-drop), new folder, and delete. Attributes: `root` (root id), `lock-root` (hide the bucket picker). Portal `/portal/agent-install` redirects to Products → S3 Files.
+Web Component `vo-s3-files` (same pattern as HBS Hosts). Dropdown of buckets (Agent installer first / default), folder listing, breadcrumb, download. **Queue package job** zips are not in Agent installer — pick **Install packages** (`s3://…/commands/`, plus `win/` / `AL2023/`). Admins also get upload (including drag-and-drop), new folder, and delete. Attributes: `root` (root id), `lock-root` (hide the bucket picker). Portal `/portal/agent-install` redirects to Products → S3 Files.

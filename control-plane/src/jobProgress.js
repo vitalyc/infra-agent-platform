@@ -78,6 +78,63 @@ function normalizeJobProgress(payload, nowIso) {
  * @param {object} job
  * @param {number} [nowMs] injectable clock for tests
  */
+function approvalTimeoutSeconds(job) {
+  const policy = job && job.policy && typeof job.policy === "object" ? job.policy : {};
+  const n = policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600;
+  return Number.isFinite(n) && n > 0 ? n : 600;
+}
+
+function approvalAutoAccept(job) {
+  const policy = job && job.policy && typeof job.policy === "object" ? job.policy : {};
+  return policy.user_approval_auto_accept_on_timeout !== false;
+}
+
+/** When the agent-ui wait actually started (first awaiting_user, not the auto-accept ping). */
+function approvalWaitStartedAt(job) {
+  const events = Array.isArray(job && job.state_events) ? job.state_events : [];
+  for (const ev of events) {
+    if (!ev || String(ev.state) !== "awaiting_user") continue;
+    const reason = ev.detail && ev.detail.reason;
+    if (reason === "approval_auto_accepted") continue;
+    if (ev.at) return String(ev.at);
+  }
+  return (job && (job.updated_at || job.created_at)) || null;
+}
+
+/**
+ * Portal countdown for awaiting_user. Clock starts when the agent posts awaiting_user, not at
+ * job create — a queued job can sit for minutes before the host picks it up.
+ *
+ * @param {object} job
+ * @param {number} [nowMs]
+ * @returns {null | {
+ *   started_at: string,
+ *   deadline_at: string,
+ *   timeout_seconds: number,
+ *   auto_accept: boolean,
+ *   remaining_seconds: number,
+ *   elapsed: boolean,
+ * }}
+ */
+function describeApprovalWait(job, nowMs) {
+  if (!job || String(job.status || "") !== "awaiting_user") return null;
+  const startedAt = approvalWaitStartedAt(job);
+  const startedMs = Date.parse(startedAt || "");
+  if (!Number.isFinite(startedMs)) return null;
+  const timeoutSec = approvalTimeoutSeconds(job);
+  const deadlineMs = startedMs + timeoutSec * 1000;
+  const now = Number.isFinite(nowMs) ? Number(nowMs) : Date.now();
+  const remainingMs = deadlineMs - now;
+  return {
+    started_at: new Date(startedMs).toISOString(),
+    deadline_at: new Date(deadlineMs).toISOString(),
+    timeout_seconds: timeoutSec,
+    auto_accept: approvalAutoAccept(job),
+    remaining_seconds: Math.max(0, Math.ceil(remainingMs / 1000)),
+    elapsed: remainingMs <= 0,
+  };
+}
+
 function assessJobStale(job, nowMs) {
   if (!job || !JOB_ACTIVE_STATUSES.has(String(job.status || ""))) {
     return { stale: false, stale_reason: null };
@@ -89,11 +146,11 @@ function assessJobStale(job, nowMs) {
   // awaiting_user is intentionally silent until agent-ui responds (or auto-accepts). Do not use
   // the download/run timeout_seconds or the no-log heuristic here — approval can outlast both.
   if (status === "awaiting_user") {
-    const policy = job.policy && typeof job.policy === "object" ? job.policy : {};
-    const approvalSec =
-      policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600;
-    const windowSec = Number.isFinite(approvalSec) && approvalSec > 0 ? approvalSec : 600;
-    if (Number.isFinite(createdMs) && now - createdMs > (windowSec + 120) * 1000) {
+    const wait = describeApprovalWait(job, now);
+    const deadlineMs = wait ? Date.parse(wait.deadline_at) : NaN;
+    const startMs = Number.isFinite(deadlineMs) ? deadlineMs - wait.timeout_seconds * 1000 : createdMs;
+    const windowSec = wait ? wait.timeout_seconds : 600;
+    if (Number.isFinite(startMs) && now - startMs > (windowSec + 120) * 1000) {
       return { stale: true, stale_reason: "exceeded_timeout" };
     }
     return { stale: false, stale_reason: null };
@@ -128,4 +185,5 @@ module.exports = {
   JOB_NO_BYTES_STALE_MS,
   normalizeJobProgress,
   assessJobStale,
+  describeApprovalWait,
 };

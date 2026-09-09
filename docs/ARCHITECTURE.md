@@ -50,7 +50,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
-There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: **2.1.2** (`s3-files` is **0.1.0**).
+There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: **2.1.3** (`s3-files` is **0.1.0**).
 
 ### Control-plane
 
@@ -62,7 +62,7 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 ### s3-files
 
 - Own process and listen bind (`S3_FILES_BIND` is passed to `listen`).
-- Browses the **same S3 buckets/prefixes as control-plane**: commands catalog, installator-data/versions, tgi-prod-models/models, and logs when configured. Env names match `CONTROL_PLANE_*`. Local dotenv also reads `control-plane/.env` if `s3-files/.env` is missing.
+- Browses the **same S3 buckets/prefixes as control-plane**: commands catalog (UI **Install packages** — the zips from Queue package job), installator-data/versions, tgi-prod-models/models, and logs when configured. Env names match `CONTROL_PLANE_*`. Local dotenv also reads `control-plane/.env` if `s3-files/.env` is missing.
 - Also browses `s3://infra-agent-platform-packages/infra-agent/` for versioned `infra-agent-installer` zips (`INFRA_AGENT_INSTALLER_S3_BUCKET` / `_PREFIX`).
 - Auth-service BFF (same humans as the portal) or local bearer `S3_FILES_UI_TOKEN`.
 - RBAC: `S3_FILES_ADMIN_ROLES` (default `admin`, `infra-admin`) may PUT/DELETE; other sessions list and download.
@@ -113,7 +113,7 @@ Pull (poll):
 
 Heartbeat responses may include a rotated `control_token`. Assignments include `pending_jobs`, `deferred_jobs`, `cancelled_job_ids`, and `active_job_pids` (orphan reconciliation).
 
-Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
+Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Operator install integration (packages, `POST /jobs`, job status/log): [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
 
 ## Identity
 
@@ -156,7 +156,9 @@ Agent tails `log_targets` of kind `file_glob`. `kind: stdout` is not collected.
 - `LOG_UPLOAD_MODE=s3` — agent PutObject (needs AWS creds / instance role)
 - `LOG_UPLOAD_MODE=control_plane` — agent posts to CP; CP writes S3 (on-prem hosts with no AWS)
 
-Object key layout: `lib/logs-s3.js` → `{prefix}/{agentId}/{serviceType}/{instanceKeyHash}/{basename}`.
+On SIGTERM/SIGINT the agent stops the upload interval, waits for an in-flight tick if any, then runs one extra tick (capped at ~20s) so ASG scale-in can still push the last file snapshots.
+
+Object key layout: `lib/logs-s3.js` → `{prefix}/{agentId}/{serviceType}/{instanceKeyHash}/{relativePath}`. Nested glob matches keep folder segments (e.g. `log/<jobUUID>/General-date.log`). Flat files stay a single basename, same as before.
 
 Portal log viewer reads the same bucket (`CONTROL_PLANE_LOGS_S3_*`).
 
@@ -171,7 +173,7 @@ Types implemented:
 
 **One in-flight job per agent process.** See [ADR-009](decisions/ADR-009-single-in-flight-job.md).
 
-Windows: if `policy.require_user_approval`, wait on agent-ui (`awaiting_user`). Linux skips the UI gate. `user_approval_auto_accept_on_timeout` defaults **true** (`!== false` in code). See [ADR-006](decisions/ADR-006-operator-gate-and-auto-accept.md).
+Windows: if `policy.require_user_approval`, wait on agent-ui (`awaiting_user`). Linux skips the UI gate. `user_approval_auto_accept_on_timeout` defaults **true** (`!== false` in code). Portal Jobs and Host → Job History show a live countdown on the `AWAITING_USER` badge (API `approval_wait`, or client-side from `policy` + first `awaiting_user` event). See [ADR-006](decisions/ADR-006-operator-gate-and-auto-accept.md).
 
 Defer: agent POSTs `/api/v1/jobs/{id}/defer` → status stays `queued` with `retry_after` (not a terminal `deferred`). `POST .../run-now` clears the snooze (portal operator or owning agent).
 
@@ -182,7 +184,7 @@ Cancel: `POST /api/v1/jobs/{id}/cancel`
 
 Approval waiters are **RAM-only** in `localUiBridge.js`. Agent restart during `awaiting_user` can leave the job off the assignment queue with no waiter — and single-in-flight then blocks later jobs. Operator cancel of `awaiting_user` was added to unwedge that case from the portal.
 
-Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json).
+Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (`package_key` prefix `injecto-`).
 
 Injecto versions/models: live S3 listed and proxied by control-plane (`installator-data/versions/`, `tgi-prod-models/models/`). Agent uses `s3_tree` (manifest + per-file GET). Zip packages are sha256-checked; the `s3_tree` path checks size (etag on the manifest is not used as an integrity check today).
 

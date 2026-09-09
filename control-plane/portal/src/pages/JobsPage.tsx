@@ -22,6 +22,7 @@ import {
 import { JobProgressBar, JobProgressSpark } from "../components/JobProgressBar";
 import { CancelJobButton } from "../components/CancelJobButton";
 import { RunJobNowButton } from "../components/RunJobNowButton";
+import { ApprovalWaitCountdown } from "../components/ApprovalWaitCountdown";
 import { cn } from "../lib/statusUi";
 
 const POLL_MS = 15000;
@@ -223,6 +224,11 @@ export function JobsPage() {
                       </span>
                     ) : null}
                   </div>
+                  {job.status === "awaiting_user" ? (
+                    <div className="pl-3.5 text-[10px] font-mono text-amber-400">
+                      <ApprovalWaitCountdown job={job} />
+                    </div>
+                  ) : null}
                   <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/40">
                     {formatJobWhen(job.updated_at || job.created_at)}
                   </div>
@@ -262,8 +268,9 @@ export function JobsPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground/60 flex-wrap">
-                  <span className={cn("inline-flex px-1.5 py-0.5 rounded border uppercase", jobStatusClass(panelJob.status))}>
+                  <span className={cn("inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border uppercase", jobStatusClass(panelJob.status))}>
                     {panelJob.status}
+                    {panelJob.status === "awaiting_user" ? <ApprovalWaitCountdown job={panelJob} variant="badge" /> : null}
                   </span>
                   <span>·</span>
                   <span>{panelJob.job_id}</span>
@@ -277,6 +284,9 @@ export function JobsPage() {
                     <span className="text-amber-400">· {formatRetryCountdown(panelJob.retry_after)}</span>
                   ) : null}
                 </div>
+                {panelJob.status === "awaiting_user" ? (
+                  <ApprovalWaitCountdown job={panelJob} variant="detail" />
+                ) : null}
                 <div className="text-xs font-mono text-white/50 space-y-1">
                   <div>
                     <span className="text-white/30">Hosts</span> {(panelJob.target_agent_ids || []).join(", ") || "—"}

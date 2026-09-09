@@ -80,7 +80,7 @@ Documented operating laws (do not reverse without a new ADR):
 
 ## Current state
 
-Shipped as **control-plane / agent-service / agent-ui 2.1.2** (September 2026).
+Shipped as **control-plane / agent-service / agent-ui 2.1.3** (September 2026).
 
 - Control-plane + Operations Portal on a dedicated EC2 host (PM2).
 - `agent-service` on Linux and Windows hosts (PM2 via GitHub Actions → S3 → SSM).

@@ -24,6 +24,8 @@ export type HostListItem = {
   display_hostname: string | null;
   /** EC2 instance id from host_facts.network.ec2 when available (e.g. i-0518…). */
   ec2_instance_id?: string | null;
+  /** Canonical MACs from heartbeat (`aa:bb:…`). Empty until the host agent reports them. */
+  macs?: string[];
   agent_status: string;
   os_family: string | null;
   commands_platform: string | null;
@@ -193,6 +195,7 @@ export type PackagesResponse = {
   platform?: string | null;
   platforms?: string[];
   agent_id?: string | null;
+  audience?: string | null;
   packages: PackageListItem[];
   server_time?: string;
 };
@@ -251,6 +254,15 @@ export type JobProgress = {
   pid?: number | null;
 };
 
+export type JobApprovalWait = {
+  started_at: string;
+  deadline_at: string;
+  timeout_seconds: number;
+  auto_accept: boolean;
+  remaining_seconds: number;
+  elapsed: boolean;
+};
+
 export type JobSnapshot = {
   job_id: string;
   type?: string;
@@ -286,6 +298,14 @@ export type JobSnapshot = {
   log_event_count?: number;
   timeout_seconds?: number | null;
   disruptive?: boolean;
+  /** Present while status is awaiting_user — used for the portal auto-accept countdown. */
+  approval_wait?: JobApprovalWait | null;
+  policy?: {
+    require_user_approval?: boolean;
+    user_approval_timeout_seconds?: number;
+    user_approval_auto_accept_on_timeout?: boolean;
+  };
+  state_events?: Array<{ at?: string; state?: string; detail?: { reason?: string } }>;
   entry?: { relative_path?: string; kind?: string };
   package?: { package_key?: string; package_version?: string };
 };
@@ -678,6 +698,7 @@ export function deleteAgent(agentId: string) {
 
 export type LogFileEntry = {
   basename: string;
+  rel_path?: string;
   key: string;
   size: number;
   last_modified: string | null;
