@@ -37,7 +37,15 @@ function hostNameCandidates(rec) {
   const network = hf.network && typeof hf.network === "object" ? hf.network : {};
   const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
   const tags = ec2.tags && typeof ec2.tags === "object" ? ec2.tags : {};
-  const names = [hf.display_hostname, hf.hostname, tags.Name, ec2.local_hostname];
+  const operatorTags = rec && rec.tags && typeof rec.tags === "object" ? rec.tags : {};
+  const names = [
+    rec && rec.agent_id,
+    hf.display_hostname,
+    hf.hostname,
+    tags.Name,
+    ec2.local_hostname,
+    operatorTags.name,
+  ];
   const out = [];
   const seen = new Set();
   for (const n of names) {

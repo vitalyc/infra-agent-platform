@@ -152,3 +152,25 @@ test("EC2 Name tag and local_hostname are hostname aliases", () => {
   const byLocal = lookupHosts([recEc2], { hostname: "ip-10-0-1-42" }, opts);
   assert.equal(byLocal.matches.length, 1);
 });
+
+test("portal Host column (agent_id Zeev1) and Windows computer name both match", () => {
+  const zeev = rec({
+    agent_id: "Zeev1",
+    host_facts: {
+      hostname: "DESKTOP-FC6L8U4",
+      display_hostname: "DESKTOP-FC6L8U4",
+      os_family: "windows",
+      commands_platform: "win",
+      injecto: { present: true, injecto_version: "Cudasnyk_3.0.7" },
+      network: { ec2: null, macs: [] },
+    },
+  });
+  const byPortalName = lookupHosts([zeev], { hostname: "Zeev1", host_type: "injecto" }, opts);
+  assert.equal(byPortalName.matches.length, 1);
+  assert.equal(byPortalName.matches[0].agent_id, "Zeev1");
+  assert.deepEqual(byPortalName.matches[0].matched_on, ["hostname"]);
+
+  const byMachine = lookupHosts([zeev], { hostname: "DESKTOP-FC6L8U4", host_type: "injecto" }, opts);
+  assert.equal(byMachine.matches.length, 1);
+  assert.equal(byMachine.matches[0].agent_id, "Zeev1");
+});

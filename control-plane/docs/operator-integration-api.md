@@ -60,7 +60,7 @@ At least one of `hostname`, `ec2_instance_id`, `mac` is required. All are option
 
 | Query | Match |
 |-------|--------|
-| `hostname` | Case-insensitive exact against `display_hostname`, `hostname`, EC2 tag `Name`, `network.ec2.local_hostname` |
+| `hostname` | Case-insensitive exact against `agent_id`, `display_hostname`, `hostname`, EC2 tag `Name`, `network.ec2.local_hostname`, operator tag `name` |
 | `ec2_instance_id` | Exact `i-…` (on-prem hosts have none; they simply do not match this field) |
 | `mac` | Normalized (`:` `-` `.` stripped). Hosts that have not reported MAC cannot match |
 | `host_type` | Optional. Dashboard should send `injecto`. Also accepts `general`. |
@@ -80,28 +80,42 @@ Tie-break: `agent_id` ascending. Dashboard picks. A single high-score row may be
 
 Errors: `400` `{ "error": "lookup_query_required" \| "invalid_mac" \| "unknown_host_type" }`.
 
-Example:
+Example — portal Hosts row **Zeev1** / subtitle **DESKTOP-FC6L8U4** (Windows computer name). `Zeev1` is `agent_id`; `DESKTOP-FC6L8U4` is `display_hostname`. Either value finds the same host. This box is not EC2, so omit `ec2_instance_id`. Add `mac` if Dashboard already has the NIC address.
 
 ```http
-GET /api/v1/hosts/lookup?hostname=ARENA-PC-01&mac=AA-BB-CC-DD-EE-FF&host_type=injecto
+GET /api/v1/hosts/lookup?hostname=Zeev1&host_type=injecto
+```
+
+Same host via Windows machine name:
+
+```http
+GET /api/v1/hosts/lookup?hostname=DESKTOP-FC6L8U4&host_type=injecto
 ```
 
 ```json
 {
   "matches": [
     {
-      "agent_id": "ARENA-PC-01",
-      "display_hostname": "ARENA-PC-01",
+      "agent_id": "Zeev1",
+      "display_hostname": "DESKTOP-FC6L8U4",
       "host_type": "injecto",
       "commands_platform": "win",
+      "os_family": "windows",
+      "agent_status": "live",
       "ec2_instance_id": null,
-      "macs": ["aa:bb:cc:dd:ee:ff"],
-      "match_score": 130,
-      "matched_on": ["mac", "hostname"]
+      "macs": [],
+      "injecto": {
+        "present": true,
+        "injecto_version": "Cudasnyk_3.0.7"
+      },
+      "match_score": 50,
+      "matched_on": ["hostname"]
     }
   ]
 }
 ```
+
+`match_score` is 50 when the name is unique in the fleet (40 + 10). If two arenas both used `Zeev1`, both rows return at 40 and Dashboard must pick.
 
 `GET /api/v1/hosts` still lists every host (portal). Integrators should prefer lookup.
 
@@ -204,7 +218,7 @@ The zip is fetched by the **agent** with its control token. Integrators do not d
 ```json
 {
   "type": "package_command",
-  "targets": { "agent_ids": ["ARENA-PC-01"] },
+  "targets": { "agent_ids": ["Zeev1"] },
   "command_ref": "injecto-helpers/rename",
   "package_version": "1.0.0",
   "package": {
@@ -212,7 +226,7 @@ The zip is fetched by the **agent** with its control token. Integrators do not d
     "package_version": "1.0.0",
     "artifact": {
       "kind": "zip",
-      "url": "https://vtest.tgirb.com/api/v1/agents/ARENA-PC-01/command-bundles/injecto-helpers.zip",
+      "url": "https://vtest.tgirb.com/api/v1/agents/Zeev1/command-bundles/injecto-helpers.zip",
       "sha256": "abc...",
       "size_bytes": 12345
     }
@@ -252,7 +266,7 @@ Response `201`:
 ```json
 {
   "job_id": "job-42",
-  "per_target": [{ "agent_id": "ARENA-PC-01", "status": "queued" }]
+  "per_target": [{ "agent_id": "Zeev1", "status": "queued" }]
 }
 ```
 
@@ -303,11 +317,12 @@ Jobs for one host. Add `full=1` for the same snapshot as the detail route (inclu
 ```bash
 BASE=http://127.0.0.1:8090
 TOKEN=your-ui-token
-AGENT=ARENA-PC-01
+AGENT=Zeev1
 PKG=injecto-helpers
 
+# Portal Host column (agent_id). Windows computer name DESKTOP-FC6L8U4 also works.
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$BASE/api/v1/hosts/lookup?hostname=$AGENT&host_type=injecto"
+  "$BASE/api/v1/hosts/lookup?hostname=Zeev1&host_type=injecto"
 
 curl -sS -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/v1/packages?platform=win&audience=injecto"
