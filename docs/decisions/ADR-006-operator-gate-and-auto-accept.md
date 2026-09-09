@@ -52,4 +52,4 @@ There is **no** OS session detection (`quser` / WTS) in agent-service today.
 
 ## Consequences
 
-Do not “fix” auto-accept to false without an explicit product change. Invest in prompt quality, presence signals, and auto-accept audit (roadmap).
+Do not “fix” auto-accept to false without an explicit product change. Invest in prompt quality, presence signals, and auto-accept audit (roadmap). Operations Portal Jobs (and the host job panel) show a live countdown to auto-accept while `status` is `awaiting_user`.

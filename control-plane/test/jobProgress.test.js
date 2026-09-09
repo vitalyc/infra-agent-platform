@@ -3,6 +3,7 @@ const path = require("node:path");
 const {
   normalizeJobProgress,
   assessJobStale,
+  describeApprovalWait,
   JOB_NO_BYTES_STALE_MS,
   JOB_NO_LOG_STALE_MS,
 } = require(path.join(__dirname, "..", "src", "jobProgress"));
@@ -208,6 +209,39 @@ const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
   const r = assessJobStale(job, NOW);
   assert.equal(r.stale, true, "awaiting_user past approval window + grace is stale");
   assert.equal(r.stale_reason, "exceeded_timeout");
+}
+
+{
+  const job = {
+    status: "awaiting_user",
+    created_at: iso(20 * 60 * 1000),
+    updated_at: iso(20 * 60 * 1000),
+    policy: { user_approval_timeout_seconds: 600, user_approval_auto_accept_on_timeout: true },
+    state_events: [{ at: iso(90 * 1000), state: "awaiting_user", detail: { reason: "awaiting_agent_ui" } }],
+  };
+  const wait = describeApprovalWait(job, NOW);
+  assert.ok(wait);
+  assert.equal(wait.auto_accept, true);
+  assert.equal(wait.timeout_seconds, 600);
+  assert.equal(wait.elapsed, false);
+  assert.equal(wait.remaining_seconds, 510, "clock starts at awaiting_user, not job create");
+  assert.equal(assessJobStale(job, NOW).stale, false, "recent awaiting_user is not stale even if created_at is old");
+}
+
+{
+  const job = {
+    status: "awaiting_user",
+    created_at: iso(90 * 1000),
+    policy: { user_approval_timeout_seconds: 60, user_approval_auto_accept_on_timeout: false },
+  };
+  const wait = describeApprovalWait(job, NOW);
+  assert.equal(wait.auto_accept, false);
+  assert.equal(wait.elapsed, true);
+  assert.equal(wait.remaining_seconds, 0);
+}
+
+{
+  assert.equal(describeApprovalWait({ status: "running" }, NOW), null);
 }
 
 console.log("jobProgress.test.js: all assertions passed");

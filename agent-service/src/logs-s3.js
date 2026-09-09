@@ -5,6 +5,8 @@ const crypto = require("crypto");
  *
  * Duplicated here so `agent-service` can run standalone without repo-root `lib/`.
  */
+const MAX_REL_SEGMENTS = 8;
+
 function sanitizeSegment(s) {
   const t = String(s || "")
     .replace(/[^a-zA-Z0-9._@-]+/g, "_")
@@ -21,17 +23,46 @@ function instanceKeyHash(instanceKey) {
     .slice(0, 16);
 }
 
+function sanitizeRelPath(rel) {
+  const raw = String(rel || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  if (!raw) return "x";
+  const segs = raw.split("/").filter(Boolean);
+  if (segs.some((s) => s === ".." || s === ".")) {
+    return sanitizeSegment(segs[segs.length - 1]);
+  }
+  return segs.slice(0, MAX_REL_SEGMENTS).map(sanitizeSegment).join("/");
+}
+
 function buildLogObjectKey(opts) {
+  const prefix = String(opts.prefix || "").replace(/^\/+|\/+$/g, "");
+  const filePart = sanitizeRelPath(opts.fileRelPath || opts.fileBasename);
+  const parts = [
+    prefix,
+    sanitizeSegment(opts.agentId),
+    sanitizeSegment(opts.serviceType),
+    instanceKeyHash(opts.instanceKey),
+    filePart,
+  ].filter((p) => p && String(p).length);
+  return parts.join("/");
+}
+
+function buildServiceLogsPrefix(opts) {
   const prefix = String(opts.prefix || "").replace(/^\/+|\/+$/g, "");
   const parts = [
     prefix,
     sanitizeSegment(opts.agentId),
     sanitizeSegment(opts.serviceType),
     instanceKeyHash(opts.instanceKey),
-    sanitizeSegment(opts.fileBasename),
   ].filter((p) => p && String(p).length);
-  return parts.join("/");
+  return parts.join("/") + "/";
 }
 
-module.exports = { buildLogObjectKey, sanitizeSegment, instanceKeyHash };
-
+module.exports = {
+  buildLogObjectKey,
+  buildServiceLogsPrefix,
+  sanitizeSegment,
+  sanitizeRelPath,
+  instanceKeyHash,
+};

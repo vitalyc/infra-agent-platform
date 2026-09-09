@@ -9,12 +9,13 @@ const { createAuthIntegration } = require("./authIntegration");
 let buildLogObjectKey;
 let buildServiceLogsPrefix;
 let instanceKeyHash;
+let sanitizeRelPath;
 try {
   // Repo-root version (dev)
-  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js")));
+  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash, sanitizeRelPath } = require(path.join(__dirname, "..", "..", "lib", "logs-s3.js")));
 } catch {
   // Standalone deploy version (production)
-  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash } = require("./logs-s3"));
+  ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash, sanitizeRelPath } = require("./logs-s3"));
 }
 const config = require("./config");
 const commandsCatalog = require("./commandsCatalog");
@@ -28,6 +29,8 @@ const {
 } = require("./installatorVersionsStore");
 const { createModelsStore, isSafeModelName } = require("./modelsStore");
 const portalModel = require("./portalModel");
+const hostLookup = require("./hostLookup");
+const { applyPackageAudience } = require("./packagesAudience");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
@@ -245,7 +248,13 @@ const JOB_HISTORY_CONSOLE_MAX_CHUNK_CHARS = 4000;
 const DEFAULT_DEFER_MINUTES = 10;
 const MAX_DEFER_MINUTES = 24 * 60;
 
-const { normalizeJobProgress, assessJobStale, JOB_ACTIVE_STATUSES, JOB_TERMINAL_STATUSES } = require("./jobProgress");
+const {
+  normalizeJobProgress,
+  assessJobStale,
+  describeApprovalWait,
+  JOB_ACTIVE_STATUSES,
+  JOB_TERMINAL_STATUSES,
+} = require("./jobProgress");
 
 /** Concatenate streamed stdout/stderr chunks into one plain-text console log. */
 function formatJobLogText(job) {
@@ -287,6 +296,7 @@ function publicJobSnapshot(job) {
     const staleInfo = assessJobStale(job);
     o.stale = staleInfo.stale;
     o.stale_reason = staleInfo.stale_reason;
+    o.approval_wait = describeApprovalWait(job);
     return o;
   } catch {
     return null;
@@ -2617,6 +2627,8 @@ async function main() {
         if (!(await authorizeUiRequest(req, res))) return;
         const ctx = await resolveCommandsCatalogContext(store, packageCatalog, req.url);
         const list = await listPackagesForContext(packageCatalog, ctx);
+        const audienceFilter = applyPackageAudience(list, url.searchParams.get("audience"));
+        if (!audienceFilter.ok) return sendJson(res, 400, { error: audienceFilter.error });
         return sendJson(res, 200, {
           commands_root: ctx.commands_root,
           commands_dir: ctx.commands_dir,
@@ -2624,7 +2636,8 @@ async function main() {
           platform: ctx.platform,
           platforms: ctx.platforms,
           agent_id: ctx.agent_id,
-          packages: list.map((p) => ({
+          audience: audienceFilter.audience,
+          packages: audienceFilter.packages.map((p) => ({
             package_key: p.package_key,
             kind: p.kind,
             platform: p.platform || ctx.platform || null,
@@ -3157,13 +3170,14 @@ async function main() {
           const agentId = String(q.get("agent_id") || "").trim();
           const serviceType = String(q.get("service_type") || "").trim();
           const instanceKey = String(q.get("instance_key") || "").trim();
-          const fileBasename = path.basename(String(q.get("file_basename") || "").trim());
+          const fileRelRaw = String(q.get("file_rel") || q.get("file_basename") || "").trim();
+          const fileRel = sanitizeRelPath(fileRelRaw);
           const sourcePath = String(q.get("source_path") || "").slice(0, 1024);
           const contentType = String(req.headers["content-type"] || "application/octet-stream");
           const originalSize = Number(q.get("original_size") || 0);
           const uploadTruncated = String(q.get("upload_truncated") || "").toLowerCase() === "true";
           if (!agentId || agentId !== agentIdPath) return sendJson(res, 400, { error: "invalid_agent_id" });
-          if (!serviceType || !instanceKey || !fileBasename) {
+          if (!serviceType || !instanceKey || !fileRelRaw) {
             return sendJson(res, 400, { error: "invalid_request" });
           }
 
@@ -3173,7 +3187,8 @@ async function main() {
             agentId,
             serviceType,
             instanceKey,
-            fileBasename,
+            fileRelPath: fileRel,
+            fileBasename: fileRel,
           });
           try {
             await logsS3Client.send(
@@ -3197,12 +3212,12 @@ async function main() {
             const msg = e && e.message ? e.message : String(e);
             // eslint-disable-next-line no-console
             console.error(
-              `[logs/upload] put failed agent=${agentId} service=${serviceType} file=${fileBasename} bytes=${body.length} key=${key}: ${msg}`,
+              `[logs/upload] put failed agent=${agentId} service=${serviceType} file=${fileRel} bytes=${body.length} key=${key}: ${msg}`,
             );
             store.recordServerLogUploadEvent({
               agent_id: agentId,
               service_type: serviceType,
-              file: fileBasename,
+              file: fileRel,
               key,
               bytes: body.length,
               level: "error",
@@ -3219,7 +3234,7 @@ async function main() {
           store.recordServerLogUploadEvent({
             agent_id: agentId,
             service_type: serviceType,
-            file: fileBasename,
+            file: fileRel,
             key,
             bytes: body.length,
             level: "info",
@@ -3332,6 +3347,22 @@ async function main() {
       if (method === "GET" && pathname === "/api/v1/hosts") {
         if (!(await authorizeUiRequest(req, res))) return;
         return sendJson(res, 200, { hosts: store.getPortalHostsList(), server_time: new Date().toISOString() });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/hosts/lookup") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const result = hostLookup.lookupHosts(
+          store.agents.values(),
+          {
+            hostname: url.searchParams.get("hostname"),
+            ec2_instance_id: url.searchParams.get("ec2_instance_id"),
+            mac: url.searchParams.get("mac"),
+            host_type: url.searchParams.get("host_type"),
+          },
+          { deadTimeoutMs: store.deadTimeoutMs },
+        );
+        if (!result.ok) return sendJson(res, 400, { error: result.error });
+        return sendJson(res, 200, { matches: result.matches, server_time: new Date().toISOString() });
       }
 
       if (method === "GET" && pathname === "/api/v1/alerts") {
@@ -3582,10 +3613,13 @@ async function main() {
             const listOut = await logsS3Client.send(new ListObjectsV2Command(listReq));
             for (const o of listOut.Contents || []) {
               if (!o.Key) continue;
-              const basename = path.posix.basename(o.Key.replace(/\\/g, "/"));
+              const keyPosix = o.Key.replace(/\\/g, "/");
+              const basename = path.posix.basename(keyPosix);
               if (!basename) continue;
+              const relPath = s3Prefix && keyPosix.startsWith(s3Prefix) ? keyPosix.slice(s3Prefix.length) : basename;
               out.push({
                 basename,
+                rel_path: relPath || basename,
                 key: o.Key,
                 size: o.Size != null ? Number(o.Size) : 0,
                 last_modified: o.LastModified ? o.LastModified.toISOString() : null,
@@ -3621,7 +3655,7 @@ async function main() {
             }
             if (i === 0) s3Prefix = p;
           }
-          files.sort((a, b) => String(a.basename).localeCompare(String(b.basename)));
+          files.sort((a, b) => String(a.rel_path || a.basename).localeCompare(String(b.rel_path || b.basename)));
           const hintEmpty =
             "This control-plane lists bucket " +
             logsBucket +
@@ -3663,8 +3697,9 @@ async function main() {
         const fmt = (q.get("format") || "text").toLowerCase();
 
         if (!serviceType || !instanceKey) return sendJson(res, 400, { error: "service_type_and_instance_key_required" });
-        file = path.basename(file.trim());
-        if (!file || file === "." || file === "..") return sendJson(res, 400, { error: "file_required" });
+        const fileRaw = String(file || "").trim();
+        file = sanitizeRelPath(fileRaw);
+        if (!fileRaw || file === "." || !file) return sendJson(res, 400, { error: "file_required" });
 
         const identity = resolveLogViewIdentity(store, agentId, serviceType, instanceKey);
         if (!identity) return sendJson(res, 404, { error: "unknown_service_instance" });
@@ -3675,18 +3710,19 @@ async function main() {
         const instanceKeyForKey = [String(canonKey)];
         if (instanceKeySlashNorm !== String(canonKey)) instanceKeyForKey.push(instanceKeySlashNorm);
 
-        function buildKeyForInstanceKey(ik) {
+        function buildKeyForInstanceKey(ik, fileRel) {
           return buildLogObjectKey({
             prefix: logsPrefix,
             agentId,
             serviceType: canonType,
             instanceKey: ik,
-            fileBasename: file,
+            fileRelPath: fileRel,
+            fileBasename: fileRel,
           });
         }
 
         try {
-          let key = buildKeyForInstanceKey(instanceKeyForKey[0]);
+          let key = buildKeyForInstanceKey(instanceKeyForKey[0], file);
           let head = null;
           let altKey = null;
           let altHead = null;
@@ -3707,8 +3743,18 @@ async function main() {
             head = primary.head;
           }
 
+          if (!head && file.includes("/")) {
+            const flat = path.posix.basename(file);
+            const flatKey = buildKeyForInstanceKey(instanceKeyForKey[0], flat);
+            const flatHead = await tryHead(flatKey);
+            if (flatHead.ok) {
+              key = flatKey;
+              head = flatHead.head;
+            }
+          }
+
           if (instanceKeyForKey.length > 1) {
-            altKey = buildKeyForInstanceKey(instanceKeyForKey[1]);
+            altKey = buildKeyForInstanceKey(instanceKeyForKey[1], file);
             const alt = await tryHead(altKey);
             if (alt.ok) {
               altHead = alt.head;

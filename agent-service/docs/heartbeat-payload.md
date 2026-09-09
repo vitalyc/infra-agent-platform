@@ -37,7 +37,8 @@ Static-ish host identity and network (refreshed each heartbeat).
 | `agent_version` | string | From `agent-service/package.json` |
 | `config_tags` | object | From agent `.env`: `AGENT_TAG_*`, `ENVIRONMENT` (raw; CP applies priority) |
 | `injecto` | object \| omitted | Windows Injecto host facts (see below); omitted on Linux |
-| `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address }` |
+| `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address, mac }` (`mac` is canonical `aa:bb:…` or `null`) |
+| `network.macs` | string[] | Unique canonical MACs (skips empty / `00:00:00:00:00:00`) |
 | `network.primary_ip` | string \| null | First interface address |
 | `network.ec2` | object \| null | EC2 instance metadata when running on AWS (see below) |
 

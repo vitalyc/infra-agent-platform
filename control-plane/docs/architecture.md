@@ -8,7 +8,8 @@ Local notes for this service. Current system: [`docs/ARCHITECTURE.md`](../../doc
 - Default port `CONTROL_PLANE_PORT` (8090 in config; deploy health may use 80 — see deploy README)
 - Store: in-memory + `CONTROL_PLANE_STATE_FILE` JSON flush. See [`data-model.md`](data-model.md).
 - Portal: Vite app built to `public/portal/`
-- Agent/operator HTTP contract: [`agent-api.md`](agent-api.md)
+- Agent HTTP contract: [`agent-api.md`](agent-api.md)
+- Operator integration (packages, install job, status/log, host lookup): [`operator-integration-api.md`](operator-integration-api.md)
 - Ops: [`ops-checklist.md`](ops-checklist.md)
 
 ## This process owns

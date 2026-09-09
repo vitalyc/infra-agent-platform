@@ -25,6 +25,10 @@ import { cn } from "../lib/statusUi";
 const AUTO_REFRESH_MS = 30000;
 const HOST_SERVICE_KEY = "__agent-service__";
 
+function s3FileId(f: LogFileEntry) {
+  return f.rel_path || f.basename;
+}
+
 const HOST_OPS_LOG_FILES: { id: HostLogType; label: string; hint: string }[] = [
   {
     id: "host_events",
@@ -173,7 +177,7 @@ export function LogsPage() {
   const filteredS3Files = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
     if (!q) return s3Files;
-    return s3Files.filter((f) => f.basename.toLowerCase().includes(q));
+    return s3Files.filter((f) => s3FileId(f).toLowerCase().includes(q) || f.basename.toLowerCase().includes(q));
   }, [s3Files, fileFilter]);
 
   const activeOpsLog = isHostScope && !agentConsoleOpen ? parseHostLogType(selectedFile || "host_events") : null;
@@ -265,8 +269,8 @@ export function LogsPage() {
         prefix: data.prefix,
       });
       setSelectedFile((prev) => {
-        if (prev && (data.files || []).some((f) => f.basename === prev)) return prev;
-        return (data.files || [])[0]?.basename || "";
+        if (prev && (data.files || []).some((f) => s3FileId(f) === prev)) return prev;
+        return (data.files || [])[0] ? s3FileId((data.files || [])[0]) : "";
       });
       if (ref.serviceType === AGENT_CONSOLE_SERVICE_TYPE) {
         const files = data.files || [];
@@ -731,22 +735,22 @@ export function LogsPage() {
                   {filteredS3Files.length ? (
                     filteredS3Files.map((f) => (
                       <div
-                        key={f.basename}
+                        key={f.key || s3FileId(f)}
                         className={`flex items-start gap-0.5 border-b border-border/50 hover:bg-muted/30 ${
-                          selectedFile === f.basename ? "bg-muted/50" : ""
+                          selectedFile === s3FileId(f) ? "bg-muted/50" : ""
                         }`}
                       >
                         <button
                           type="button"
                           className="flex-1 min-w-0 text-left px-2 py-1.5"
-                          onClick={() => handleS3FileSelect(f.basename)}
+                          onClick={() => handleS3FileSelect(s3FileId(f))}
                         >
-                          <div className="font-mono truncate">{f.basename}</div>
+                          <div className="font-mono truncate">{s3FileId(f)}</div>
                           <div className="text-muted-foreground">{formatBytes(f.size)}</div>
                         </button>
                         <LogSidebarDownloadButton
-                          loading={downloadingKey === f.basename}
-                          onClick={(e) => void handleDownloadS3File(f.basename, e)}
+                          loading={downloadingKey === s3FileId(f)}
+                          onClick={(e) => void handleDownloadS3File(s3FileId(f), e)}
                         />
                       </div>
                     ))

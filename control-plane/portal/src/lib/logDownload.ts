@@ -58,5 +58,5 @@ export async function downloadServiceLogFile(
   const text = await fetchTextOrThrow(
     `/api/v1/agents/${encodeURIComponent(agentId)}/services/logs?${q}`,
   );
-  triggerTextDownload(text, file || "log.txt");
+  triggerTextDownload(text, (file || "log.txt").replace(/[\\/]/g, "_"));
 }

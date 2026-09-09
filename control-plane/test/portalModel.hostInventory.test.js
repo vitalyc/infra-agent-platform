@@ -181,8 +181,26 @@ function liveHost(overrides = {}) {
 }
 
 {
-  const item = portalModel.buildHostListItem(liveHost({ agent_id: "DESKTOP-1" }), baseOpts);
+  const item = portalModel.buildHostListItem(
+    liveHost({
+      agent_id: "DESKTOP-1",
+      host_facts: {
+        hostname: "DESKTOP-1",
+        network: {
+          macs: ["aa:bb:cc:dd:ee:ff"],
+          interfaces: [{ interface: "Ethernet", address: "192.168.1.9", mac: "AA-BB-CC-DD-EE-FF" }],
+        },
+      },
+    }),
+    baseOpts,
+  );
   assert.equal(item.ec2_instance_id, null);
+  assert.deepEqual(item.macs, ["aa:bb:cc:dd:ee:ff"]);
+}
+
+{
+  const item = portalModel.buildHostListItem(liveHost({ agent_id: "NO-NET" }), baseOpts);
+  assert.deepEqual(item.macs, []);
 }
 
 console.log("portalModel.hostProducts/environments union: ok");
