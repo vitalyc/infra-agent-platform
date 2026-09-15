@@ -151,7 +151,7 @@ export function SearchInput({
   );
 }
 
-export function TableTh({ children, className }: { children: ReactNode; className?: string }) {
+export function TableTh({ children, className }: { children?: ReactNode; className?: string }) {
   return (
     <th
       className={cn(

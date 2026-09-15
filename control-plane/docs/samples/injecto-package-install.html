@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Injecto package install — API sample</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #171e27;
+      --line: #2a3542;
+      --text: #e8eef4;
+      --muted: #8b9aab;
+      --accent: #3d9cf0;
+      --ok: #3dba7a;
+      --warn: #e0a84a;
+      --err: #e25c5c;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 system-ui, Segoe UI, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      padding: 20px 24px 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { font-size: 18px; margin: 0 0 6px; }
+    header p { margin: 0; color: var(--muted); max-width: 72rem; }
+    header code, .api code { font-family: var(--mono); font-size: 12px; color: #c9e4ff; }
+    .api {
+      margin: 12px 0 0;
+      padding: 10px 12px;
+      background: #12181f;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    main { display: grid; gap: 16px; padding: 16px 24px 32px; }
+    @media (min-width: 1100px) {
+      main { grid-template-columns: 1fr 1fr; align-items: start; }
+      .span { grid-column: 1 / -1; }
+    }
+    section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); flex: 1; min-width: 140px; }
+    input, select, button, textarea {
+      font: inherit;
+      color: var(--text);
+      background: #0f1419;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 7px 9px;
+    }
+    button {
+      background: var(--accent);
+      border-color: transparent;
+      color: #041018;
+      font-weight: 600;
+      cursor: pointer;
+      align-self: end;
+      height: 34px;
+    }
+    button.secondary { background: #243041; color: var(--text); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    .cmd { font-family: var(--mono); font-size: 12px; }
+    .empty, .hint { color: var(--muted); font-size: 13px; }
+    .status {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      background: #243041;
+    }
+    .status.ok { background: #163526; color: var(--ok); }
+    .status.err { background: #3a1b1b; color: var(--err); }
+    .status.warn { background: #3a2e16; color: var(--warn); }
+    .status.run { background: #132a40; color: var(--accent); }
+    pre {
+      margin: 8px 0 0;
+      max-height: 280px;
+      overflow: auto;
+      background: #0b0f14;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    .err-text { color: var(--err); }
+    .file-warn { color: var(--warn); margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Injecto package install — API sample</h1>
+    <p>
+      This page stands in for the <strong>Injecto control server (stat)</strong>.
+      Production path: Injecto UI → stat → infra control-plane
+      (<code>http://vtest.tgirb.com</code>).
+      Infra and stat may use different Cognito pools, so the Injecto UI session
+      cannot be sent to infra. Stat uses <code>CONTROL_PLANE_INTEGRATION_TOKEN</code>
+      as <code>Authorization: Bearer</code> (works even when infra portal uses auth-service).
+      Contract: <code>control-plane/docs/operator-integration-api.md</code>.
+    </p>
+    <div class="api">Injecto UI  →  Injecto control (stat)  →  http://vtest.tgirb.com
+                     (your session)     Bearer token          operator API
+
+GET  /api/v1/hosts/lookup?hostname=…&amp;host_type=injecto
+GET  /api/v1/packages?platform=win&amp;audience=injecto
+GET  /api/v1/packages/{package_key}/commands?agent_id=…
+GET  /api/v1/packages/{package_key}/artifact-meta?agent_id=…
+POST /api/v1/jobs          → job_id
+GET  /api/v1/ui/jobs/{id}  → status, log_text
+
+Auth: Authorization: Bearer &lt;CONTROL_PLANE_INTEGRATION_TOKEN&gt;
+Reason: infra and stat may be attached to different Cognito pools.
+Injecto catalog: package_key starts with injecto- (today: injecto-helpers)
+Job type: package_command. Windows: require_user_approval true (auto-accept after 600s).
+Poll until status is succeeded | failed | user_rejected | cancelled. Read log_text.</div>
+  </header>
+  <main>
+    <section class="span">
+      <h2>1. Infra connection (stat → vtest)</h2>
+      <div class="row">
+        <label>Infra base URL
+          <input id="base" placeholder="http://vtest.tgirb.com" />
+        </label>
+        <label>Bearer token (required)
+          <input id="token" type="password" autocomplete="off" placeholder="CONTROL_PLANE_INTEGRATION_TOKEN" />
+        </label>
+      </div>
+      <p class="hint">Stat stores the token and forwards these HTTP calls to infra. A browser opening this file may be blocked by CORS; a server-side stat process is not.</p>
+    </section>
+
+    <section>
+      <h2>2. Host (optional lookup)</h2>
+      <div class="row">
+        <label>hostname
+          <input id="hostname" placeholder="Zeev1 or DESKTOP-FC6L8U4" />
+        </label>
+        <label>ip
+          <input id="ip" placeholder="192.168.1.40" />
+        </label>
+        <label>mac
+          <input id="mac" placeholder="AA-BB-CC-DD-EE-FF" />
+        </label>
+        <label>ec2_instance_id
+          <input id="ec2" placeholder="i-…" />
+        </label>
+        <button type="button" id="lookupBtn">Lookup</button>
+      </div>
+      <div class="row">
+        <label>agent_id (required to run)
+          <input id="agentId" placeholder="from lookup, or type it" />
+        </label>
+      </div>
+      <pre id="lookupOut" hidden></pre>
+    </section>
+
+    <section>
+      <h2>3. Injecto packages</h2>
+      <div class="row">
+        <button type="button" id="listBtn">List packages</button>
+        <span class="hint">GET …/packages?platform=win&amp;audience=injecto (keys starting with injecto-)</span>
+      </div>
+      <div id="pkgEmpty" class="empty">No packages loaded yet.</div>
+      <table id="pkgTable" hidden>
+        <thead>
+          <tr>
+            <th>Command</th>
+            <th>Entry</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="pkgBody"></tbody>
+      </table>
+    </section>
+
+    <section class="span">
+      <h2>4. Job</h2>
+      <div class="row">
+        <span id="jobMeta" class="hint">No job yet.</span>
+        <span id="jobStatus" class="status">idle</span>
+        <button type="button" class="secondary" id="pollBtn" disabled>Refresh status</button>
+        <button type="button" class="secondary" id="stopBtn" disabled>Stop polling</button>
+      </div>
+      <pre id="jobLog">log_text will appear here</pre>
+      <pre id="jobErr" class="err-text" hidden></pre>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const TERMINAL = new Set(["succeeded", "failed", "user_rejected", "cancelled"]);
+    const store = {
+      commands: [],
+      jobId: null,
+      timer: null,
+    };
+
+    const VTEST = "http://vtest.tgirb.com";
+
+    function loadForm() {
+      const saved = (sessionStorage.getItem("iap_base") || "").replace(/\/+$/, "");
+      $("base").value = saved || VTEST;
+      $("token").value = sessionStorage.getItem("iap_token") || "";
+      $("agentId").value = sessionStorage.getItem("iap_agent") || "";
+      $("hostname").value = sessionStorage.getItem("iap_hostname") || "";
+    }
+
+    function saveForm() {
+      sessionStorage.setItem("iap_base", $("base").value.trim());
+      sessionStorage.setItem("iap_token", $("token").value);
+      sessionStorage.setItem("iap_agent", $("agentId").value.trim());
+      sessionStorage.setItem("iap_hostname", $("hostname").value.trim());
+    }
+
+    function baseUrl() {
+      return String($("base").value || "").replace(/\/+$/, "");
+    }
+
+    function token() {
+      return $("token").value.trim();
+    }
+
+    async function api(path, opts) {
+      saveForm();
+      if (!token()) {
+        const err = new Error("token_required");
+        err.body = { error: "token_required", message: "Set CONTROL_PLANE_INTEGRATION_TOKEN as Authorization: Bearer." };
+        throw err;
+      }
+      const headers = Object.assign({ Accept: "application/json" }, (opts && opts.headers) || {});
+      headers.Authorization = "Bearer " + token();
+      if (opts && opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const res = await fetch(baseUrl() + path, Object.assign({ credentials: "omit" }, opts, { headers }));
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+      if (!res.ok) {
+        const err = new Error((data && data.error) || res.statusText || "request_failed");
+        err.status = res.status;
+        err.body = data;
+        throw err;
+      }
+      return data;
+    }
+
+    function showErr(el, err) {
+      el.hidden = false;
+      const extra = err.body ? "\n" + JSON.stringify(err.body, null, 2) : "";
+      el.textContent = (err.status ? "HTTP " + err.status + " " : "") + err.message + extra;
+    }
+
+    function setStatus(status) {
+      const el = $("jobStatus");
+      el.textContent = status || "idle";
+      el.className = "status";
+      if (status === "succeeded") el.classList.add("ok");
+      else if (status === "failed" || status === "user_rejected" || status === "cancelled") el.classList.add("err");
+      else if (status === "awaiting_user" || status === "queued") el.classList.add("warn");
+      else if (status === "downloading" || status === "running") el.classList.add("run");
+    }
+
+    function entryKind(rel) {
+      const ext = String(rel || "").toLowerCase();
+      if (ext.endsWith(".ps1")) return "powershell";
+      if (ext.endsWith(".bat") || ext.endsWith(".cmd")) return "bat_cmd";
+      if (ext.endsWith(".sh") || ext.endsWith(".bash")) return "shell";
+      return "exe";
+    }
+
+    $("lookupBtn").onclick = async () => {
+      $("lookupOut").hidden = true;
+      const q = new URLSearchParams();
+      if ($("hostname").value.trim()) q.set("hostname", $("hostname").value.trim());
+      if ($("ip").value.trim()) q.set("ip", $("ip").value.trim());
+      if ($("mac").value.trim()) q.set("mac", $("mac").value.trim());
+      if ($("ec2").value.trim()) q.set("ec2_instance_id", $("ec2").value.trim());
+      q.set("host_type", "injecto");
+      try {
+        const data = await api("/api/v1/hosts/lookup?" + q.toString());
+        $("lookupOut").hidden = false;
+        $("lookupOut").textContent = JSON.stringify(data, null, 2);
+        const first = (data.matches || [])[0];
+        if (first && first.agent_id) $("agentId").value = first.agent_id;
+      } catch (err) {
+        $("lookupOut").hidden = false;
+        showErr($("lookupOut"), err);
+      }
+    };
+
+    $("listBtn").onclick = async () => {
+      $("pkgEmpty").textContent = "Loading…";
+      $("pkgEmpty").hidden = false;
+      $("pkgTable").hidden = true;
+      $("pkgBody").innerHTML = "";
+      store.commands = [];
+      try {
+        const agentId = $("agentId").value.trim();
+        const listQs = agentId
+          ? "?agent_id=" + encodeURIComponent(agentId) + "&audience=injecto"
+          : "?platform=win&audience=injecto";
+        const list = await api("/api/v1/packages" + listQs);
+        const zips = (list.packages || []).filter((p) => p && p.kind === "zip" && p.package_key);
+        if (!zips.length) {
+          $("pkgEmpty").textContent = "No Injecto zip packages (package_key must start with injecto-).";
+          return;
+        }
+        for (const pkg of zips) {
+          const key = encodeURIComponent(pkg.package_key);
+          const metaQs = agentId ? "?agent_id=" + encodeURIComponent(agentId) : "?platform=win";
+          const [cmds, meta] = await Promise.all([
+            api("/api/v1/packages/" + key + "/commands" + metaQs),
+            api("/api/v1/packages/" + key + "/artifact-meta" + metaQs),
+          ]);
+          for (const cmd of cmds.commands || []) {
+            if (!cmd.command_ref || !cmd.entry_relative_path) continue;
+            store.commands.push({
+              package_key: pkg.package_key,
+              package_version: cmds.package_version || meta.package_version || pkg.package_version || null,
+              catalog_scope: meta.catalog_scope || pkg.catalog_scope,
+              command_ref: cmd.command_ref,
+              display_name: cmd.display_name,
+              entry_relative_path: cmd.entry_relative_path,
+              disruptive: Boolean(cmd.disruptive),
+              approval_title: cmd.approval_title,
+              approval_description: cmd.approval_description,
+              sha256: meta.sha256,
+              size_bytes: meta.size_bytes,
+              artifact_path_suffix_template: meta.artifact_path_suffix_template,
+            });
+          }
+        }
+        if (!store.commands.length) {
+          $("pkgEmpty").textContent = "Packages listed, but no runnable commands.";
+          return;
+        }
+        $("pkgEmpty").hidden = true;
+        $("pkgTable").hidden = false;
+        store.commands.forEach((row, i) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            "<td><div class=\"cmd\">" + escapeHtml(row.command_ref) + "</div>" +
+            "<div class=\"hint\">" + escapeHtml(row.display_name || row.package_key) +
+            (row.disruptive ? " · disruptive" : "") + "</div></td>" +
+            "<td class=\"cmd\">" + escapeHtml(row.entry_relative_path) + "</td>" +
+            "<td><button type=\"button\" data-i=\"" + i + "\">Run job</button></td>";
+          $("pkgBody").appendChild(tr);
+        });
+      } catch (err) {
+        $("pkgEmpty").textContent = "";
+        showErr($("pkgEmpty"), err);
+      }
+    };
+
+    $("pkgBody").onclick = (ev) => {
+      const btn = ev.target.closest("button[data-i]");
+      if (!btn) return;
+      runJob(store.commands[Number(btn.getAttribute("data-i"))]);
+    };
+
+    async function runJob(choice) {
+      const agentId = $("agentId").value.trim();
+      $("jobErr").hidden = true;
+      if (!agentId) {
+        $("jobErr").hidden = false;
+        $("jobErr").textContent = "Set agent_id first (lookup or type it).";
+        return;
+      }
+      if (!choice || !choice.sha256 || !choice.artifact_path_suffix_template) {
+        $("jobErr").hidden = false;
+        $("jobErr").textContent = "Missing sha256 or artifact URL template.";
+        return;
+      }
+      const suffix = String(choice.artifact_path_suffix_template).replace("{agent_id}", encodeURIComponent(agentId));
+      const body = {
+        type: "package_command",
+        targets: { agent_ids: [agentId] },
+        command_ref: choice.command_ref,
+        package_version: choice.package_version,
+        package: {
+          package_key: choice.package_key,
+          package_version: choice.package_version,
+          artifact: {
+            kind: "zip",
+            url: baseUrl() + suffix,
+            sha256: choice.sha256,
+            size_bytes: choice.size_bytes != null ? Number(choice.size_bytes) : null,
+          },
+        },
+        entry: {
+          relative_path: choice.entry_relative_path,
+          kind: entryKind(choice.entry_relative_path),
+        },
+        policy: {
+          require_user_approval: true,
+          user_approval_timeout_seconds: 600,
+          user_approval_auto_accept_on_timeout: true,
+          user_approval_prompt: {
+            title: choice.approval_title || choice.display_name || choice.command_ref,
+            description: choice.approval_description || undefined,
+          },
+        },
+        timeout_seconds: 3600,
+        disruptive: Boolean(choice.disruptive),
+      };
+      try {
+        const created = await api("/api/v1/jobs", { method: "POST", body: JSON.stringify(body) });
+        store.jobId = created.job_id;
+        $("jobMeta").textContent = "job_id " + created.job_id + " on " + agentId + " · " + choice.command_ref;
+        $("pollBtn").disabled = false;
+        $("stopBtn").disabled = false;
+        setStatus("queued");
+        $("jobLog").textContent = JSON.stringify(created, null, 2);
+        startPoll();
+      } catch (err) {
+        showErr($("jobErr"), err);
+      }
+    }
+
+    async function refreshJob() {
+      if (!store.jobId) return;
+      try {
+        const data = await api("/api/v1/ui/jobs/" + encodeURIComponent(store.jobId));
+        const job = data.job || {};
+        setStatus(job.status);
+        $("jobLog").textContent = (job.log_text && String(job.log_text).trim())
+          ? job.log_text
+          : JSON.stringify({ status: job.status, progress: job.progress, approval_wait: job.approval_wait }, null, 2);
+        if (TERMINAL.has(job.status)) stopPoll();
+      } catch (err) {
+        showErr($("jobErr"), err);
+      }
+    }
+
+    function startPoll() {
+      stopPoll();
+      refreshJob();
+      store.timer = setInterval(refreshJob, 2500);
+    }
+
+    function stopPoll() {
+      if (store.timer) clearInterval(store.timer);
+      store.timer = null;
+    }
+
+    $("pollBtn").onclick = refreshJob;
+    $("stopBtn").onclick = stopPoll;
+
+    function escapeHtml(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    loadForm();
+  </script>
+</body>
+</html>

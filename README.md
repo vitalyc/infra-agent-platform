@@ -44,3 +44,5 @@ Production deploy: [`deploy/README.md`](deploy/README.md).
 - [`docs/decisions/`](docs/decisions/README.md) — ADRs
 - [`docs/history/`](docs/history/README.md) — what changed when
 - [`docs/diagrams/`](docs/diagrams/README.md) — extra diagrams
+- [`control-plane/docs/operator-integration-api.md`](control-plane/docs/operator-integration-api.md) — Injecto control (stat): Bearer token, list packages, queue install, poll job log
+- [`control-plane/docs/samples/injecto-package-install.html`](control-plane/docs/samples/injecto-package-install.html) — one-page sample of stat → `http://vtest.tgirb.com` (token required)

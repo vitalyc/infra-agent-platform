@@ -140,5 +140,5 @@ From the portal (signed in): Hosts → **Smoke job** / **Queue job**. That posts
 
 Without Cognito, `POST /api/v1/jobs` with `Authorization: Bearer` (`CONTROL_PLANE_DEBUG_TOKEN` or `CONTROL_PLANE_UI_TOKEN`). The agent picks up within `PACKAGE_COMMAND_JOB_POLL_MS` (default 15s). Inspect `GET /api/v1/ui/jobs` or debug jobs if the debug token is set.
 
-Operator install API (packages, `POST /jobs`, status/log): [`docs/operator-integration-api.md`](docs/operator-integration-api.md). Job types, states, cancel/defer: [`docs/agent-api.md`](docs/agent-api.md) and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
+Operator install API for Injecto control (stat) — Bearer token, packages, `POST /jobs`, status/log: [`docs/operator-integration-api.md`](docs/operator-integration-api.md). HTML sample (stat stand-in → [http://vtest.tgirb.com](http://vtest.tgirb.com/)): [`docs/samples/injecto-package-install.html`](docs/samples/injecto-package-install.html). Job types, states, cancel/defer: [`docs/agent-api.md`](docs/agent-api.md) and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 

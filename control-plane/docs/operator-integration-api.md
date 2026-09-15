@@ -1,30 +1,38 @@
 # Operator integration API — packages, install, job status
 
-HTTP contract for an external integrator that needs to:
+HTTP contract for the **Injecto control server (stat)** that forwards install commands to infra control-plane.
 
-1. List install packages for **Windows / Injecto** hosts
-2. Queue a package install on a selected host
-3. Poll job **status** and **log**
+```text
+Injecto UI  →  Injecto control (stat)  →  http://vtest.tgirb.com
+               holds the token            operator API
+```
 
-This is the same operator API the Operations Portal uses. Agent-to-control-plane APIs are in [`agent-api.md`](agent-api.md). System context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
+The Injecto UI talks only to stat. Stat calls infra with `Authorization: Bearer <token>` on every request (no cookies). Infra and stat **may use different Cognito pools**, so an Injecto UI session is not valid on infra — that is why the token is issued for infra and given to stat. See [ADR-015](../../docs/decisions/ADR-015-injecto-stat-separate-idp.md). This is the same operator API the Operations Portal uses. Agent-to-control-plane APIs are in [`agent-api.md`](agent-api.md). System context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 
-There is no separate Injecto zip tree. Injecto catalog rows are those whose `package_key` starts with `injecto-` (`audience=injecto`). Dashboard should **lookup** a host by machine name / EC2 id / MAC / IP rather than listing the whole fleet.
+Stat can:
+
+1. Find an Injecto host without knowing `agent_id`
+2. List Injecto zip packages (`package_key` prefix `injecto-`)
+3. Queue a `package_command` install on that host
+4. Poll job **status** and **log**
+
+There is no separate Injecto zip tree. Injecto catalog rows are those whose `package_key` starts with `injecto-` (`audience=injecto`). Today that is `injecto-helpers` (`commands/win/injecto-helpers.zip`). Keys such as `augmentor-jobber` and `agent-service` stay in the full catalog (`audience` omitted). Stat should **lookup** a host by machine name / EC2 id / MAC / IP rather than listing the whole fleet.
 
 ## Base URL and auth
 
-`{BASE}` is the control-plane origin, no trailing slash (production example: `https://vtest.tgirb.com`). All routes below are under `/api/v1`.
+`{BASE}` is the infra control-plane origin, no trailing slash. Lab: `http://vtest.tgirb.com`. All routes below are under `/api/v1`.
 
-Send JSON. Every route here requires **operator** auth (not the host agent token).
+Send JSON. Every route here requires **operator Bearer auth**. Cookies are for the Operations Portal browser session only — stat must not rely on them.
 
-| Environment | How to authenticate |
-|-------------|---------------------|
-| Production (`AUTH_SERVICE_BASE_URL` set) | `Authorization: Bearer <auth-service access JWT>` (cookies also work for a browser session) |
-| Cognito-only | Cognito session cookies after `/auth/login` |
-| Local / no IdP | `Authorization: Bearer <CONTROL_PLANE_UI_TOKEN>` |
+| Who | Header |
+|-----|--------|
+| Injecto control (stat) → infra | `Authorization: Bearer <CONTROL_PLANE_INTEGRATION_TOKEN>` (required) |
 
-When auth-service is enabled, `CONTROL_PLANE_UI_TOKEN` is **not** accepted.
+Set `CONTROL_PLANE_INTEGRATION_TOKEN` on infra (lab: `/opt/control-plane/shared/.env`). Unset means this caller is **not** accepted. The token is accepted **even when** `AUTH_SERVICE_BASE_URL` is set (portal humans still use auth-service; stat does not share Cognito with infra).
 
-Failed auth: `401` `{ "error": "unauthorized" }`.
+`CONTROL_PLANE_UI_TOKEN` is the local/no-IdP portal fallback only. When auth-service is enabled it is **not** accepted. Do not reuse the debug token.
+
+You issue the integration token to stat. Failed auth: `401` `{ "error": "unauthorized" }`.
 
 ## Sequence
 
@@ -48,6 +56,10 @@ GET  /api/v1/ui/jobs/{job_id}   (poll until terminal)
 
 The agent polls assignments (default 15s), so a queued job is not instant. One in-flight job per host. Several `agent_ids` create one job per host ([ADR-014](../../docs/decisions/ADR-014-one-job-per-host.md)).
 
+## Live sample (one page)
+
+[`samples/injecto-package-install.html`](samples/injecto-package-install.html) stands in for **stat**: paste the **infra** token, call `http://vtest.tgirb.com`, list Injecto packages, queue a job, poll `log_text`. Injecto UI must not call infra from the browser — pools can differ ([ADR-015](../../docs/decisions/ADR-015-injecto-stat-separate-idp.md)).
+
 ---
 
 ## 1. Find a host (`agent_id`)
@@ -64,7 +76,7 @@ At least one of `hostname`, `ec2_instance_id`, `mac`, `ip` is required. All are 
 | `ec2_instance_id` | Exact `i-…` (on-prem hosts have none; they simply do not match this field) |
 | `mac` | Normalized (`:` `-` `.` stripped). Hosts that have not reported MAC cannot match |
 | `ip` | Dotted IPv4 against `internal_ip`, `public_ip`, NIC addresses, EC2 private/public, or the observed heartbeat source address |
-| `host_type` | Optional. Dashboard should send `injecto`. Also accepts `general`. |
+| `host_type` | Optional. Stat should send `injecto`. Also accepts `general`. |
 
 Response `200`: `{ "matches": [ ... ], "server_time": "..." }`. Never 404/409. Empty `matches` is a miss.
 
@@ -78,11 +90,11 @@ Each match is a host list item plus:
 | `macs` | Canonical `aa:bb:…` from heartbeat (empty until the agent reports them) |
 | `internal_ip`, `public_ip` | Derived on control-plane from NIC addresses, EC2 private/public, or the observed heartbeat source address on NAT'd arena PCs |
 
-Tie-break: `agent_id` ascending. Dashboard picks. A single high-score row may be auto-selected.
+Tie-break: `agent_id` ascending. Stat picks. A single high-score row may be auto-selected.
 
 Errors: `400` `{ "error": "lookup_query_required" \| "invalid_mac" \| "invalid_ip" \| "unknown_host_type" }`.
 
-Example — portal Hosts row **Zeev1** / subtitle **DESKTOP-FC6L8U4** (Windows computer name). `Zeev1` is `agent_id`; `DESKTOP-FC6L8U4` is `display_hostname`. Either value finds the same host. This box is not EC2, so omit `ec2_instance_id`. Add `mac` if Dashboard already has the NIC address.
+Example — portal Hosts row **Zeev1** / subtitle **DESKTOP-FC6L8U4** (Windows computer name). `Zeev1` is `agent_id`; `DESKTOP-FC6L8U4` is `display_hostname`. Either value finds the same host. This box is not EC2, so omit `ec2_instance_id`. Add `mac` if stat already has the NIC address.
 
 ```http
 GET /api/v1/hosts/lookup?hostname=Zeev1&host_type=injecto
@@ -119,7 +131,7 @@ GET /api/v1/hosts/lookup?hostname=DESKTOP-FC6L8U4&host_type=injecto
 }
 ```
 
-`match_score` is 50 when the name is unique in the fleet (40 + 10). If two arenas both used `Zeev1`, both rows return at 40 and Dashboard must pick.
+`match_score` is 50 when the name is unique in the fleet (40 + 10). If two arenas both used `Zeev1`, both rows return at 40 and stat must pick.
 
 `GET /api/v1/hosts` still lists every host (portal). Integrators should prefer lookup.
 
@@ -152,9 +164,9 @@ Response `200` (shape):
       "package_key": "injecto-helpers",
       "kind": "zip",
       "platform": "win",
-      "catalog_scope": "cross_platform",
-      "package_version": "1.0.0",
-      "install_entries": ["install.ps1"]
+      "catalog_scope": "platform",
+      "package_version": "2.0.0",
+      "install_entries": ["rename-current.ps1", "smoke.cmd"]
     }
   ],
   "server_time": "2026-09-08T12:00:00.000Z"
@@ -174,15 +186,23 @@ Use packages with `"kind": "zip"`. Ignore directory-only listings (they cannot b
 {
   "package_key": "injecto-helpers",
   "platform": "win",
-  "catalog_scope": "cross_platform",
+  "catalog_scope": "platform",
   "kind": "zip",
-  "package_version": "1.0.0",
+  "package_version": "2.0.0",
   "commands": [
     {
-      "command_ref": "injecto-helpers/rename",
-      "display_name": "Rename current version",
-      "entry_relative_path": "rename.ps1",
+      "command_ref": "injecto-helpers/rename-current",
+      "display_name": "Rename current Injecto install folder",
+      "entry_relative_path": "rename-current.ps1",
       "disruptive": true,
+      "approval_title": "Rename C:\\Injecto ?",
+      "approval_description": "Stops Injecto processes and renames C:\\Injecto to a versioned backup folder."
+    },
+    {
+      "command_ref": "injecto-helpers/smoke",
+      "display_name": "Injecto helpers smoke (echo)",
+      "entry_relative_path": "smoke.cmd",
+      "disruptive": false,
       "approval_title": null,
       "approval_description": null
     }
@@ -190,7 +210,7 @@ Use packages with `"kind": "zip"`. Ignore directory-only listings (they cannot b
 }
 ```
 
-Unknown package: `404` `{ "error": "unknown_package" }`.
+Unknown package: `404` `{ "error": "unknown_package" }`. Copy `command_ref` and `entry_relative_path` from this response — do not invent them.
 
 ### `GET {BASE}/api/v1/packages/{package_key}/artifact-meta?agent_id={agent_id}`
 
@@ -198,16 +218,20 @@ Unknown package: `404` `{ "error": "unknown_package" }`.
 {
   "package_key": "injecto-helpers",
   "platform": "win",
-  "catalog_scope": "cross_platform",
+  "catalog_scope": "platform",
   "kind": "zip",
-  "package_version": "1.0.0",
+  "package_version": "2.0.0",
   "sha256": "abc...",
   "size_bytes": 12345,
-  "artifact_path_suffix_template": "/api/v1/agents/{agent_id}/command-bundles/injecto-helpers.zip"
+  "artifact_path_suffix_template": "/api/v1/agents/{agent_id}/command-bundles/win/injecto-helpers.zip"
 }
 ```
 
-`sha256` is required when creating the job. Substitute `{agent_id}` in the URL template with the target host, or keep the placeholder — control-plane fills it on each fanned-out job.
+`sha256` is required when creating the job. Use `artifact_path_suffix_template` as returned: platform-scoped zips (`catalog_scope: "platform"`, here `commands/win/`) include `/{platform}/` in the path; cross-platform zips omit it.
+
+Substitute `{agent_id}` in the URL template with the target host, or keep the placeholder — control-plane fills it on each fanned-out job. Prefix with `{BASE}`.
+
+Directory-only catalog rows (no zip): `400` `{ "error": "artifact_zip_required" }`. Skip those; they cannot be installed.
 
 The zip is fetched by the **agent** with its control token. Integrators do not download the bundle.
 
@@ -223,20 +247,20 @@ The zip is fetched by the **agent** with its control token. Integrators do not d
 {
   "type": "package_command",
   "targets": { "agent_ids": ["Zeev1"] },
-  "command_ref": "injecto-helpers/rename",
-  "package_version": "1.0.0",
+  "command_ref": "injecto-helpers/rename-current",
+  "package_version": "2.0.0",
   "package": {
     "package_key": "injecto-helpers",
-    "package_version": "1.0.0",
+    "package_version": "2.0.0",
     "artifact": {
       "kind": "zip",
-      "url": "https://vtest.tgirb.com/api/v1/agents/Zeev1/command-bundles/injecto-helpers.zip",
+      "url": "https://vtest.tgirb.com/api/v1/agents/Zeev1/command-bundles/win/injecto-helpers.zip",
       "sha256": "abc...",
       "size_bytes": 12345
     }
   },
   "entry": {
-    "relative_path": "rename.ps1",
+    "relative_path": "rename-current.ps1",
     "kind": "powershell"
   },
   "policy": {
@@ -244,7 +268,8 @@ The zip is fetched by the **agent** with its control token. Integrators do not d
     "user_approval_timeout_seconds": 600,
     "user_approval_auto_accept_on_timeout": true,
     "user_approval_prompt": {
-      "title": "Rename current version"
+      "title": "Rename C:\\Injecto ?",
+      "description": "Stops Injecto processes and renames C:\\Injecto to a versioned backup folder."
     }
   },
   "timeout_seconds": 3600,
@@ -263,7 +288,7 @@ The zip is fetched by the **agent** with its control token. Integrators do not d
 
 Windows Injecto hosts have agent-ui. Set `require_user_approval: true`. If nobody answers, the default is **proceed** after `user_approval_timeout_seconds` (portal uses 600). See [ADR-006](../../docs/decisions/ADR-006-operator-gate-and-auto-accept.md).
 
-`timeout_seconds` is download + run only (approval wait is separate).
+`timeout_seconds` is download + run only (approval wait is separate). Omit it and control-plane defaults to **7200**. Portal uses **3600**.
 
 Response `201`:
 
@@ -321,11 +346,11 @@ Jobs for one host. Add `full=1` for the same snapshot as the detail route (inclu
 
 ## curl (4 calls)
 
-Set `BASE` to the control-plane origin (`http://127.0.0.1:8090` locally, or `https://vtest.tgirb.com` in prod). Auth is `Authorization: Bearer`.
+Set `BASE` to `http://vtest.tgirb.com`. Auth is `Authorization: Bearer` with `CONTROL_PLANE_INTEGRATION_TOKEN`.
 
 ```bash
-BASE=https://vtest.tgirb.com
-TOKEN=your-access-token
+BASE=http://vtest.tgirb.com
+TOKEN=the-integration-token-set-on-infra
 ```
 
 ### 1. Query host
@@ -356,7 +381,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 
 ### 3. Start job on host
 
-Copy `sha256`, `entry_relative_path`, and `command_ref` from step 2.
+Copy `sha256`, `entry_relative_path`, `command_ref`, and `artifact_path_suffix_template` from step 2. Prefix the template with `$BASE` and replace `{agent_id}`.
+
+Safe first run: `injecto-helpers/smoke` (`smoke.cmd`, `kind: bat_cmd`, `disruptive: false`). Disruptive rename:
 
 ```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \
@@ -364,23 +391,24 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
   -d '{
     "type": "package_command",
     "targets": { "agent_ids": ["Zeev1"] },
-    "command_ref": "injecto-helpers/rename",
-    "package_version": "1.0.0",
+    "command_ref": "injecto-helpers/rename-current",
+    "package_version": "2.0.0",
     "package": {
       "package_key": "injecto-helpers",
-      "package_version": "1.0.0",
+      "package_version": "2.0.0",
       "artifact": {
         "kind": "zip",
-        "url": "https://vtest.tgirb.com/api/v1/agents/Zeev1/command-bundles/injecto-helpers.zip",
+        "url": "https://vtest.tgirb.com/api/v1/agents/Zeev1/command-bundles/win/injecto-helpers.zip",
         "sha256": "abc...",
         "size_bytes": 12345
       }
     },
-    "entry": { "relative_path": "rename.ps1", "kind": "powershell" },
+    "entry": { "relative_path": "rename-current.ps1", "kind": "powershell" },
     "policy": {
       "require_user_approval": true,
       "user_approval_timeout_seconds": 600,
-      "user_approval_auto_accept_on_timeout": true
+      "user_approval_auto_accept_on_timeout": true,
+      "user_approval_prompt": { "title": "Rename C:\\Injecto ?" }
     },
     "timeout_seconds": 3600,
     "disruptive": true

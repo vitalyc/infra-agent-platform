@@ -10,6 +10,7 @@ Local notes for this service. Current system: [`docs/ARCHITECTURE.md`](../../doc
 - Portal: Vite app built to `public/portal/`
 - Agent HTTP contract: [`agent-api.md`](agent-api.md)
 - Operator integration (packages, install job, status/log, host lookup): [`operator-integration-api.md`](operator-integration-api.md)
+- Injecto control (stat) HTML sample (Bearer → `http://vtest.tgirb.com`): [`samples/injecto-package-install.html`](samples/injecto-package-install.html)
 - Ops: [`ops-checklist.md`](ops-checklist.md)
 
 ## This process owns

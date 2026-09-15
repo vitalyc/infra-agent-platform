@@ -187,6 +187,21 @@ function getBearerToken(req) {
   return m ? m[1] : null;
 }
 
+function timingSafeEqualString(a, b) {
+  const left = Buffer.from(String(a || ""), "utf8");
+  const right = Buffer.from(String(b || ""), "utf8");
+  if (!left.length || left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+/** True when Authorization Bearer matches a non-empty configured secret. */
+function bearerMatchesSecret(req, secret) {
+  if (typeof secret !== "string" || !secret.length) return false;
+  const token = getBearerToken(req);
+  if (!token) return false;
+  return timingSafeEqualString(token, secret);
+}
+
 function parseCookies(req) {
   const raw = req.headers && req.headers.cookie ? String(req.headers.cookie) : "";
   const out = {};
@@ -1983,6 +1998,7 @@ async function main() {
   const port = config.CONTROL_PLANE_PORT;
   const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN || null;
   const uiToken = config.CONTROL_PLANE_UI_TOKEN || debugToken;
+  const integrationToken = config.CONTROL_PLANE_INTEGRATION_TOKEN || null;
   /** /api/v1/debug/* is served only when a debug token is explicitly configured. */
   const debugRoutesEnabled = Boolean(debugToken);
   const bootstrapToken = config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN;
@@ -2106,6 +2122,10 @@ async function main() {
   }
 
   async function authorizeUiRequest(req, res) {
+    if (bearerMatchesSecret(req, integrationToken)) {
+      req.portalUserId = "integration-stat";
+      return true;
+    }
     if (authServiceEnabled) {
       return authIntegration.authorizeUiRequest(req, res);
     }
@@ -4007,6 +4027,17 @@ async function main() {
       }
       if (method === "GET" && pathname === "/log-upload-viewer") {
         return servePublicFile(res, "log-upload-viewer.html");
+      }
+      if (
+        method === "GET" &&
+        (pathname === "/samples/injecto-package-install" || pathname === "/samples/injecto-package-install.html")
+      ) {
+        const samplePath = path.resolve(__dirname, "..", "docs", "samples", "injecto-package-install.html");
+        if (!fs.existsSync(samplePath) || !fs.statSync(samplePath).isFile()) {
+          return sendJson(res, 404, { error: "not_found" });
+        }
+        const data = fs.readFileSync(samplePath);
+        return sendBytes(res, 200, "text/html; charset=utf-8", data);
       }
 
       if (method === "GET" && pathname === "/login") {

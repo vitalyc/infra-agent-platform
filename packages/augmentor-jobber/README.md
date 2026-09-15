@@ -60,3 +60,5 @@ Before `augmentor-jobber/install`:
 | Administrator / SYSTEM | File symlink for `.env` |
 
 First install copies the bundled `shared/.env.default` to `C:\jobber\shared\.env` when that file is missing. Later installs leave an existing host `.env` in place. Do not commit real env files; they stay in the zip (`commands/` is gitignored).
+
+The install package does **not** push `.env` contents to control-plane. The running app (`server.js`) registers with local agent-service: `config_files` = `C:\jobber\current\.env` (symlink to shared), and `safe_config` = `config.safe()` (passwords / `STOP_SECRET` as `***`). Portal Services → Config shows that object after a Jobber process restart on a build that includes this register payload. Older Jobber builds send empty `safe_config`.

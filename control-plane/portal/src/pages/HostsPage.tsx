@@ -115,7 +115,10 @@ function applyHostFilters(
 
 
 
-function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
+// Mixed accessor/display columns cannot share a precise TValue; ColumnDef is invariant in that parameter.
+type HostsColumnDef = ColumnDef<HostListItem, any>;
+
+function buildDataColumns(): HostsColumnDef[] {
 
   return [
 

@@ -94,6 +94,7 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 | agent-ui → agent | HTTP loopback | Optional `AGENT_UI_BEARER_TOKEN`; loopback required. |
 | Agent → control-plane | HTTP or HTTPS | Enroll: `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN`. After enroll: rotating `control_token` (TTL 900s, rotate 120s before expiry). |
 | Operator → control-plane | HTTPS/HTTP | Auth-service (`AUTH_SERVICE_BASE_URL`) **or** Cognito **or** bearer `CONTROL_PLANE_UI_TOKEN`. Debug routes require `CONTROL_PLANE_DEBUG_TOKEN` (no default; unset → 404). |
+| Injecto control (stat) → control-plane | HTTP(S) | `CONTROL_PLANE_INTEGRATION_TOKEN` Bearer. Accepted even when auth-service is on. Injecto UI talks to stat only. Stat and infra **may use different Cognito pools** ([ADR-015](decisions/ADR-015-injecto-stat-separate-idp.md)). Lab origin `http://vtest.tgirb.com`. Contract: [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md). |
 | Operator → s3-files | HTTPS/HTTP | Direct to `:8091`, or via control-plane proxy of `/api/v1/files*` (`S3_FILES_ORIGIN`). Auth-service cookies **or** bearer `S3_FILES_UI_TOKEN`. Admin roles may upload/delete. |
 
 ### Agent → control-plane
@@ -188,7 +189,7 @@ Cancel: `POST /api/v1/jobs/{id}/cancel`
 
 Approval waiters are **RAM-only** in `localUiBridge.js`. Agent restart during `awaiting_user` can leave the job off the assignment queue with no waiter — and single-in-flight then blocks later jobs. Operator cancel of `awaiting_user` was added to unwedge that case from the portal.
 
-Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (`package_key` prefix `injecto-`).
+Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC / IP). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (`package_key` prefix `injecto-`). Integrator contract: [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md).
 
 Injecto versions/models: live S3 listed and proxied by control-plane (`installator-data/versions/`, `tgi-prod-models/models/`). Agent uses `s3_tree` (manifest + per-file GET). Zip packages are sha256-checked; the `s3_tree` path checks size (etag on the manifest is not used as an integrity check today).
 
