@@ -147,13 +147,6 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
             <div className="text-[10px] text-muted-foreground/50">{h.display_hostname || "—"}</div>
 
-            {(h.internal_ip || h.public_ip) && (
-              <div className="text-[10px] text-muted-foreground/50" title="Internal · public IPv4">
-                {h.internal_ip || "—"}
-                {h.public_ip ? ` · ${h.public_ip}` : ""}
-              </div>
-            )}
-
           </div>
 
         );
@@ -335,6 +328,18 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
       cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
 
+    }),
+
+    columnHelper.accessor("public_ip", {
+      id: "publicIp",
+      header: HOSTS_COLUMN_LABELS.publicIp,
+      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
+    }),
+
+    columnHelper.accessor("internal_ip", {
+      id: "internalIp",
+      header: HOSTS_COLUMN_LABELS.internalIp,
+      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
     }),
 
     columnHelper.accessor("commands_platform", {

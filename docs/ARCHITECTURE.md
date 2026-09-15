@@ -137,7 +137,7 @@ Three writers merge into one local map, then push on heartbeat:
 2. **PM2 discovery** — on by default (`PM2_DISCOVERY_ENABLED`, excludes `infra-agent-service`)
 3. **Process-scan rules** — optional `PROCESS_DISCOVERY_ENABLED` + JSON rules (`process_name`, `executable_path_contains`)
 
-Control-plane stores the latest snapshot on the agent record. Portal host rows expose `internal_ip` / `public_ip` derived from heartbeat `network.interfaces` / `network.ec2` (and, for NAT'd arena hosts, from the heartbeat source address).
+Control-plane stores the latest snapshot on the agent record. Portal host list items include derived `internal_ip` / `public_ip` (from heartbeat `network.interfaces` / `network.ec2`, and for NAT'd arena hosts from the heartbeat source address). Those fields are optional Hosts columns (Public IP / Internal IP), not shown in the Host column.
 
 Service lifecycle:
 
