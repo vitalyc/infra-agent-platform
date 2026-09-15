@@ -32,6 +32,7 @@ const portalModel = require("./portalModel");
 const hostLookup = require("./hostLookup");
 const { requestClientIpv4 } = require("./ipv4");
 const { applyPackageAudience } = require("./packagesAudience");
+const { parseCorsOrigins, applyCorsHeaders } = require("./cors");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
@@ -1999,6 +2000,7 @@ async function main() {
   const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN || null;
   const uiToken = config.CONTROL_PLANE_UI_TOKEN || debugToken;
   const integrationToken = config.CONTROL_PLANE_INTEGRATION_TOKEN || null;
+  const corsOrigins = parseCorsOrigins(config.CONTROL_PLANE_CORS_ORIGINS);
   /** /api/v1/debug/* is served only when a debug token is explicitly configured. */
   const debugRoutesEnabled = Boolean(debugToken);
   const bootstrapToken = config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN;
@@ -2350,6 +2352,12 @@ async function main() {
       const url = new URL(req.url, `http://${host}:${port}`);
       const pathname = url.pathname;
       requestLogger.attach(res, { method, pathname, search: url.search });
+
+      const corsOk = applyCorsHeaders(req, res, corsOrigins);
+      if (method === "OPTIONS") {
+        res.statusCode = corsOk ? 204 : 404;
+        return res.end();
+      }
 
       if (method === "GET" && pathname === "/health") {
         return sendJson(res, 200, {

@@ -34,6 +34,21 @@ Set `CONTROL_PLANE_INTEGRATION_TOKEN` on infra (lab: `/opt/control-plane/shared/
 
 You issue the integration token to stat. Failed auth: `401` `{ "error": "unauthorized" }`.
 
+## CORS (browser callers)
+
+Server-side **stat** does not need CORS. A browser (this HTML sample, or Injecto UI if it ever called infra directly) does.
+
+On infra set `CONTROL_PLANE_CORS_ORIGINS`. Default (and lab vtest):
+
+```bash
+CONTROL_PLANE_CORS_ORIGINS=localhost,*.virtualott.com
+```
+
+- `localhost` — `http://localhost:<any-port>` and `http://127.0.0.1:<any-port>`
+- `*.virtualott.com` — `https://virtualott.com` and any subdomain (`https://stat.virtualott.com`, …)
+
+Empty string disables CORS headers. `*` reflects any Origin except `file://` (`null`). Do not open the sample as a `file://` page.
+
 ## Sequence
 
 ```text

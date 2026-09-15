@@ -217,6 +217,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 - `s3-files`: same auth-service users; mutating verbs require admin roles. Object keys must stay under the selected root prefix (Agent installer / commands / installator / models / logs). Bytes are proxied by the service (no pre-signed URLs). This does not change ADR-003 (arena hosts still never get pre-signed artifact URLs).
 - Agent local API is intended loopback-only (`AGENT_LOCAL_BIND` default `127.0.0.1`). App endpoints are unauthenticated on that bind.
 - Debug APIs disabled unless `CONTROL_PLANE_DEBUG_TOKEN` is set.
+- Browser CORS for operator APIs. Default allowlist `localhost,*.virtualott.com` (`CONTROL_PLANE_CORS_ORIGINS`). Empty disables CORS. No `Access-Control-Allow-Credentials`. `file://` (`Origin: null`) is not allowed unless listed as `null`.
 - Package path safety: reject `..` / absolute entry paths; zip-slip protection on extract.
 - IAM: instance profiles need `AmazonSSMManagedInstanceCore` + S3 read on the deploy bucket; log/artifact roles as in [`control-plane/docs/ops-checklist.md`](../control-plane/docs/ops-checklist.md).
 

@@ -37,6 +37,7 @@ async function main() {
       CONTROL_PLANE_PORT: String(PORT),
       CONTROL_PLANE_UI_TOKEN: "unused-ui-token",
       CONTROL_PLANE_INTEGRATION_TOKEN: INTEGRATION_TOKEN,
+      CONTROL_PLANE_CORS_ORIGINS: "*",
       CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: BOOTSTRAP_TOKEN,
       CONTROL_PLANE_STATE_FILE: stateFile,
       CONTROL_PLANE_API_LOG: "false",
@@ -67,10 +68,25 @@ async function main() {
     });
     assert.equal(uiFallback.status, 401, "CONTROL_PLANE_UI_TOKEN must not pass when auth-service is configured");
 
+    const preflight = await fetch(`${BASE}/api/v1/packages?platform=win&audience=injecto`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "http://localhost:5173",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization",
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "http://localhost:5173");
+
     const ok = await fetch(`${BASE}/api/v1/packages?platform=win&audience=injecto`, {
-      headers: { Authorization: `Bearer ${INTEGRATION_TOKEN}` },
+      headers: {
+        Authorization: `Bearer ${INTEGRATION_TOKEN}`,
+        Origin: "http://localhost:5173",
+      },
     });
     assert.equal(ok.status, 200, `integration token should pass, got ${ok.status}\n${serverOutput}`);
+    assert.equal(ok.headers.get("access-control-allow-origin"), "http://localhost:5173");
     const body = await ok.json();
     assert.equal(body.audience, "injecto");
     assert.ok(Array.isArray(body.packages));

@@ -148,7 +148,7 @@ Poll until status is succeeded | failed | user_rejected | cancelled. Read log_te
           <input id="token" type="password" autocomplete="off" placeholder="CONTROL_PLANE_INTEGRATION_TOKEN" />
         </label>
       </div>
-      <p class="hint">Stat stores the token and forwards these HTTP calls to infra. A browser opening this file may be blocked by CORS; a server-side stat process is not.</p>
+      <p class="hint">Browser CORS allowlist on infra defaults to <code>localhost</code> and <code>*.virtualott.com</code>. Do not open this file as file:// — serve it over HTTP. Server-side stat does not need CORS.</p>
     </section>
 
     <section>

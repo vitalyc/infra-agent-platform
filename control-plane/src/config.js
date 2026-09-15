@@ -18,6 +18,11 @@ module.exports = loadConfig(process.env, {
    * Never compare an empty configured secret to an empty request.
    */
   CONTROL_PLANE_INTEGRATION_TOKEN: t.string().optional().secret(),
+  /**
+   * Browser CORS allowlist. Comma-separated: full origins, `localhost` (any port),
+   * `*.virtualott.com` (apex + subdomains), or `*`. Empty → no CORS headers.
+   */
+  CONTROL_PLANE_CORS_ORIGINS: t.string().default("localhost,*.virtualott.com"),
   CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().secret(),
   CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS: t.int().default(900),
   CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS: t.int().default(120),
