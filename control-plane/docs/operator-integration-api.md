@@ -8,7 +8,7 @@ HTTP contract for an external integrator that needs to:
 
 This is the same operator API the Operations Portal uses. Agent-to-control-plane APIs are in [`agent-api.md`](agent-api.md). System context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 
-There is no separate Injecto zip tree. Injecto catalog rows are those whose `package_key` starts with `injecto-` (`audience=injecto`). Dashboard should **lookup** a host by machine name / EC2 id / MAC rather than listing the whole fleet.
+There is no separate Injecto zip tree. Injecto catalog rows are those whose `package_key` starts with `injecto-` (`audience=injecto`). Dashboard should **lookup** a host by machine name / EC2 id / MAC / IP rather than listing the whole fleet.
 
 ## Base URL and auth
 
@@ -29,7 +29,7 @@ Failed auth: `401` `{ "error": "unauthorized" }`.
 ## Sequence
 
 ```text
-GET  /api/v1/hosts/lookup?hostname=…&ec2_instance_id=…&mac=…&host_type=injecto
+GET  /api/v1/hosts/lookup?hostname=…&ec2_instance_id=…&mac=…&ip=…&host_type=injecto
      → ranked matches; pick agent_id
 
 GET  /api/v1/packages?platform=win&audience=injecto
@@ -56,13 +56,14 @@ Do not download the full host list to guess identity. Arena hostnames collide; m
 
 ### `GET {BASE}/api/v1/hosts/lookup`
 
-At least one of `hostname`, `ec2_instance_id`, `mac` is required. All are optional individually.
+At least one of `hostname`, `ec2_instance_id`, `mac`, `ip` is required. All are optional individually.
 
 | Query | Match |
 |-------|--------|
 | `hostname` | Case-insensitive exact against `agent_id`, `display_hostname`, `hostname`, EC2 tag `Name`, `network.ec2.local_hostname`, operator tag `name` |
 | `ec2_instance_id` | Exact `i-…` (on-prem hosts have none; they simply do not match this field) |
 | `mac` | Normalized (`:` `-` `.` stripped). Hosts that have not reported MAC cannot match |
+| `ip` | Dotted IPv4 against `internal_ip`, `public_ip`, NIC addresses, EC2 private/public, or the observed heartbeat source address |
 | `host_type` | Optional. Dashboard should send `injecto`. Also accepts `general`. |
 
 Response `200`: `{ "matches": [ ... ], "server_time": "..." }`. Never 404/409. Empty `matches` is a miss.
@@ -71,14 +72,15 @@ Each match is a host list item plus:
 
 | Field | Meaning |
 |-------|---------|
-| `match_score` | Higher first. EC2 exact +100, MAC exact +80, hostname exact +40, unique hostname +10 |
-| `matched_on` | Subset of `ec2_instance_id`, `mac`, `hostname` |
+| `match_score` | Higher first. EC2 exact +100, MAC exact +80, IP exact +70, hostname exact +40, unique hostname +10 |
+| `matched_on` | Subset of `ec2_instance_id`, `mac`, `ip`, `hostname` |
 | `agent_id` | Job target |
 | `macs` | Canonical `aa:bb:…` from heartbeat (empty until the agent reports them) |
+| `internal_ip`, `public_ip` | Derived on control-plane from NIC addresses, EC2 private/public, or the observed heartbeat source address on NAT'd arena PCs |
 
 Tie-break: `agent_id` ascending. Dashboard picks. A single high-score row may be auto-selected.
 
-Errors: `400` `{ "error": "lookup_query_required" \| "invalid_mac" \| "unknown_host_type" }`.
+Errors: `400` `{ "error": "lookup_query_required" \| "invalid_mac" \| "invalid_ip" \| "unknown_host_type" }`.
 
 Example — portal Hosts row **Zeev1** / subtitle **DESKTOP-FC6L8U4** (Windows computer name). `Zeev1` is `agent_id`; `DESKTOP-FC6L8U4` is `display_hostname`. Either value finds the same host. This box is not EC2, so omit `ec2_instance_id`. Add `mac` if Dashboard already has the NIC address.
 
@@ -104,6 +106,8 @@ GET /api/v1/hosts/lookup?hostname=DESKTOP-FC6L8U4&host_type=injecto
       "agent_status": "live",
       "ec2_instance_id": null,
       "macs": [],
+      "internal_ip": "192.168.1.40",
+      "public_ip": null,
       "injecto": {
         "present": true,
         "injecto_version": "Cudasnyk_3.0.7"
@@ -331,7 +335,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/v1/hosts/lookup?hostname=Zeev1&host_type=injecto"
 ```
 
-Optional params: `ec2_instance_id=i-…`, `mac=AA-BB-CC-DD-EE-FF`. Windows computer name also works: `hostname=DESKTOP-FC6L8U4`. Use `agent_id` from `matches[0]`.
+Optional params: `ec2_instance_id=i-…`, `mac=AA-BB-CC-DD-EE-FF`, `ip=10.1.2.3`. Windows computer name also works: `hostname=DESKTOP-FC6L8U4`. Use `agent_id` from `matches[0]`.
 
 ### 2. Query Injecto packages
 

@@ -47,7 +47,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`agent-ui/`](../agent-ui/docs/architecture.md) | Static UI + Windows launcher | Interactive approve/defer/reject. Talks only to local agent. Not in the Linux deploy tarball. |
 | [`control-plane/`](../control-plane/docs/architecture.md) | Node.js, default port `8090` | Registry, jobs, portal, S3 proxy for artifacts/logs. Source of truth for inventory and job history. |
 | [`s3-files/`](../s3-files/README.md) | Node.js, default `127.0.0.1:8091` | Operator S3 file browser. List/download for any authenticated user; upload/delete for admin roles. Not used by arena hosts. |
-| [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`). |
+| [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
 There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: **2.1.3** (`s3-files` is **0.1.0**).
@@ -137,7 +137,9 @@ Three writers merge into one local map, then push on heartbeat:
 2. **PM2 discovery** — on by default (`PM2_DISCOVERY_ENABLED`, excludes `infra-agent-service`)
 3. **Process-scan rules** — optional `PROCESS_DISCOVERY_ENABLED` + JSON rules (`process_name`, `executable_path_contains`)
 
-Control-plane stores the latest snapshot on the agent record. Service lifecycle:
+Control-plane stores the latest snapshot on the agent record. Portal host rows expose `internal_ip` / `public_ip` derived from heartbeat `network.interfaces` / `network.ec2` (and, for NAT'd arena hosts, from the heartbeat source address).
+
+Service lifecycle:
 
 | Status | Meaning |
 |--------|---------|
@@ -157,6 +159,8 @@ Agent tails `log_targets` of kind `file_glob`. `kind: stdout` is not collected.
 - `LOG_UPLOAD_MODE=control_plane` — agent posts to CP; CP writes S3 (on-prem hosts with no AWS)
 
 On SIGTERM/SIGINT the agent stops the upload interval, waits for an in-flight tick if any, then runs one extra tick (capped at ~20s) so ASG scale-in can still push the last file snapshots.
+
+Operators can force a tick via package `log-upload`: `curl http://127.0.0.1:42873/v1/debug/log-upload`. That GET clears the skip cache and runs one exclusive tick, then returns status JSON. Does not re-read `.env` (a process restart is still required for `LOG_UPLOAD_*` changes).
 
 Object key layout: `lib/logs-s3.js` → `{prefix}/{agentId}/{serviceType}/{instanceKeyHash}/{relativePath}`. Nested glob matches keep folder segments (e.g. `log/<jobUUID>/General-date.log`). Flat files stay a single basename, same as before.
 
@@ -198,7 +202,7 @@ Injecto versions/models: live S3 listed and proxied by control-plane (`installat
 | Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `control-plane/<env>/s3-files/<version>/` |
 | Region / account | `us-east-1`, account `988025273188` | OIDC role `AWS_ROLE_TO_ASSUME` |
 
-Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`.
+Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`. Augmentor Jobber on injecto hosts is `commands/win/augmentor-jobber.zip` (`augmentor-jobber/install`) → `C:\jobber` (`current` / `releases` / `shared`; `current\.env` symlink to `shared\.env`; last 5 releases). Install also stops/deletes leftover PM2 apps from the previous `C:\ProgramData\jobber` layout (typically `jobber-clips`).
 
 Operational runbook: [`deploy/README.md`](../deploy/README.md).
 
@@ -218,7 +222,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 ## Observability
 
 - `GET /health` on agent, control-plane, and s3-files.
-- Agent loopback debug: `/v1/debug/inventory`, `/control-plane`, `/log-upload`, `/heartbeat-payload`.
+- Agent loopback debug: `/v1/debug/inventory`, `/control-plane`, `/log-upload` (GET/POST: force tick + status), `/heartbeat-payload`.
 - Control-plane debug (token): `/api/v1/debug/jobs`, `/hosts`, `/memory`.
 - Portal: Hosts / Services / Jobs / Logs / Alerts.
 - Metric episodes from host CPU/memory (defaults 90% / 95%, two consecutive samples). **No external notify.**

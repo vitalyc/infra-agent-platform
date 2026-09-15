@@ -48,7 +48,7 @@ Download/Install in the portal recipe builder lists folders under `versions/` an
 |-------------------|----------|
 | Machine Name (descriptive) | Operator tag / comments (future); not auto-collected |
 | BB Name / hostname | `host_facts.hostname` / `display_hostname` |
-| IP | `host_facts.network.primary_ip` |
+| IP | `host_facts.network.primary_ip` / `network.ec2.{private,public}_ipv4`; portal also shows derived `internal_ip` / `public_ip` |
 | Freq / FPS | App heartbeat counters |
 | Injecto / MediaLook / Plugin / BF / NVIDIA | `host_facts.injecto.*` |
 

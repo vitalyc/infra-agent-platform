@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "package_key": "log-upload",
+  "package_version": "1.0.3",
+  "commands": [
+    {
+      "command_ref": "log-upload/reinit-windows",
+      "display_name": "Reinitialize log upload (Windows)",
+      "entry_relative": "reinit.ps1",
+      "disruptive": false
+    },
+    {
+      "command_ref": "log-upload/reinit-linux",
+      "display_name": "Reinitialize log upload (Linux)",
+      "entry_relative": "reinit.sh",
+      "disruptive": false
+    }
+  ]
+}

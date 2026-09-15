@@ -947,9 +947,29 @@ async function main() {
           status: lastPushStatus,
         });
       }
-      if (method === "GET" && pathname === "/v1/debug/log-upload") {
+      if ((method === "GET" || method === "POST") && pathname === "/v1/debug/log-upload") {
+        req.setTimeout(10 * 60 * 1000);
+        res.setTimeout(10 * 60 * 1000);
+        if (logUploader.enabled()) {
+          try {
+            await logUploadGate.runExclusive(async () => {
+              logUploader.resetSkipCache();
+              await logUploader.tick();
+            });
+          } catch (err) {
+            return sendJson(res, 500, {
+              ok: false,
+              error: "log_upload_reinit_failed",
+              enabled: true,
+              last_run: logUploader.lastRun,
+              last_error: logUploader.lastError || (err && err.message ? err.message : String(err)),
+            });
+          }
+        }
         return sendJson(res, 200, {
+          ok: true,
           enabled: logUploader.enabled(),
+          skip_cache_cleared: logUploader.enabled(),
           bucket: logBucket,
           prefix: logPrefix,
           region: logRegion,

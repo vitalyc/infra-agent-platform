@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Check, Copy, Save } from "lucide-react";
+import { copyTextToClipboard } from "../lib/copyText";
 import { cn } from "../lib/statusUi";
 
 type LogTextActionsProps = {
@@ -18,7 +19,7 @@ export function LogTextActions({ text, filename, className }: LogTextActionsProp
   async function handleCopy() {
     if (!hasText) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -45,6 +46,7 @@ export function LogTextActions({ text, filename, className }: LogTextActionsProp
         title={copied ? "Copied!" : "Copy log"}
         aria-label={copied ? "Copied" : "Copy log"}
         disabled={!hasText}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => void handleCopy()}
       >
         {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}

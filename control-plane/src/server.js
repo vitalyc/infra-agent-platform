@@ -30,6 +30,7 @@ const {
 const { createModelsStore, isSafeModelName } = require("./modelsStore");
 const portalModel = require("./portalModel");
 const hostLookup = require("./hostLookup");
+const { requestClientIpv4 } = require("./ipv4");
 const { applyPackageAudience } = require("./packagesAudience");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
@@ -1399,7 +1400,7 @@ class Store {
     };
   }
 
-  enroll(payload) {
+  enroll(payload, observedClientIp) {
     const agentId = payload && payload.agent_id;
     if (!agentId) throw new Error("invalid_request");
 
@@ -1422,6 +1423,10 @@ class Store {
     } else {
       rec.host_facts = payload.host_facts || rec.host_facts;
       rec.public_key_fingerprint = payload.public_key_fingerprint || rec.public_key_fingerprint;
+      this.markDirty();
+    }
+    if (observedClientIp) {
+      rec.observed_client_ip = observedClientIp;
       this.markDirty();
     }
     const tokenData = this.issueControlToken(agentId);
@@ -1457,7 +1462,7 @@ class Store {
     return { ok: true, agent_id: meta.agent_id, expires_at: meta.expires_at || null };
   }
 
-  heartbeat(agentIdPath, payload, token) {
+  heartbeat(agentIdPath, payload, token, observedClientIp) {
     const agentId = payload && payload.agent_id;
     if (!agentIdPath || !agentId || agentId !== agentIdPath) throw new Error("invalid_request");
     const tokenCheck = this.validateControlToken(token, agentIdPath);
@@ -1469,6 +1474,7 @@ class Store {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     rec.last_seen_at = nowIso;
+    if (observedClientIp) rec.observed_client_ip = observedClientIp;
     if (payload.host_facts && typeof payload.host_facts === "object") {
       rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
     }
@@ -2430,7 +2436,7 @@ async function main() {
         if (token !== bootstrapToken) return sendJson(res, 401, { error: "unauthorized" });
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.enroll(payload);
+        const result = store.enroll(payload, requestClientIpv4(req));
         return sendJson(res, 200, result);
       }
 
@@ -2439,7 +2445,7 @@ async function main() {
         const token = getBearerToken(req);
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.heartbeat(hbMatch[1], payload, token);
+        const result = store.heartbeat(hbMatch[1], payload, token, requestClientIpv4(req));
         return sendJson(res, 200, result);
       }
 
@@ -3430,6 +3436,7 @@ async function main() {
             hostname: url.searchParams.get("hostname"),
             ec2_instance_id: url.searchParams.get("ec2_instance_id"),
             mac: url.searchParams.get("mac"),
+            ip: url.searchParams.get("ip"),
             host_type: url.searchParams.get("host_type"),
           },
           { deadTimeoutMs: store.deadTimeoutMs },

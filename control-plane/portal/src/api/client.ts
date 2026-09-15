@@ -26,6 +26,10 @@ export type HostListItem = {
   ec2_instance_id?: string | null;
   /** Canonical MACs from heartbeat (`aa:bb:…`). Empty until the host agent reports them. */
   macs?: string[];
+  /** RFC1918 IPv4 derived from host NICs / EC2 private IP. */
+  internal_ip?: string | null;
+  /** Public IPv4 from EC2 IMDS, a public NIC, or the heartbeat source address. */
+  public_ip?: string | null;
   agent_status: string;
   os_family: string | null;
   commands_platform: string | null;

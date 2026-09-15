@@ -2,6 +2,7 @@ const path = require("path");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
 const metricEpisodes = require("./metricEpisodes");
 const { uniqueMacs } = require("./macAddress");
+const { classifyHostIpv4s, hostIpv4Candidates } = require("./ipv4");
 
 function displayHostname(hostFacts) {
   const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
@@ -246,6 +247,27 @@ function hostMacs(hostFacts) {
   return uniqueMacs(raw);
 }
 
+function hostNetworkInput(rec) {
+  const hf = rec && rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  return {
+    interfaces: network.interfaces,
+    primary_ip: network.primary_ip,
+    internal_ip: network.internal_ip,
+    public_ip: network.public_ip,
+    ec2: network.ec2,
+    observed_client_ip: rec && rec.observed_client_ip,
+  };
+}
+
+function hostIps(rec) {
+  return classifyHostIpv4s(hostNetworkInput(rec));
+}
+
+function hostIpList(rec) {
+  return hostIpv4Candidates(hostNetworkInput(rec));
+}
+
 function injectoSummaryFromFacts(hf) {
   const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
   const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
@@ -275,12 +297,15 @@ function buildHostListItem(rec, opts) {
   const network = hf.network && typeof hf.network === "object" ? hf.network : {};
   const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
   const ec2InstanceId = typeof ec2.instance_id === "string" && ec2.instance_id.trim() ? ec2.instance_id.trim() : null;
+  const ips = hostIps(rec);
 
   return {
     agent_id: rec.agent_id,
     display_hostname: displayHostname(hf),
     ec2_instance_id: ec2InstanceId,
     macs: hostMacs(hf),
+    internal_ip: ips.internal_ip,
+    public_ip: ips.public_ip,
     agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
@@ -408,4 +433,6 @@ module.exports = {
   hostEnvironments,
   deriveHostType,
   hostMacs,
+  hostIps,
+  hostIpList,
 };

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "package_key": "augmentor-jobber",
+  "package_version": "1.1.0",
+  "commands": [
+    {
+      "command_ref": "augmentor-jobber/install",
+      "display_name": "Install / update Augmentor Jobber (Windows, C:\\jobber, PM2)",
+      "approval_title": "Install / update Augmentor Jobber?",
+      "approval_description": "Stops leftover PM2 apps from C:\\ProgramData\\jobber (e.g. jobber-clips), stops the jobber PM2 app, deploys a new release under C:\\jobber (current / releases / shared), keeps the last 5 releases, and restarts workers. In-progress augmentation jobs will be interrupted.",
+      "entry_relative": "install.ps1",
+      "disruptive": true
+    }
+  ]
+}

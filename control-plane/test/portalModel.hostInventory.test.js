@@ -196,6 +196,46 @@ function liveHost(overrides = {}) {
   );
   assert.equal(item.ec2_instance_id, null);
   assert.deepEqual(item.macs, ["aa:bb:cc:dd:ee:ff"]);
+  assert.equal(item.internal_ip, "192.168.1.9");
+  assert.equal(item.public_ip, null);
+}
+
+{
+  const item = portalModel.buildHostListItem(
+    liveHost({
+      agent_id: "i-abc",
+      observed_client_ip: "203.0.113.44",
+      host_facts: {
+        network: {
+          primary_ip: "10.0.1.8",
+          interfaces: [{ interface: "ens5", address: "10.0.1.8" }],
+          ec2: { instance_id: "i-abc", private_ipv4: "10.0.1.8", public_ipv4: "198.51.100.9" },
+        },
+      },
+    }),
+    baseOpts,
+  );
+  assert.equal(item.internal_ip, "10.0.1.8");
+  assert.equal(item.public_ip, "198.51.100.9");
+}
+
+{
+  const item = portalModel.buildHostListItem(
+    liveHost({
+      agent_id: "ARENA-1",
+      observed_client_ip: "203.0.113.77",
+      host_facts: {
+        network: {
+          primary_ip: "192.168.10.4",
+          interfaces: [{ interface: "Ethernet", address: "192.168.10.4" }],
+          ec2: null,
+        },
+      },
+    }),
+    baseOpts,
+  );
+  assert.equal(item.internal_ip, "192.168.10.4");
+  assert.equal(item.public_ip, "203.0.113.77");
 }
 
 {

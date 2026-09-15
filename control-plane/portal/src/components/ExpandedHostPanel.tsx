@@ -336,6 +336,12 @@ export function ExpandedHostPanel({
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span className="text-xs font-mono text-primary">{agentId}</span>
           <span className="text-[10px] text-muted-foreground/40">({hostname})</span>
+          {(host.internal_ip || host.public_ip) && (
+            <span className="text-[10px] font-mono text-muted-foreground/50" title="Internal · public IPv4">
+              {host.internal_ip || "—"}
+              {host.public_ip ? ` · ${host.public_ip}` : ""}
+            </span>
+          )}
           {host.os_family && (
             <span className="text-[10px] font-mono text-muted-foreground/50 border border-border/40 rounded px-1.5 py-0.5">
               {host.os_family}

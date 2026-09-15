@@ -103,6 +103,7 @@ How to read the result:
 ## 7) Anti-overlap guardrails (agent)
 
 - Agent log upload tick is single-flight by design (no overlapping waves).
+- `GET /v1/debug/log-upload` (package `log-upload`) waits for an in-flight tick, then runs one exclusive tick.
 - Optionally keep:
   - `LOG_UPLOAD_MAX_BYTES` low enough (for example `1048576`)
   - `LOG_UPLOAD_INTERVAL_MS` higher for slower links (for example `120000` or `300000`)

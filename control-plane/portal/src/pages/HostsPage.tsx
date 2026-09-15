@@ -101,7 +101,7 @@ function applyHostFilters(
     if (statusFilter !== "all" && health !== statusFilter) return false;
 
     if (q) {
-      const hay = `${h.display_hostname || ""} ${h.agent_id}`.toLowerCase();
+      const hay = `${h.display_hostname || ""} ${h.agent_id} ${h.internal_ip || ""} ${h.public_ip || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
 
@@ -146,6 +146,13 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
             <div className="text-[11px] font-medium text-foreground group-hover:text-primary transition-colors">{h.agent_id}</div>
 
             <div className="text-[10px] text-muted-foreground/50">{h.display_hostname || "—"}</div>
+
+            {(h.internal_ip || h.public_ip) && (
+              <div className="text-[10px] text-muted-foreground/50" title="Internal · public IPv4">
+                {h.internal_ip || "—"}
+                {h.public_ip ? ` · ${h.public_ip}` : ""}
+              </div>
+            )}
 
           </div>
 

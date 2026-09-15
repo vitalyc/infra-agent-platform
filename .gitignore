@@ -6,6 +6,7 @@ dist/
 .deploy-staging-s3-files/
 agent-service/.npmrc.ci
 packages/agent-service/.npmrc
+packages/augmentor-jobber/.npmrc
 s3-files/.npmrc.ci
 
 # Control-plane frontend build outputs (built in CI via deploy/build-artifact-control-plane.sh)

@@ -9,6 +9,7 @@ const {
   isTrueAppRegister,
   inventoryKey,
 } = require("./discoveryMeta");
+const { pickServiceVersion } = require("./serviceVersion");
 
 function normalizePath(p) {
   return String(p || "")
@@ -323,7 +324,7 @@ class Pm2DiscoveryMonitor {
             service_type: serviceType,
             instance_key: instanceKey,
             pid: proc.pid != null ? proc.pid : prevMeta.pid,
-            version: prevMeta.version != null ? prevMeta.version : proc.version || null,
+            version: pickServiceVersion(prevMeta.version, proc.version),
             tags,
             install_root: prevMeta.install_root || proc.cwd,
             log_targets:
@@ -343,7 +344,7 @@ class Pm2DiscoveryMonitor {
             service_type: serviceType,
             instance_key: instanceKey,
             pid: proc.pid,
-            version: prevMeta.version || proc.version || null,
+            version: pickServiceVersion(prevMeta.version, proc.version),
             tags,
             group: prevMeta.group,
             links: prevMeta.links,
