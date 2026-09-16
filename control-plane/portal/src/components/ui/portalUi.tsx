@@ -230,7 +230,12 @@ export function PortalModal({ title, onClose, children, size = "md", fill = fals
             ×
           </button>
         </div>
-        <div className={cn("px-4 py-3 flex-1 min-h-0", fill ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
+        <div
+          className={cn(
+            "flex-1 min-h-0",
+            fill ? "flex flex-col overflow-hidden p-0" : "px-4 py-3 overflow-y-auto",
+          )}
+        >
           {children}
         </div>
         {footer ? <div className="px-4 py-3 border-t border-border shrink-0 flex justify-end gap-2">{footer}</div> : null}

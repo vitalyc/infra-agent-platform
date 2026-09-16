@@ -294,8 +294,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         </>
       }
     >
-      <div className="flex flex-col gap-3 text-sm min-h-0 flex-1 overflow-hidden">
-        <div className="shrink-0 space-y-2">
+      <div className="flex flex-col text-sm min-h-0 flex-1 overflow-hidden">
+        <div className="shrink-0 px-4 pt-3 pb-3 space-y-2">
         <p>
           {targets.length === 1 ? (
             <>
@@ -326,15 +326,15 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         </div>
 
         {mixedPlatforms ? (
-          <div className="text-xs text-muted-foreground">Mixed OS platforms in selection.</div>
+          <div className="px-4 text-xs text-muted-foreground">Mixed OS platforms in selection.</div>
         ) : loading ? (
-          <div className="text-xs text-muted-foreground">Loading catalog…</div>
+          <div className="px-4 text-xs text-muted-foreground">Loading catalog…</div>
         ) : catalogError ? (
-          <div className="text-xs text-red-400">Catalog error: {catalogError}</div>
+          <div className="px-4 text-xs text-red-400">Catalog error: {catalogError}</div>
         ) : !packages.length ? (
-          <div className="text-xs text-muted-foreground">No packages available for this host.</div>
+          <div className="px-4 text-xs text-muted-foreground">No packages available for this host.</div>
         ) : (
-          <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div className="flex flex-1 min-h-0 overflow-hidden border-y border-border">
             <aside className="w-44 shrink-0 flex flex-col border-r border-border min-h-0">
               <PaneLabel>Folders</PaneLabel>
               <div className="flex-1 min-h-0 overflow-auto px-2 pb-2">
@@ -443,7 +443,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </div>
         )}
 
-        <div className="shrink-0 space-y-2">
+        <div className="shrink-0 px-4 pt-3 pb-3 space-y-2">
         {selectedChoice && (
           <div className="text-[11px] font-mono text-muted-foreground border border-border rounded-md p-2 bg-muted/10">
             <div>
