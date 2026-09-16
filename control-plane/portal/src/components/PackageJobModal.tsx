@@ -268,6 +268,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
     <PortalModal
       title={targets.length > 1 ? `Queue package job (${targets.length} hosts)` : "Queue package job"}
       size="xl"
+      fill
       onClose={onClose}
       footer={
         <>
@@ -285,7 +286,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         </>
       }
     >
-      <div className="space-y-3 text-sm">
+      <div className="flex flex-col gap-3 text-sm min-h-0 flex-1 overflow-hidden">
+        <div className="shrink-0 space-y-2">
         <p>
           {targets.length === 1 ? (
             <>
@@ -313,6 +315,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </Link>
           .
         </p>
+        </div>
 
         {mixedPlatforms ? (
           <div className="text-xs text-muted-foreground">Mixed OS platforms in selection.</div>
@@ -323,13 +326,13 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         ) : !packages.length ? (
           <div className="text-xs text-muted-foreground">No packages available for this host.</div>
         ) : (
-          <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-3 min-h-[22rem]">
-            <div className="border border-border rounded-md p-2 bg-muted/10 overflow-auto">
+          <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-3 flex-1 min-h-0">
+            <div className="border border-border rounded-md p-2 bg-muted/10 overflow-auto min-h-0">
               <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/70 mb-1.5">Folders</div>
               <FolderTree nodes={tagTree} selected={folderPath} onSelect={selectFolder} />
             </div>
-            <div className="space-y-2 min-w-0">
-              <div className="space-y-1.5 max-h-72 overflow-auto">
+            <div className="flex flex-col gap-2 min-w-0 min-h-0 h-full">
+              <div className="space-y-1.5 flex-1 min-h-0 overflow-auto">
                 {folderPackages.length === 0 ? (
                   <div className="text-xs text-muted-foreground border border-border rounded-md p-2">
                     No packages in this folder.
@@ -375,7 +378,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
               </div>
 
               {selectedPackage ? (
-                <div>
+                <div className="shrink-0 max-h-[42%] overflow-auto">
                   <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/70 mb-1">
                     Commands
                   </div>
@@ -432,6 +435,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </div>
         )}
 
+        <div className="shrink-0 space-y-2">
         {selectedChoice && (
           <div className="text-[11px] font-mono text-muted-foreground border border-border rounded-md p-2 bg-muted/10">
             <div>
@@ -501,6 +505,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           {!queueError && queuedJobIds.length === 0 ? (
             <div className="text-muted-foreground">Select a folder, package, and command, then queue the job.</div>
           ) : null}
+        </div>
         </div>
       </div>
     </PortalModal>

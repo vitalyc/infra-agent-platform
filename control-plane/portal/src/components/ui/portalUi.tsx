@@ -203,15 +203,18 @@ type PortalModalProps = {
   onClose: () => void;
   children: ReactNode;
   size?: "md" | "lg" | "xl";
+  /** Stretch to the viewport max height so inner panes can flex instead of a nested max-h box. */
+  fill?: boolean;
   footer?: ReactNode;
 };
 
-export function PortalModal({ title, onClose, children, size = "md", footer }: PortalModalProps) {
+export function PortalModal({ title, onClose, children, size = "md", fill = false, footer }: PortalModalProps) {
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100]" onClick={onClose}>
       <div
         className={cn(
           "bg-card border border-border rounded-lg w-full shadow-xl flex flex-col max-h-[90vh]",
+          fill && "h-[90vh]",
           size === "xl" ? "max-w-4xl" : size === "lg" ? "max-w-2xl" : "max-w-md",
         )}
         onClick={(e) => e.stopPropagation()}
@@ -227,7 +230,9 @@ export function PortalModal({ title, onClose, children, size = "md", footer }: P
             ×
           </button>
         </div>
-        <div className="px-4 py-3 overflow-y-auto flex-1 min-h-0">{children}</div>
+        <div className={cn("px-4 py-3 flex-1 min-h-0", fill ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
+          {children}
+        </div>
         {footer ? <div className="px-4 py-3 border-t border-border shrink-0 flex justify-end gap-2">{footer}</div> : null}
       </div>
     </div>
