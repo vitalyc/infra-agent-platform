@@ -135,12 +135,15 @@ Same GitHub Actions → S3 → SSM → PM2 pattern as agent-service, but targets
 
 ### IAM on the control-plane EC2 instance
 
-The instance profile (e.g. `DTC-Dev-NodeAppServerRole`) needs:
+The instance profile needs:
 
 1. **`AmazonSSMManagedInstanceCore`** — so SSM Run Command works
 2. **S3 read on the deploy bucket** — the on-host script runs `aws s3 cp` as the instance role (GitHub only uploads; the instance downloads)
+3. **Runtime S3 for the catalog and s3-files** (same buckets as lab `DTC-Dev-NodeAppServerRole`): `infra-agent-platform-packages` (commands + installer zips), `installator-data`, script-upload prefix `tmp/script-uploads/`
 
-Example inline policy:
+Lab: `DTC-Dev-NodeAppServerRole`. Prod: `virtualott-infra-plane-role` / policy `virtualott-infra-plane-rolePolicy` (v2 adds packages + installator; v1 was deploy-bucket only, so Queue package job returned `s3:ListBucket` AccessDenied).
+
+Example (prod managed policy, truncated):
 
 ```json
 {
@@ -154,12 +157,21 @@ Example inline policy:
         "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an",
         "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*"
       ]
+    },
+    {
+      "Sid": "CommandsPackages",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetObject", "s3:PutObject"],
+      "Resource": [
+        "arn:aws:s3:::infra-agent-platform-packages",
+        "arn:aws:s3:::infra-agent-platform-packages/*"
+      ]
     }
   ]
 }
 ```
 
-Portal agent hosts use the same bucket under `infra-agent-platform/*`; copy that policy from a working agent role if available.
+Portal agent hosts use the deploy bucket under `infra-agent-platform/*`; copy that policy from a working agent role if available.
 
 ### Trigger
 

@@ -219,7 +219,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 - Debug APIs disabled unless `CONTROL_PLANE_DEBUG_TOKEN` is set.
 - Browser CORS for operator APIs. Default allowlist `localhost,*.virtualott.com` (`CONTROL_PLANE_CORS_ORIGINS`). Empty disables CORS. No `Access-Control-Allow-Credentials`. `file://` (`Origin: null`) is not allowed unless listed as `null`.
 - Package path safety: reject `..` / absolute entry paths; zip-slip protection on extract.
-- IAM: instance profiles need `AmazonSSMManagedInstanceCore` + S3 read on the deploy bucket; log/artifact roles as in [`control-plane/docs/ops-checklist.md`](../control-plane/docs/ops-checklist.md).
+- IAM: instance profiles need `AmazonSSMManagedInstanceCore` + S3 read on the deploy bucket. The control-plane host also needs List/Get (and Put for Script Maker) on `infra-agent-platform-packages` plus installator/models/logs as in [`control-plane/docs/ops-checklist.md`](../control-plane/docs/ops-checklist.md) and [`deploy/README.md`](../deploy/README.md).
 - Production TLS terminates on ALB (`*.virtualott.com` ACM). Instance port 3000 is allowed from the ALB security group, not from the internet.
 
 ## Observability

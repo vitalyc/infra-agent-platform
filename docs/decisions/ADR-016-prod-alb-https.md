@@ -45,3 +45,5 @@ ALB is in two AZs; the instance is in one (`us-east-1c`). A single-AZ instance o
 ## Consequences
 
 Do not open TCP 3000 to `0.0.0.0/0`; only the ALB security group. Deploy health is `http://127.0.0.1:3000/health`, not the public hostname.
+
+`virtualott-infra-plane-role` must include runtime S3 on `infra-agent-platform-packages` (catalog + installer zips). Deploy-bucket-only IAM is not enough for Queue package job.

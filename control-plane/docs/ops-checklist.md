@@ -47,6 +47,10 @@ Expected behavior:
 
 ## 5) S3/IAM permissions
 
+### For package catalog (Queue package job)
+
+Role used by control-plane must allow `s3:ListBucket` on `infra-agent-platform-packages` and `s3:GetObject` on `commands/*` (and `win/` / `AL2023/`). Missing ListBucket shows as portal `internal_error` / AccessDenied. Prod role: `virtualott-infra-plane-role`.
+
 ### For control-plane log viewer
 
 Role used by control-plane must allow:
