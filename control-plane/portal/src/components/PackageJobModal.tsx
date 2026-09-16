@@ -323,13 +323,13 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         ) : !packages.length ? (
           <div className="text-xs text-muted-foreground">No packages available for this host.</div>
         ) : (
-          <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-3 min-h-[16rem]">
+          <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-3 min-h-[22rem]">
             <div className="border border-border rounded-md p-2 bg-muted/10 overflow-auto">
               <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/70 mb-1.5">Folders</div>
               <FolderTree nodes={tagTree} selected={folderPath} onSelect={selectFolder} />
             </div>
             <div className="space-y-2 min-w-0">
-              <div className="space-y-1.5 max-h-40 overflow-auto">
+              <div className="space-y-1.5 max-h-72 overflow-auto">
                 {folderPackages.length === 0 ? (
                   <div className="text-xs text-muted-foreground border border-border rounded-md p-2">
                     No packages in this folder.
