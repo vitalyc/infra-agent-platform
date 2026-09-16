@@ -2758,6 +2758,7 @@ async function main() {
             display_name: p.display_name || p.package_key,
             description: p.description || "",
             tags: Array.isArray(p.tags) ? p.tags : [],
+            filename: p.filename || `${p.package_key}.zip`,
           })),
           server_time: new Date().toISOString(),
         });

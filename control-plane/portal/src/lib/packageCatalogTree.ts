@@ -28,6 +28,23 @@ export function packageCommandCount(pkg: PackageListItem): number {
   return Array.isArray(pkg.install_entries) ? pkg.install_entries.length : 0;
 }
 
+/** Catalog zip path operators see in S3 Files / commands/: `foo.zip` or `win/foo.zip`. */
+export function packageZipFileName(pkg: {
+  package_key?: string | null;
+  filename?: string | null;
+  catalog_scope?: string | null;
+  platform?: string | null;
+}): string {
+  const key = String(pkg.package_key || "").trim();
+  const raw = String(pkg.filename || "").trim();
+  const base = (raw.replace(/\\/g, "/").split("/").pop() || (key ? `${key}.zip` : "")).trim();
+  if (!base) return "";
+  if (pkg.catalog_scope === "platform" && pkg.platform) {
+    return `${pkg.platform}/${base}`;
+  }
+  return base;
+}
+
 /** Packages whose tag is exactly this folder path (not descendants). */
 export function packagesInFolder(packages: PackageListItem[], folderPath: string): PackageListItem[] {
   const path = String(folderPath || "").trim();

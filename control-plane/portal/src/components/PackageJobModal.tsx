@@ -15,6 +15,7 @@ import {
   packageCommandCount,
   packageDescription,
   packageDisplayName,
+  packageZipFileName,
   packagesInFolder,
   type CatalogTagNode,
 } from "../lib/packageCatalogTree";
@@ -329,6 +330,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                   folderPackages.map((pkg) => {
                     const active = pkg.package_key === selectedPackageKey;
                     const count = packageCommandCount(pkg);
+                    const zipName = packageZipFileName(pkg);
                     return (
                       <button
                         key={pkg.package_key}
@@ -350,6 +352,9 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                             {count ? ` · ${count} command${count === 1 ? "" : "s"}` : ""}
                           </span>
                         </div>
+                        {zipName ? (
+                          <div className="text-[10px] font-mono text-muted-foreground/80 mt-0.5">{zipName}</div>
+                        ) : null}
                         {packageDescription(pkg) ? (
                           <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{packageDescription(pkg)}</p>
                         ) : null}
@@ -374,6 +379,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                     <div className="space-y-1">
                       {commandOptions.map((row, idx) => {
                         const active = selectedCommandIdx === String(idx);
+                        const zipName = selectedPackage ? packageZipFileName(selectedPackage) : packageZipFileName(row);
                         return (
                           <label
                             key={`${row.package_key}-${row.command_ref}-${idx}`}
@@ -392,6 +398,9 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                             <span>
                               <span className="block text-xs text-foreground">
                                 {row.display_name || row.command_ref}
+                              </span>
+                              <span className="block text-[10px] font-mono text-muted-foreground/80 mt-0.5">
+                                {[zipName, row.entry_relative_path].filter(Boolean).join(" · ")}
                               </span>
                               {row.approval_description ? (
                                 <span className="block text-[11px] text-muted-foreground mt-0.5 leading-snug">

@@ -194,6 +194,7 @@ export type PackageListItem = {
   display_name?: string | null;
   description?: string | null;
   tags?: string[];
+  filename?: string | null;
 };
 
 export type PackagesResponse = {
