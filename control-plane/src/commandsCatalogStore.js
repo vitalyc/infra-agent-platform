@@ -215,6 +215,7 @@ function createS3CommandsCatalog({ s3Client, bucket, prefix, region, cacheMs }) 
       etag: entry.etag,
       size_bytes: meta.size_bytes,
       install_entries: commands.map((c) => c.entry_relative_path),
+      ...commandsCatalog.operatorMetaFromZipBuffer(meta.buffer, entry.package_key),
     };
   }
 
@@ -266,6 +267,7 @@ function createS3CommandsCatalog({ s3Client, bucket, prefix, region, cacheMs }) 
         package_version: commandsCatalog.packageVersionFromZipBuffer(meta.buffer, packageKey),
         commands,
         s3Key: entry.s3Key,
+        ...commandsCatalog.operatorMetaFromZipBuffer(meta.buffer, packageKey),
       };
     },
     async readPackageZip(packageKey, platformKey) {

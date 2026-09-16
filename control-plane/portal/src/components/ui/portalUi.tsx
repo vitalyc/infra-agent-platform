@@ -202,7 +202,7 @@ type PortalModalProps = {
   title: string;
   onClose: () => void;
   children: ReactNode;
-  size?: "md" | "lg";
+  size?: "md" | "lg" | "xl";
   footer?: ReactNode;
 };
 
@@ -212,7 +212,7 @@ export function PortalModal({ title, onClose, children, size = "md", footer }: P
       <div
         className={cn(
           "bg-card border border-border rounded-lg w-full shadow-xl flex flex-col max-h-[90vh]",
-          size === "lg" ? "max-w-2xl" : "max-w-md",
+          size === "xl" ? "max-w-4xl" : size === "lg" ? "max-w-2xl" : "max-w-md",
         )}
         onClick={(e) => e.stopPropagation()}
       >

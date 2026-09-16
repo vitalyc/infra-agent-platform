@@ -31,7 +31,7 @@ const { createModelsStore, isSafeModelName } = require("./modelsStore");
 const portalModel = require("./portalModel");
 const hostLookup = require("./hostLookup");
 const { requestClientIpv4 } = require("./ipv4");
-const { applyPackageAudience } = require("./packagesAudience");
+const { applyPackageCatalogFilter } = require("./packagesAudience");
 const { parseCorsOrigins, applyCorsHeaders } = require("./cors");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
@@ -2734,8 +2734,11 @@ async function main() {
         if (!(await authorizeUiRequest(req, res))) return;
         const ctx = await resolveCommandsCatalogContext(store, packageCatalog, req.url);
         const list = await listPackagesForContext(packageCatalog, ctx);
-        const audienceFilter = applyPackageAudience(list, url.searchParams.get("audience"));
-        if (!audienceFilter.ok) return sendJson(res, 400, { error: audienceFilter.error });
+        const catalogFilter = applyPackageCatalogFilter(list, {
+          audience: url.searchParams.get("audience"),
+          tag: url.searchParams.get("tag"),
+        });
+        if (!catalogFilter.ok) return sendJson(res, 400, { error: catalogFilter.error });
         return sendJson(res, 200, {
           commands_root: ctx.commands_root,
           commands_dir: ctx.commands_dir,
@@ -2743,14 +2746,18 @@ async function main() {
           platform: ctx.platform,
           platforms: ctx.platforms,
           agent_id: ctx.agent_id,
-          audience: audienceFilter.audience,
-          packages: audienceFilter.packages.map((p) => ({
+          audience: catalogFilter.audience,
+          tag: catalogFilter.tag,
+          packages: catalogFilter.packages.map((p) => ({
             package_key: p.package_key,
             kind: p.kind,
             platform: p.platform || ctx.platform || null,
             catalog_scope: p.catalog_scope || null,
             package_version: p.package_version || null,
             install_entries: Array.isArray(p.install_entries) ? p.install_entries : [],
+            display_name: p.display_name || p.package_key,
+            description: p.description || "",
+            tags: Array.isArray(p.tags) ? p.tags : [],
           })),
           server_time: new Date().toISOString(),
         });
@@ -2898,6 +2905,9 @@ async function main() {
           catalog_scope: info.catalog_scope || null,
           kind: info.kind,
           package_version: info.package_version || null,
+          display_name: info.display_name || packageKey,
+          description: info.description || "",
+          tags: Array.isArray(info.tags) ? info.tags : [],
           commands: info.commands,
           server_time: new Date().toISOString(),
         });

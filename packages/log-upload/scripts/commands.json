@@ -2,6 +2,9 @@
   "schema_version": 1,
   "package_key": "log-upload",
   "package_version": "1.0.3",
+  "display_name": "Log upload",
+  "description": "Reinitialize log upload on the host without changing the rest of the agent install.",
+  "tags": ["common"],
   "commands": [
     {
       "command_ref": "log-upload/reinit-windows",

@@ -34,8 +34,9 @@ export function formatPackageCommandOptionLabel(row: PackageCommandOption): stri
 }
 
 export function formatPackageListItemLabel(pkg: PackageListItem): string {
+  const title = String(pkg.display_name || "").trim() || pkg.package_key;
   const version = formatPackageVersionLabel(pkg.package_version);
-  return `${pkg.package_key}${version}`;
+  return `${title}${version}`;
 }
 
 export function entryKindFromPath(rel: string): string {
@@ -92,6 +93,70 @@ type PackageCommandsResponseLike = {
   package_version?: string | null;
 };
 
+function commandOptionsFromPackage(
+  pkg: PackageListItem,
+  catalogPlatform: string | null,
+  cdata: PackageCommandsResponseLike & { commands?: PackageCommand[] },
+  mdata: PackageArtifactMeta,
+): PackageCommandOption[] {
+  const key = String(pkg.package_key);
+  const pkgPlatform = String(pkg.platform || catalogPlatform || "");
+  const packageVersion = resolvePackageVersion(pkg, cdata, mdata);
+  const cmds = Array.isArray(cdata.commands) ? cdata.commands : [];
+  const rows: PackageCommandOption[] = [];
+  for (const cmd of cmds) {
+    if (!cmd?.command_ref || !cmd.entry_relative_path) continue;
+    rows.push({
+      package_key: key,
+      platform: pkgPlatform,
+      catalog_scope: String(mdata.catalog_scope || pkg.catalog_scope || "cross_platform"),
+      artifact_path_suffix_template: mdata.artifact_path_suffix_template
+        ? String(mdata.artifact_path_suffix_template)
+        : "",
+      command_ref: String(cmd.command_ref),
+      entry_relative_path: String(cmd.entry_relative_path),
+      package_version: packageVersion,
+      sha256: String(mdata.sha256 || ""),
+      size_bytes: mdata.size_bytes != null ? Number(mdata.size_bytes) : null,
+      disruptive: Boolean(cmd.disruptive),
+      display_name: cmd.display_name ? String(cmd.display_name) : undefined,
+      approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
+      approval_description: cmd.approval_description ? String(cmd.approval_description) : null,
+    });
+  }
+  return rows;
+}
+
+export async function loadCatalogPackages(
+  agentId: string,
+  hostPlatform: string,
+): Promise<{
+  catalogPlatform: string | null;
+  packages: PackageListItem[];
+}> {
+  const pdata = await fetchPackages(agentId);
+  const catalogPlatform = pdata.platform || hostPlatform || null;
+  const packages = Array.isArray(pdata.packages) ? pdata.packages : [];
+  return {
+    catalogPlatform,
+    packages: packages.filter((p) => p && p.kind === "zip" && p.package_key),
+  };
+}
+
+export async function loadPackageCommandOptionsForPackage(opts: {
+  pkg: PackageListItem;
+  catalogPlatform: string | null;
+  agentId: string;
+}): Promise<PackageCommandOption[]> {
+  const { pkg, catalogPlatform, agentId } = opts;
+  const key = String(pkg.package_key);
+  const [cdata, mdata] = await Promise.all([
+    fetchPackageCommands(key, catalogPlatform, agentId),
+    fetchPackageArtifactMeta(key, catalogPlatform, agentId),
+  ]);
+  return commandOptionsFromPackage(pkg, catalogPlatform, cdata, mdata);
+}
+
 export async function loadPackageCommandOptions(
   agentId: string,
   hostPlatform: string,
@@ -100,41 +165,15 @@ export async function loadPackageCommandOptions(
   packages: PackageListItem[];
   options: PackageCommandOption[];
 }> {
-  const pdata = await fetchPackages(agentId);
-  const catalogPlatform = pdata.platform || hostPlatform || null;
-  const packages = Array.isArray(pdata.packages) ? pdata.packages : [];
-  const zipPackages = packages.filter((p) => p && p.kind === "zip" && p.package_key);
-
+  const { catalogPlatform, packages: zipPackages } = await loadCatalogPackages(agentId, hostPlatform);
   const rows: PackageCommandOption[] = [];
   for (const p of zipPackages) {
-    const key = String(p.package_key);
-    const pkgPlatform = String(p.platform || catalogPlatform || "");
-    const [cdata, mdata] = await Promise.all([
-      fetchPackageCommands(key, catalogPlatform, agentId),
-      fetchPackageArtifactMeta(key, catalogPlatform, agentId),
-    ]);
-    const packageVersion = resolvePackageVersion(p, cdata, mdata);
-    const cmds = Array.isArray(cdata.commands) ? cdata.commands : [];
-    for (const cmd of cmds as PackageCommand[]) {
-      if (!cmd?.command_ref || !cmd.entry_relative_path) continue;
-      rows.push({
-        package_key: key,
-        platform: pkgPlatform,
-        catalog_scope: String(mdata.catalog_scope || p.catalog_scope || "cross_platform"),
-        artifact_path_suffix_template: mdata.artifact_path_suffix_template
-          ? String(mdata.artifact_path_suffix_template)
-          : "",
-        command_ref: String(cmd.command_ref),
-        entry_relative_path: String(cmd.entry_relative_path),
-        package_version: packageVersion,
-        sha256: String(mdata.sha256 || ""),
-        size_bytes: mdata.size_bytes != null ? Number(mdata.size_bytes) : null,
-        disruptive: Boolean(cmd.disruptive),
-        display_name: cmd.display_name ? String(cmd.display_name) : undefined,
-        approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
-        approval_description: cmd.approval_description ? String(cmd.approval_description) : null,
-      });
-    }
+    const options = await loadPackageCommandOptionsForPackage({
+      pkg: p,
+      catalogPlatform,
+      agentId,
+    });
+    rows.push(...options);
   }
 
   return { catalogPlatform, packages: zipPackages, options: rows };
@@ -224,7 +263,16 @@ export async function queueRestartHostJob(opts: {
   const agentId = String(opts.agentId || "").trim();
   if (!agentId) throw new Error("No target host.");
   const hostPlatform = String(opts.hostPlatform || "").trim();
-  const { options } = await loadPackageCommandOptions(agentId, hostPlatform);
+  const { packages, catalogPlatform } = await loadCatalogPackages(agentId, hostPlatform);
+  const pkg = packages.find((p) => p.package_key === "restart-host");
+  if (!pkg) {
+    throw new Error("restart-host package is not available for this host OS. Build and upload commands/restart-host.zip.");
+  }
+  const options = await loadPackageCommandOptionsForPackage({
+    pkg,
+    catalogPlatform,
+    agentId,
+  });
   const choice = options.find(
     (o) => o.command_ref === "restart-host/windows" || o.command_ref === "restart-host/linux",
   );

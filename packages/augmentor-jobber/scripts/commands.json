@@ -2,6 +2,9 @@
   "schema_version": 1,
   "package_key": "augmentor-jobber",
   "package_version": "1.1.0",
+  "display_name": "Augmentor Jobber",
+  "description": "Install Jobber and switch its SQS queue (stage/prod). Orchestrates offline clip augmentation.",
+  "tags": ["jobber"],
   "commands": [
     {
       "command_ref": "augmentor-jobber/install",

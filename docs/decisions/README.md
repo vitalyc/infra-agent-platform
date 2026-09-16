@@ -22,6 +22,7 @@ This directory contains significant technical, architectural, infrastructure, an
 | [ADR-014](ADR-014-one-job-per-host.md) | One job document per host; multi-target POST fans out | Accepted | 2026-09-09 |
 | [ADR-015](ADR-015-injecto-stat-separate-idp.md) | Injecto stat and infra may use different Cognito pools; stat forwards with an infra Bearer token | Accepted | 2026-09-15 |
 | [ADR-016](ADR-016-prod-alb-https.md) | Production control-plane at `https://infra.virtualott.com` (ALB + ACM, Node :3000) | Accepted | 2026-09-16 |
+| [ADR-017](ADR-017-catalog-tags-virtual-folders.md) | Package tags are virtual folders in the catalog UI; S3 zip layout stays flat | Accepted | 2026-09-16 |
 
 ## Status values
 

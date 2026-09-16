@@ -2,6 +2,9 @@
   "schema_version": 1,
   "package_key": "control-plane-url",
   "package_version": "1.0.5",
+  "display_name": "Control-plane URL",
+  "description": "Point this host's agent at lab (vtest) or production (infra.virtualott.com) control-plane.",
+  "tags": ["common"],
   "commands": [
     {
       "command_ref": "control-plane-url/prod-windows",

@@ -191,6 +191,9 @@ export type PackageListItem = {
   catalog_scope?: string | null;
   package_version?: string | null;
   install_entries?: string[];
+  display_name?: string | null;
+  description?: string | null;
+  tags?: string[];
 };
 
 export type PackagesResponse = {
@@ -200,6 +203,7 @@ export type PackagesResponse = {
   platforms?: string[];
   agent_id?: string | null;
   audience?: string | null;
+  tag?: string | null;
   packages: PackageListItem[];
   server_time?: string;
 };
@@ -219,6 +223,9 @@ export type PackageCommandsResponse = {
   catalog_scope?: string | null;
   kind?: string;
   package_version?: string | null;
+  display_name?: string | null;
+  description?: string | null;
+  tags?: string[];
   commands: PackageCommand[];
 };
 

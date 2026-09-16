@@ -2,6 +2,9 @@
   "schema_version": 1,
   "package_key": "pm2-windows",
   "package_version": "1.1.2",
+  "display_name": "PM2 for Windows",
+  "description": "Install PM2 under C:\\pm2 and register it as a Windows Service (NSSM).",
+  "tags": ["common"],
   "commands": [
     {
       "command_ref": "pm2-windows/install",

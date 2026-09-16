@@ -12,11 +12,11 @@ The Injecto UI talks only to stat. Stat calls infra with `Authorization: Bearer 
 Stat can:
 
 1. Find an Injecto host without knowing `agent_id`
-2. List Injecto zip packages (`package_key` prefix `injecto-`)
+2. List Injecto zip packages (`audience=injecto` / `tag=injecto`)
 3. Queue a `package_command` install on that host
 4. Poll job **status** and **log**
 
-There is no separate Injecto zip tree. Injecto catalog rows are those whose `package_key` starts with `injecto-` (`audience=injecto`). Today that is `injecto-helpers` (`commands/win/injecto-helpers.zip`). Keys such as `augmentor-jobber` and `agent-service` stay in the full catalog (`audience` omitted). Stat should **lookup** a host by machine name / EC2 id / MAC / IP rather than listing the whole fleet.
+There is no separate Injecto zip tree. Injecto catalog rows are packages tagged `injecto` (or `injecto/…`), plus unrebuilt zips whose `package_key` starts with `injecto-`. Today that is `injecto-helpers` (`commands/win/injecto-helpers.zip`). Keys such as `augmentor-jobber` (`jobber`) and `agent-service` (`common`) stay out of `audience=injecto`. Stat should **lookup** a host by machine name / EC2 id / MAC / IP rather than listing the whole fleet.
 
 ## Base URL and auth
 
@@ -154,11 +154,13 @@ GET /api/v1/hosts/lookup?hostname=DESKTOP-FC6L8U4&host_type=injecto
 
 ## 2. List Injecto packages (Windows)
 
-Convention: Injecto zips use `package_key` starting with `injecto-` (case-insensitive). Version-named ML zips (`1.7.0.51`) and Installator `s3_tree` versions are **not** this catalog until republished as e.g. `injecto-ml-1.7.0.51`. `restart-host` / `pm2-windows` stay general.
+Convention: Injecto zips are those tagged `injecto` (or a nested path under it) in `commands.json`. Untagged zips whose `package_key` starts with `injecto-` (case-insensitive) still match. Version-named ML zips (`1.7.0.51`) and Installator `s3_tree` versions are **not** this catalog until republished with an `injecto` tag or an `injecto-*` key. `restart-host` / `pm2-windows` stay `common`. `augmentor-jobber` is tagged `jobber`, not injecto.
+
+`audience=injecto` is an alias for `tag=injecto` (prefix: `injecto` and `injecto/…`). Optional `?tag=jobber` selects that shelf the same way. Unknown `audience` → `400` `{ "error": "unknown_audience" }`. If both `audience` and `tag` are set they must be the same prefix or `400` `{ "error": "audience_tag_mismatch" }`. Invalid `tag` → `400` `{ "error": "invalid_tag" }`.
 
 ### `GET {BASE}/api/v1/packages?platform=win&audience=injecto`
 
-Or `?agent_id={agent_id}&audience=injecto`. Omit `audience` for the full OS catalog (portal). Unknown `audience` → `400` `{ "error": "unknown_audience" }`.
+Or `?agent_id={agent_id}&audience=injecto`. Same filter: `?tag=injecto`. Omit both for the full OS catalog (portal).
 
 ### `GET {BASE}/api/v1/packages?agent_id={agent_id}`
 
@@ -174,6 +176,7 @@ Response `200` (shape):
 {
   "platform": "win",
   "audience": "injecto",
+  "tag": "injecto",
   "packages": [
     {
       "package_key": "injecto-helpers",
@@ -181,7 +184,10 @@ Response `200` (shape):
       "platform": "win",
       "catalog_scope": "platform",
       "package_version": "2.0.0",
-      "install_entries": ["rename-current.ps1", "smoke.cmd"]
+      "install_entries": ["rename-current.ps1", "smoke.cmd"],
+      "display_name": "Injecto helpers",
+      "description": "Rename or smoke-test the Injecto install folder on Windows.",
+      "tags": ["injecto"]
     }
   ],
   "server_time": "2026-09-08T12:00:00.000Z"
@@ -204,6 +210,9 @@ Use packages with `"kind": "zip"`. Ignore directory-only listings (they cannot b
   "catalog_scope": "platform",
   "kind": "zip",
   "package_version": "2.0.0",
+  "display_name": "Injecto helpers",
+  "description": "Rename or smoke-test the Injecto install folder on Windows.",
+  "tags": ["injecto"],
   "commands": [
     {
       "command_ref": "injecto-helpers/rename-current",
