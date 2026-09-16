@@ -4038,9 +4038,12 @@ async function main() {
       }
       if (
         method === "GET" &&
-        (pathname === "/samples/injecto-package-install" || pathname === "/samples/injecto-package-install.html")
+        (pathname === "/samples/stat-integration-sample" ||
+          pathname === "/samples/stat-integration-sample.html" ||
+          pathname === "/samples/injecto-package-install" ||
+          pathname === "/samples/injecto-package-install.html")
       ) {
-        const samplePath = path.resolve(__dirname, "..", "docs", "samples", "injecto-package-install.html");
+        const samplePath = path.resolve(__dirname, "..", "docs", "samples", "stat-integration-sample.html");
         if (!fs.existsSync(samplePath) || !fs.statSync(samplePath).isFile()) {
           return sendJson(res, 404, { error: "not_found" });
         }

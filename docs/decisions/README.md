@@ -21,6 +21,7 @@ This directory contains significant technical, architectural, infrastructure, an
 | [ADR-013](ADR-013-s3-files-service.md) | Standalone `s3-files` service for operator S3 browse (not a CP plugin) | Accepted | 2026-08-31 |
 | [ADR-014](ADR-014-one-job-per-host.md) | One job document per host; multi-target POST fans out | Accepted | 2026-09-09 |
 | [ADR-015](ADR-015-injecto-stat-separate-idp.md) | Injecto stat and infra may use different Cognito pools; stat forwards with an infra Bearer token | Accepted | 2026-09-15 |
+| [ADR-016](ADR-016-prod-alb-https.md) | Production control-plane at `https://infra.virtualott.com` (ALB + ACM, Node :3000) | Accepted | 2026-09-16 |
 
 ## Status values
 

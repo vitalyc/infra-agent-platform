@@ -565,7 +565,7 @@ Response `200`:
 
 ## 8) Operator API — package catalog and job creation
 
-Operator-facing install integration (list Windows packages, `POST /api/v1/jobs`, poll status + `log_text`) is documented in [`operator-integration-api.md`](operator-integration-api.md). Do not use this section as the job body contract — the current `package_command` request requires `package.artifact` (`url` + `sha256`) and `entry.relative_path`.
+Operator-facing install integration (list Windows packages, `POST /api/v1/jobs`, poll status + `log_text`) is documented in [`stat-integration-api.md`](stat-integration-api.md). Do not use this section as the job body contract — the current `package_command` request requires `package.artifact` (`url` + `sha256`) and `entry.relative_path`.
 
 Agent-authenticated downloads (not for integrators):
 
@@ -590,7 +590,7 @@ Else:
 
 ## Related
 
-- [`operator-integration-api.md`](operator-integration-api.md) — operator packages / install job / status+log
+- [`stat-integration-api.md`](stat-integration-api.md) — stat packages / install job / status+log
 - [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) — current system, job lifecycle, Windows gate
 - [ADR-008](../../docs/decisions/ADR-008-package-command-model.md) — package/command model
 - [`agent-ui/docs/architecture.md`](../../agent-ui/docs/architecture.md) — local approve/defer/prepare

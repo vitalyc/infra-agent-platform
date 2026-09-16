@@ -29,6 +29,17 @@ Override install root with env `JOBBER_INSTALL_ROOT` (default `C:\jobber`).
 | command_ref | Entry | Notes |
 |-------------|-------|--------|
 | `augmentor-jobber/install` | `install.ps1` | Disruptive. Stops leftover PM2 apps under `C:\ProgramData\jobber` (typically `jobber-clips`), then stops/restarts PM2 `augmentor-jobber`. |
+| `augmentor-jobber/sqs-stage` | `switch-sqs-stage.ps1` | Disruptive. Comments/uncomments `JOBS_SQS_URL` in `C:\jobber\shared\.env` so stage is active and prod is remarked, then restarts PM2 `augmentor-jobber`. |
+| `augmentor-jobber/sqs-prod` | `switch-sqs-prod.ps1` | Disruptive. Same toggle for prod (stage line remarked). |
+
+The SQS switch does **not** rewrite the URL strings. It keeps both known queues in `.env` and remarks the inactive one:
+
+```
+JOBS_SQS_URL="https://sqs.us-east-1.amazonaws.com/851725602794/augmentorJobs-stage.fifo"
+#JOBS_SQS_URL="https://sqs.us-east-1.amazonaws.com/851725602794/augmentorJobs.fifo"
+```
+
+If the host `.env` currently has only one `JOBS_SQS_URL` line, the command replaces that line with the pair above. Existing `.env` is otherwise left in place; later `augmentor-jobber/install` still does not overwrite it.
 
 ## Build
 

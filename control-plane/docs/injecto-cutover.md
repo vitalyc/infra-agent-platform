@@ -1,6 +1,6 @@
 # Injecto Installator cutover runbook
 
-Local ops for replacing Installator.exe + InstallatorService. Platform context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Metrics client: [`agent-service/docs/injecto-live-metrics.md`](../../agent-service/docs/injecto-live-metrics.md). Helper package: [`packages/injecto-helpers/README.md`](../../packages/injecto-helpers/README.md). Injecto control (stat) HTTP (Bearer token; lookup, list Injecto zips, queue `package_command`, poll job log): [`operator-integration-api.md`](operator-integration-api.md). Sample standing in for stat: [`samples/injecto-package-install.html`](samples/injecto-package-install.html).
+Local ops for replacing Installator.exe + InstallatorService. Platform context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Metrics client: [`agent-service/docs/injecto-live-metrics.md`](../../agent-service/docs/injecto-live-metrics.md). Helper package: [`packages/injecto-helpers/README.md`](../../packages/injecto-helpers/README.md). Injecto control (stat) HTTP (Bearer token; lookup, list Injecto zips, queue `package_command`, poll job log): [`stat-integration-api.md`](stat-integration-api.md). Sample standing in for stat: [`samples/stat-integration-sample.html`](samples/stat-integration-sample.html).
 
 ## Components
 

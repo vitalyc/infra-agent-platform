@@ -47,7 +47,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`agent-ui/`](../agent-ui/docs/architecture.md) | Static UI + Windows launcher | Interactive approve/defer/reject. Talks only to local agent. Not in the Linux deploy tarball. |
 | [`control-plane/`](../control-plane/docs/architecture.md) | Node.js, default port `8090` | Registry, jobs, portal, S3 proxy for artifacts/logs. Source of truth for inventory and job history. |
 | [`s3-files/`](../s3-files/README.md) | Node.js, default `127.0.0.1:8091` | Operator S3 file browser. List/download for any authenticated user; upload/delete for admin roles. Not used by arena hosts. |
-| [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`). |
+| [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`, `control-plane-url`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
 There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: **2.1.3** (`s3-files` is **0.1.0**).
@@ -57,7 +57,7 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 - In-memory `Store` flushed to `CONTROL_PLANE_STATE_FILE` (default `data/control-plane-state.json`), typically every 5s.
 - Serves agent APIs, operator APIs, built portal (`public/portal/`), log-viewer HTML.
 - Product plugin bundles: `control-plane/products/hbs-hosts` and portal registry entry for `s3-files` (`vo-s3-files`). The WC is copied into the control-plane tarball at build (`public/products/s3-files`). File bytes stay in the `s3-files` process; control-plane reverse-proxies `/api/v1/files*` (see [ADR-013](decisions/ADR-013-s3-files-service.md)).
-- Listen: `server.listen(port)` — **`CONTROL_PLANE_BIND` is loaded and logged but not passed to `listen`**. Production sets `CONTROL_PLANE_PORT` (deploy workflow health defaults to **80** if the GitHub variable is unset).
+- Listen: `server.listen(port)` — **`CONTROL_PLANE_BIND` is loaded and logged but not passed to `listen`**. Lab often uses port **80**; production Node listens on **3000** behind an ALB. Deploy health uses `vars.CONTROL_PLANE_PORT` (workflow default **80** if unset).
 
 ### s3-files
 
@@ -94,7 +94,7 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 | agent-ui → agent | HTTP loopback | Optional `AGENT_UI_BEARER_TOKEN`; loopback required. |
 | Agent → control-plane | HTTP or HTTPS | Enroll: `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN`. After enroll: rotating `control_token` (TTL 900s, rotate 120s before expiry). |
 | Operator → control-plane | HTTPS/HTTP | Auth-service (`AUTH_SERVICE_BASE_URL`) **or** Cognito **or** bearer `CONTROL_PLANE_UI_TOKEN`. Debug routes require `CONTROL_PLANE_DEBUG_TOKEN` (no default; unset → 404). |
-| Injecto control (stat) → control-plane | HTTP(S) | `CONTROL_PLANE_INTEGRATION_TOKEN` Bearer. Accepted even when auth-service is on. Injecto UI talks to stat only. Stat and infra **may use different Cognito pools** ([ADR-015](decisions/ADR-015-injecto-stat-separate-idp.md)). Lab origin `http://vtest.tgirb.com`. Contract: [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md). |
+| Injecto control (stat) → control-plane | HTTP(S) | `CONTROL_PLANE_INTEGRATION_TOKEN` Bearer. Accepted even when auth-service is on. Injecto UI talks to stat only. Stat and infra **may use different Cognito pools** ([ADR-015](decisions/ADR-015-injecto-stat-separate-idp.md)). Lab origin `http://vtest.tgirb.com`; production `https://infra.virtualott.com`. Contract: [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md). |
 | Operator → s3-files | HTTPS/HTTP | Direct to `:8091`, or via control-plane proxy of `/api/v1/files*` (`S3_FILES_ORIGIN`). Auth-service cookies **or** bearer `S3_FILES_UI_TOKEN`. Admin roles may upload/delete. |
 
 ### Agent → control-plane
@@ -114,7 +114,7 @@ Pull (poll):
 
 Heartbeat responses may include a rotated `control_token`. Assignments include `pending_jobs`, `deferred_jobs`, `cancelled_job_ids`, and `active_job_pids` (orphan reconciliation).
 
-Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Operator install integration (packages, `POST /jobs`, job status/log): [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
+Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Operator install integration (packages, `POST /jobs`, job status/log): [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
 
 ## Identity
 
@@ -189,7 +189,7 @@ Cancel: `POST /api/v1/jobs/{id}/cancel`
 
 Approval waiters are **RAM-only** in `localUiBridge.js`. Agent restart during `awaiting_user` can leave the job off the assignment queue with no waiter — and single-in-flight then blocks later jobs. Operator cancel of `awaiting_user` was added to unwedge that case from the portal.
 
-Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC / IP). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (`package_key` prefix `injecto-`). Integrator contract: [`control-plane/docs/operator-integration-api.md`](../control-plane/docs/operator-integration-api.md).
+Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/`. Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC / IP). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (`package_key` prefix `injecto-`). Integrator contract: [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md).
 
 Injecto versions/models: live S3 listed and proxied by control-plane (`installator-data/versions/`, `tgi-prod-models/models/`). Agent uses `s3_tree` (manifest + per-file GET). Zip packages are sha256-checked; the `s3_tree` path checks size (etag on the manifest is not used as an integrity check today).
 
@@ -197,13 +197,13 @@ Injecto versions/models: live S3 listed and proxied by control-plane (`installat
 
 | Piece | Where | How |
 |-------|--------|-----|
-| Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA **Deploy control-plane** → S3 → SSM → PM2 `infra-control-plane`. Deploy upserts `S3_FILES_ORIGIN=http://127.0.0.1:8091` in `shared/.env`. |
+| Control-plane | Dedicated Linux EC2 (`PLANE_INSTANCE_ID`), `/opt/control-plane` | Manual GHA **Deploy control-plane** → S3 → SSM → PM2 `infra-control-plane`. Deploy upserts `S3_FILES_ORIGIN=http://127.0.0.1:8091` in `shared/.env`. Production public origin: **ALB** `infra-virtualott-alb` → instance HTTP **:3000**; `https://infra.virtualott.com` ([ADR-016](decisions/ADR-016-prod-alb-https.md)). Lab remains `http://vtest.tgirb.com`. |
 | s3-files | Same EC2 as control-plane, `/opt/s3-files` | Manual GHA **Deploy s3-files** → S3 → SSM → PM2 `infra-s3-files`. Own tarball; first deploy seeds `shared/.env` from `s3-files/env.default`. Local PM2: `s3-files/ecosystem.config.cjs`. |
 | Agent | Linux `/opt/infra-agent` and Windows `C:\infra-agent` | Push `deploy-*` or workflow_dispatch → S3 → SSM split by `PlatformDetails` → PM2 `infra-agent-service` |
 | Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `control-plane/<env>/s3-files/<version>/` |
 | Region / account | `us-east-1`, account `988025273188` | OIDC role `AWS_ROLE_TO_ASSUME` |
 
-Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`. Augmentor Jobber on injecto hosts is `commands/win/augmentor-jobber.zip` (`augmentor-jobber/install`) → `C:\jobber` (`current` / `releases` / `shared`; `current\.env` symlink to `shared\.env`; last 5 releases). Install also stops/deletes leftover PM2 apps from the previous `C:\ProgramData\jobber` layout (typically `jobber-clips`).
+Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`. Augmentor Jobber on injecto hosts is `commands/win/augmentor-jobber.zip` (`augmentor-jobber/install`, `augmentor-jobber/sqs-stage`, `augmentor-jobber/sqs-prod`) → `C:\jobber` (`current` / `releases` / `shared`; `current\.env` symlink to `shared\.env`; last 5 releases). Install also stops/deletes leftover PM2 apps from the previous `C:\ProgramData\jobber` layout (typically `jobber-clips`). SQS switch commands comment/uncomment `JOBS_SQS_URL` in `shared\.env` (stage vs prod queue) and restart PM2 `augmentor-jobber`. Package `control-plane-url` flips agent `CONTROL_PLANE_BASE_URL` between lab `http://vtest.tgirb.com` and prod `https://infra.virtualott.com` (detached PM2 restart).
 
 Operational runbook: [`deploy/README.md`](../deploy/README.md).
 
@@ -220,6 +220,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 - Browser CORS for operator APIs. Default allowlist `localhost,*.virtualott.com` (`CONTROL_PLANE_CORS_ORIGINS`). Empty disables CORS. No `Access-Control-Allow-Credentials`. `file://` (`Origin: null`) is not allowed unless listed as `null`.
 - Package path safety: reject `..` / absolute entry paths; zip-slip protection on extract.
 - IAM: instance profiles need `AmazonSSMManagedInstanceCore` + S3 read on the deploy bucket; log/artifact roles as in [`control-plane/docs/ops-checklist.md`](../control-plane/docs/ops-checklist.md).
+- Production TLS terminates on ALB (`*.virtualott.com` ACM). Instance port 3000 is allowed from the ALB security group, not from the internet.
 
 ## Observability
 

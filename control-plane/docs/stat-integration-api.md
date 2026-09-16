@@ -1,4 +1,4 @@
-# Operator integration API — packages, install, job status
+# Stat integration API — packages, install, job status
 
 HTTP contract for the **Injecto control server (stat)** that forwards install commands to infra control-plane.
 
@@ -73,7 +73,7 @@ The agent polls assignments (default 15s), so a queued job is not instant. One i
 
 ## Live sample (one page)
 
-[`samples/injecto-package-install.html`](samples/injecto-package-install.html) stands in for **stat**: paste the **infra** token, call `http://vtest.tgirb.com`, list Injecto packages, queue a job, poll `log_text`. Injecto UI must not call infra from the browser — pools can differ ([ADR-015](../../docs/decisions/ADR-015-injecto-stat-separate-idp.md)).
+[`samples/stat-integration-sample.html`](samples/stat-integration-sample.html) stands in for **stat**: paste the **infra** token, call `http://vtest.tgirb.com`, list Injecto packages, queue a job, poll `log_text`. Injecto UI must not call infra from the browser — pools can differ ([ADR-015](../../docs/decisions/ADR-015-injecto-stat-separate-idp.md)).
 
 ---
 

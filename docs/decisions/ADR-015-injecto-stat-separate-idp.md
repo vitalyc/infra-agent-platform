@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-09-15
-- Related: [ADR-007](ADR-007-operator-auth-ladder.md), [`control-plane/docs/operator-integration-api.md`](../../control-plane/docs/operator-integration-api.md)
+- Related: [ADR-007](ADR-007-operator-auth-ladder.md), [`control-plane/docs/stat-integration-api.md`](../../control-plane/docs/stat-integration-api.md)
 
 ## Context
 
@@ -51,6 +51,6 @@ Install integration is an explicit token grant to stat, not SSO across products.
 
 ## Consequences
 
-- Document and sample the operator API as **Bearer-only** for this caller ([`operator-integration-api.md`](../../control-plane/docs/operator-integration-api.md)).
+- Document and sample the operator API as **Bearer-only** for this caller ([`stat-integration-api.md`](../../control-plane/docs/stat-integration-api.md)).
 - Do not design Injecto UI → infra as a browser session.
 - Do not treat merging Cognito pools as a prerequisite for Injecto remote install.

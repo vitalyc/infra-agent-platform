@@ -108,6 +108,9 @@ try {
   Write-Host "==> Bundled default env from $DefaultEnvFile"
 
   Copy-Item (Join-Path $ScriptsDir "install.ps1") $Staging -Force
+  Copy-Item (Join-Path $ScriptsDir "switch-sqs.ps1") $Staging -Force
+  Copy-Item (Join-Path $ScriptsDir "switch-sqs-stage.ps1") $Staging -Force
+  Copy-Item (Join-Path $ScriptsDir "switch-sqs-prod.ps1") $Staging -Force
   Copy-Item (Join-Path $ScriptsDir "ecosystem.config.cjs") $Staging -Force
   Copy-Item (Join-Path $ScriptsDir "commands.json") $Staging -Force
 
@@ -122,7 +125,9 @@ try {
   Write-Host "==> package_version $JobberVersion (from $JobberPackageJson)"
 
   Set-UnixLineEndings -Path (Join-Path $Staging "commands.json")
-  Set-WindowsLineEndings -Path (Join-Path $Staging "install.ps1")
+  foreach ($ps1Name in @("install.ps1", "switch-sqs.ps1", "switch-sqs-stage.ps1", "switch-sqs-prod.ps1")) {
+    Set-WindowsLineEndings -Path (Join-Path $Staging $ps1Name)
+  }
 
   Write-Host "==> Create $OutZip"
   if (Test-Path $OutZip) { Remove-Item -Force $OutZip }
@@ -132,7 +137,18 @@ try {
   $archive = [System.IO.Compression.ZipFile]::OpenRead($OutZip)
   try {
     $archiveFiles = @($archive.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName.Replace("\", "/") })
-    $expectedArchiveFiles = @("install.ps1", "ecosystem.config.cjs", "commands.json", "jobber/package.json", "jobber/server.js", "shared/.env.default", "shared/.npmrc")
+    $expectedArchiveFiles = @(
+      "install.ps1",
+      "switch-sqs.ps1",
+      "switch-sqs-stage.ps1",
+      "switch-sqs-prod.ps1",
+      "ecosystem.config.cjs",
+      "commands.json",
+      "jobber/package.json",
+      "jobber/server.js",
+      "shared/.env.default",
+      "shared/.npmrc"
+    )
     $missingArchiveFiles = @($expectedArchiveFiles | Where-Object { $_ -notin $archiveFiles })
     if ($missingArchiveFiles.Count -gt 0) {
       throw "Built archive is missing required file(s): $($missingArchiveFiles -join ', ')"
@@ -147,7 +163,7 @@ try {
   Write-Host "Built: $OutZip"
   Write-Host "SHA256: $($hash.Hash.ToLower())"
   Write-Host "Size:   $size bytes"
-  Write-Host "Package command: augmentor-jobber/install"
+  Write-Host "Package commands: augmentor-jobber/install, augmentor-jobber/sqs-stage, augmentor-jobber/sqs-prod"
 } finally {
   Clear-PackageBuildTemp
 }
