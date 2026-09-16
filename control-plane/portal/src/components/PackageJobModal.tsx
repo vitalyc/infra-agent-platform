@@ -74,6 +74,14 @@ function CatalogFileChip({ name }: { name: string }) {
   );
 }
 
+function PaneLabel({ children }: { children: string }) {
+  return (
+    <div className="shrink-0 px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-muted-foreground/70">
+      {children}
+    </div>
+  );
+}
+
 export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalProps) {
   const targets = useMemo(() => hosts.filter((h) => h?.agent_id), [hosts]);
   const primaryHost = targets[0];
@@ -326,70 +334,72 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
         ) : !packages.length ? (
           <div className="text-xs text-muted-foreground">No packages available for this host.</div>
         ) : (
-          <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-3 flex-1 min-h-0">
-            <div className="border border-border rounded-md p-2 bg-muted/10 overflow-auto min-h-0">
-              <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/70 mb-1.5">Folders</div>
-              <FolderTree nodes={tagTree} selected={folderPath} onSelect={selectFolder} />
-            </div>
-            <div className="flex flex-col gap-2 min-w-0 min-h-0 h-full">
-              <div className="space-y-1.5 flex-1 min-h-0 overflow-auto">
-                {folderPackages.length === 0 ? (
-                  <div className="text-xs text-muted-foreground border border-border rounded-md p-2">
-                    No packages in this folder.
-                  </div>
-                ) : (
-                  folderPackages.map((pkg) => {
-                    const active = pkg.package_key === selectedPackageKey;
-                    const count = packageCommandCount(pkg);
-                    const zipName = packageZipFileName(pkg);
-                    return (
-                      <button
-                        key={pkg.package_key}
-                        type="button"
-                        onClick={() => {
-                          setSelectedPackageKey(pkg.package_key);
-                          setSelectedCommandIdx("");
-                          setQueueError(null);
-                        }}
-                        className={cn(
-                          "w-full text-left rounded-md border px-3 py-2 transition-colors",
-                          active ? "border-primary/40 bg-primary/10" : "border-border bg-muted/10 hover:bg-muted/30",
-                        )}
-                      >
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs font-medium text-foreground">{packageDisplayName(pkg)}</span>
-                          <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                            {formatPackageVersionLabel(pkg.package_version).replace(/^\s/, "") || "—"}
-                            {count ? ` · ${count} command${count === 1 ? "" : "s"}` : ""}
-                          </span>
-                        </div>
-                        {zipName ? (
-                          <div className="mt-0.5">
-                            <CatalogFileChip name={zipName} />
-                          </div>
-                        ) : null}
-                        {packageDescription(pkg) ? (
-                          <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{packageDescription(pkg)}</p>
-                        ) : null}
-                      </button>
-                    );
-                  })
-                )}
+          <div className="flex flex-1 min-h-0 overflow-hidden">
+            <aside className="w-44 shrink-0 flex flex-col border-r border-border min-h-0">
+              <PaneLabel>Folders</PaneLabel>
+              <div className="flex-1 min-h-0 overflow-auto px-2 pb-2">
+                <FolderTree nodes={tagTree} selected={folderPath} onSelect={selectFolder} />
               </div>
-
-              {selectedPackage ? (
-                <div className="shrink-0 max-h-[42%] overflow-auto">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/70 mb-1">
-                    Commands
-                  </div>
-                  {commandsLoading ? (
-                    <div className="text-xs text-muted-foreground">Loading commands…</div>
-                  ) : commandsError ? (
-                    <div className="text-xs text-red-400">{commandsError}</div>
-                  ) : !commandOptions.length ? (
-                    <div className="text-xs text-muted-foreground">No install script for this host OS.</div>
+            </aside>
+            <div className="flex-1 min-w-0 flex flex-col min-h-0">
+              <section className="flex-1 min-h-0 flex flex-col">
+                <PaneLabel>Packages</PaneLabel>
+                <div className="flex-1 min-h-0 overflow-auto px-3 pb-2 space-y-1.5">
+                  {folderPackages.length === 0 ? (
+                    <div className="text-xs text-muted-foreground px-0.5 py-1">No packages in this folder.</div>
                   ) : (
-                    <div className="space-y-1">
+                    folderPackages.map((pkg) => {
+                      const active = pkg.package_key === selectedPackageKey;
+                      const count = packageCommandCount(pkg);
+                      const zipName = packageZipFileName(pkg);
+                      return (
+                        <button
+                          key={pkg.package_key}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPackageKey(pkg.package_key);
+                            setSelectedCommandIdx("");
+                            setQueueError(null);
+                          }}
+                          className={cn(
+                            "w-full text-left rounded-md border px-3 py-2 transition-colors",
+                            active ? "border-primary/40 bg-primary/10" : "border-border bg-muted/10 hover:bg-muted/30",
+                          )}
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-xs font-medium text-foreground">{packageDisplayName(pkg)}</span>
+                            <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                              {formatPackageVersionLabel(pkg.package_version).replace(/^\s/, "") || "—"}
+                              {count ? ` · ${count} command${count === 1 ? "" : "s"}` : ""}
+                            </span>
+                          </div>
+                          {zipName ? (
+                            <div className="mt-0.5">
+                              <CatalogFileChip name={zipName} />
+                            </div>
+                          ) : null}
+                          {packageDescription(pkg) ? (
+                            <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{packageDescription(pkg)}</p>
+                          ) : null}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+              <section className="flex-1 min-h-0 flex flex-col border-t border-border">
+                <PaneLabel>Commands</PaneLabel>
+                <div className="flex-1 min-h-0 overflow-auto px-3 pb-2">
+                  {!selectedPackage ? (
+                    <div className="text-xs text-muted-foreground px-0.5 py-1">Select a package to see its commands.</div>
+                  ) : commandsLoading ? (
+                    <div className="text-xs text-muted-foreground px-0.5 py-1">Loading commands…</div>
+                  ) : commandsError ? (
+                    <div className="text-xs text-red-400 px-0.5 py-1">{commandsError}</div>
+                  ) : !commandOptions.length ? (
+                    <div className="text-xs text-muted-foreground px-0.5 py-1">No install script for this host OS.</div>
+                  ) : (
+                    <div className="space-y-1.5">
                       {commandOptions.map((row, idx) => {
                         const active = selectedCommandIdx === String(idx);
                         const zipName = selectedPackage ? packageZipFileName(selectedPackage) : packageZipFileName(row);
@@ -428,9 +438,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                     </div>
                   )}
                 </div>
-              ) : (
-                <div className="text-xs text-muted-foreground">Select a package to see its commands.</div>
-              )}
+              </section>
             </div>
           </div>
         )}
@@ -467,7 +475,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </p>
         )}
 
-        <div className="text-xs border border-border rounded-md p-3 bg-muted/20 min-h-[4rem] max-h-52 overflow-auto font-mono">
+        <div className="text-xs font-mono min-h-0 max-h-40 overflow-auto">
           {queueError && <div className="text-red-400">{queueError}</div>}
           {queuedJobIds.length > 0 && (
             <div className="space-y-2 text-foreground">
