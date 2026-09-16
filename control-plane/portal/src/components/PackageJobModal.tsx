@@ -66,6 +66,14 @@ function FolderTree(props: {
   );
 }
 
+function CatalogFileChip({ name }: { name: string }) {
+  return (
+    <span className="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-[10px] font-mono text-primary bg-primary/10">
+      {name}
+    </span>
+  );
+}
+
 export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalProps) {
   const targets = useMemo(() => hosts.filter((h) => h?.agent_id), [hosts]);
   const primaryHost = targets[0];
@@ -353,7 +361,9 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                           </span>
                         </div>
                         {zipName ? (
-                          <div className="text-[10px] font-mono text-muted-foreground/80 mt-0.5">{zipName}</div>
+                          <div className="mt-0.5">
+                            <CatalogFileChip name={zipName} />
+                          </div>
                         ) : null}
                         {packageDescription(pkg) ? (
                           <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{packageDescription(pkg)}</p>
@@ -399,8 +409,9 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
                               <span className="block text-xs text-foreground">
                                 {row.display_name || row.command_ref}
                               </span>
-                              <span className="block text-[10px] font-mono text-muted-foreground/80 mt-0.5">
-                                {[zipName, row.entry_relative_path].filter(Boolean).join(" · ")}
+                              <span className="flex flex-wrap gap-1 mt-0.5">
+                                {zipName ? <CatalogFileChip name={zipName} /> : null}
+                                {row.entry_relative_path ? <CatalogFileChip name={row.entry_relative_path} /> : null}
                               </span>
                               {row.approval_description ? (
                                 <span className="block text-[11px] text-muted-foreground mt-0.5 leading-snug">
