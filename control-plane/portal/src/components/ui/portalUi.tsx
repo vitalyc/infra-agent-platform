@@ -126,7 +126,7 @@ export function SearchInput({
   className?: string;
 }) {
   return (
-    <div className={cn("relative", className)}>
+    <div className={cn("relative", className ?? "w-52")}>
       <svg
         className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground/50 pointer-events-none"
         xmlns="http://www.w3.org/2000/svg"
@@ -145,7 +145,7 @@ export function SearchInput({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={cn(inputClassName(), "pl-8 pr-3 py-1.5 w-52")}
+        className={cn(inputClassName(), "pl-8 pr-3 py-1.5 w-full")}
       />
     </div>
   );
@@ -200,6 +200,7 @@ export function btnPrimaryClassName(extra?: string) {
 
 type PortalModalProps = {
   title: string;
+  description?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   size?: "md" | "lg" | "xl";
@@ -208,7 +209,7 @@ type PortalModalProps = {
   footer?: ReactNode;
 };
 
-export function PortalModal({ title, onClose, children, size = "md", fill = false, footer }: PortalModalProps) {
+export function PortalModal({ title, description, onClose, children, size = "md", fill = false, footer }: PortalModalProps) {
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100]" onClick={onClose}>
       <div
@@ -219,12 +220,17 @@ export function PortalModal({ title, onClose, children, size = "md", fill = fals
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border shrink-0">
-          <h2 className="text-sm font-medium text-foreground pr-4">{title}</h2>
+        <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-border shrink-0">
+          <div className="min-w-0 pr-4">
+            <h2 className="text-sm font-medium text-foreground">{title}</h2>
+            {description ? (
+              <p className="text-xs text-muted-foreground leading-relaxed mt-0.5">{description}</p>
+            ) : null}
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-muted-foreground hover:text-foreground text-lg leading-none px-1"
+            className="text-muted-foreground hover:text-foreground text-lg leading-none px-1 shrink-0"
             aria-label="Close"
           >
             ×

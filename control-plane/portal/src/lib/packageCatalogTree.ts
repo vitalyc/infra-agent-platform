@@ -4,6 +4,7 @@ export type CatalogTagNode = {
   path: string;
   name: string;
   children: CatalogTagNode[];
+  packageCount: number;
 };
 
 function folderLabel(segment: string): string {
@@ -52,10 +53,39 @@ export function packagesInFolder(packages: PackageListItem[], folderPath: string
   return packages.filter((pkg) => packageTags(pkg).includes(path));
 }
 
+export function packageMatchesCatalogQuery(pkg: PackageListItem, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const parts = [
+    packageDisplayName(pkg),
+    pkg.package_key,
+    packageDescription(pkg),
+    packageZipFileName(pkg),
+    ...(pkg.install_entries || []),
+    ...packageTags(pkg),
+  ];
+  return parts.some((part) => String(part || "").toLowerCase().includes(q));
+}
+
+export function catalogTreeHasPath(tree: CatalogTagNode[], path: string): boolean {
+  return tree.some((node) => node.path === path || catalogTreeHasPath(node.children, path));
+}
+
+export function firstFolderWithPackages(tree: CatalogTagNode[]): string {
+  for (const node of tree) {
+    if (node.packageCount > 0) return node.path;
+    const nested = firstFolderWithPackages(node.children);
+    if (nested) return nested;
+  }
+  return tree[0]?.path || "";
+}
+
 export function buildCatalogTagTree(packages: PackageListItem[]): CatalogTagNode[] {
   const paths = new Set<string>();
+  const countByPath = new Map<string, number>();
   for (const pkg of packages) {
     for (const tag of packageTags(pkg)) {
+      countByPath.set(tag, (countByPath.get(tag) || 0) + 1);
       const segs = tag.split("/").filter(Boolean);
       for (let i = 1; i <= segs.length; i++) paths.add(segs.slice(0, i).join("/"));
     }
@@ -71,6 +101,7 @@ export function buildCatalogTagTree(packages: PackageListItem[]): CatalogTagNode
       path,
       name: folderLabel(segs[segs.length - 1] || path),
       children: [],
+      packageCount: countByPath.get(path) || 0,
     };
     nodes.set(path, node);
     if (segs.length === 1) {

@@ -11,15 +11,18 @@ import {
 } from "../lib/packageJob";
 import {
   buildCatalogTagTree,
+  catalogTreeHasPath,
   defaultCatalogFolder,
+  firstFolderWithPackages,
   packageCommandCount,
   packageDescription,
   packageDisplayName,
+  packageMatchesCatalogQuery,
   packageZipFileName,
   packagesInFolder,
   type CatalogTagNode,
 } from "../lib/packageCatalogTree";
-import { btnPrimaryClassName, inputClassName, PortalModal } from "./ui/portalUi";
+import { btnPrimaryClassName, inputClassName, PortalModal, SearchInput } from "./ui/portalUi";
 import { cn } from "../lib/statusUi";
 
 type PackageJobModalProps = {
@@ -49,12 +52,20 @@ function FolderTree(props: {
               type="button"
               onClick={() => props.onSelect(node.path)}
               className={cn(
-                "w-full text-left rounded-md px-2 py-1 text-xs transition-colors",
+                "w-full text-left rounded-md px-2 py-1 text-xs transition-colors flex items-center justify-between gap-2",
                 active ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
               )}
               style={{ paddingLeft: 8 + depth * 12 }}
             >
-              {node.name}
+              <span className="truncate">{node.name}</span>
+              <span
+                className={cn(
+                  "shrink-0 text-[10px] font-mono tabular-nums",
+                  active ? "text-primary/80" : "text-muted-foreground/70",
+                )}
+              >
+                {node.packageCount}
+              </span>
             </button>
             {node.children.length > 0 ? (
               <FolderTree nodes={node.children} selected={props.selected} depth={depth + 1} onSelect={props.onSelect} />
@@ -115,13 +126,21 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   const [queuedJobIds, setQueuedJobIds] = useState<string[]>([]);
   const [queuedBatchId, setQueuedBatchId] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
+  const [catalogQuery, setCatalogQuery] = useState("");
 
   useEffect(() => {
     setRequireApproval(approvalSupported);
   }, [approvalSupported]);
 
-  const tagTree = useMemo(() => buildCatalogTagTree(packages), [packages]);
-  const folderPackages = useMemo(() => packagesInFolder(packages, folderPath), [packages, folderPath]);
+  const matchingPackages = useMemo(
+    () => (catalogQuery.trim() ? packages.filter((pkg) => packageMatchesCatalogQuery(pkg, catalogQuery)) : packages),
+    [packages, catalogQuery],
+  );
+  const tagTree = useMemo(() => buildCatalogTagTree(matchingPackages), [matchingPackages]);
+  const folderPackages = useMemo(
+    () => packagesInFolder(matchingPackages, folderPath),
+    [matchingPackages, folderPath],
+  );
   const selectedPackage = useMemo(
     () => folderPackages.find((p) => p.package_key === selectedPackageKey) || null,
     [folderPackages, selectedPackageKey],
@@ -143,6 +162,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
       setQueuedJobIds([]);
       setQueuedBatchId(null);
       setQueueError(null);
+      setCatalogQuery("");
       return;
     }
 
@@ -157,6 +177,7 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
     setQueuedJobIds([]);
     setQueuedBatchId(null);
     setQueueError(null);
+    setCatalogQuery("");
 
     loadCatalogPackages(primaryHost.agent_id, hostPlatform)
       .then(({ catalogPlatform: platform, packages: pkgRows }) => {
@@ -214,6 +235,19 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
       cancelled = true;
     };
   }, [primaryHost, selectedPackage, catalogPlatform]);
+
+  useEffect(() => {
+    if (!matchingPackages.length) return;
+    const inTree = Boolean(folderPath && catalogTreeHasPath(tagTree, folderPath));
+    const currentCount = inTree ? packagesInFolder(matchingPackages, folderPath).length : 0;
+    if (inTree && (!catalogQuery.trim() || currentCount > 0)) return;
+    const next = catalogQuery.trim() ? firstFolderWithPackages(tagTree) : defaultCatalogFolder(tagTree);
+    if (!next || next === folderPath) return;
+    setFolderPath(next);
+    setSelectedPackageKey("");
+    setCommandOptions([]);
+    setSelectedCommandIdx("");
+  }, [tagTree, folderPath, matchingPackages, catalogQuery]);
 
   const hostSummary =
     targets.length === 1
@@ -275,6 +309,15 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
   return (
     <PortalModal
       title={targets.length > 1 ? `Queue package job (${targets.length} hosts)` : "Queue package job"}
+      description={
+        <>
+          Pick a folder, then a package, then a command. For multi-step scripts, use{" "}
+          <Link to="/injecto/install" className="text-primary hover:underline">
+            Script Maker
+          </Link>
+          .
+        </>
+      }
       size="xl"
       fill
       onClose={onClose}
@@ -315,14 +358,14 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           </div>
         )}
         <p className="text-xs text-muted-foreground">{platformHint}</p>
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          Folders come from package tags in <code className="text-primary/80">commands.json</code>, not from S3 paths.
-          Pick a folder, then a package, then a command. For multi-step scripts, use{" "}
-          <Link to="/injecto/install" className="text-primary hover:underline">
-            Script Maker
-          </Link>
-          .
-        </p>
+        {!mixedPlatforms && !loading && !catalogError && packages.length > 0 ? (
+          <SearchInput
+            value={catalogQuery}
+            onChange={setCatalogQuery}
+            placeholder="Filter folders and packages…"
+            className="w-full"
+          />
+        ) : null}
         </div>
 
         {mixedPlatforms ? (
@@ -333,6 +376,8 @@ export function PackageJobModal({ hosts, onClose, onQueued }: PackageJobModalPro
           <div className="px-4 text-xs text-red-400">Catalog error: {catalogError}</div>
         ) : !packages.length ? (
           <div className="px-4 text-xs text-muted-foreground">No packages available for this host.</div>
+        ) : !matchingPackages.length ? (
+          <div className="px-4 text-xs text-muted-foreground">No folders or packages match this filter.</div>
         ) : (
           <div className="flex flex-1 min-h-0 overflow-hidden border-y border-border">
             <aside className="w-44 shrink-0 flex flex-col border-r border-border min-h-0">
