@@ -40,6 +40,28 @@ Documented operating laws (do not reverse without a new ADR):
 
 - **DevOps / operators** — queue jobs, watch inventory, logs, and job stdout in the Operations Portal. The same people can browse a configured S3 prefix in `s3-files` (download; admins also upload/delete).
 - **On-site Windows operator** — the person at the arena PC. They are the safety mechanism for disruptive installs. They may postpone or reject. They cannot interrupt an update that has already started.
+- **Injecto Dashboard operators** — start Injecto package installs from the Injecto UI. That UI talks to Injecto control (stat). Stat forwards the install to this control plane. They do not use the Operations Portal for that path.
+
+## What it covers
+
+| Area | Scope |
+|------|--------|
+| Machines | AWS EC2 (Linux and Windows) and on-prem arena Windows PCs. Arena PCs allow outbound HTTP(S) to our domain only. |
+| Monitor | Host liveness, service inventory (app self-report, PM2, process scan), logs, CPU/memory episode history, and Injecto host facts (GPU, Bluefish, Medialook) when that software is present. CPU/memory history has no pager. |
+| Control | Install, update, and restart via jobs from the Operations Portal. On Windows the person at the machine approves, defers, or rejects disruptive work before it starts. Linux jobs skip that gate. |
+
+`Installator.exe` / `InstallatorService` installed Injecto locally on one PC. This platform is the fleet inventory and the remote job path for that install, and for other packages on the same hosts (agent itself, Augmentor Jobber, disk cleanup, host restart, log upload).
+
+## Injecto control (stat)
+
+Stat is the server behind the Injecto Dashboard: the product control path for Injecto. This repository is the fleet platform underneath.
+
+- The Injecto UI talks only to stat.
+- Host inventory and job history for AWS and arena machines live here.
+- When the Dashboard starts a remote package install, stat calls this control plane with `CONTROL_PLANE_INTEGRATION_TOKEN` (host lookup, Injecto package list, queue job, poll log). Contract: [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md).
+- Stat and this portal may use different Cognito pools, so the two logins stay separate. See [ADR-015](decisions/ADR-015-injecto-stat-separate-idp.md).
+
+DevOps who are not in the Injecto UI use the Operations Portal on this control plane directly.
 
 ## Core capabilities
 
@@ -82,12 +104,19 @@ Documented operating laws (do not reverse without a new ADR):
 
 Shipped as **control-plane / agent-service / agent-ui 2.1.3** (September 2026).
 
-- Control-plane + Operations Portal on a dedicated EC2 host (PM2).
-- `agent-service` on Linux and Windows hosts (PM2 via GitHub Actions → S3 → SSM).
-- Injecto Installator replacement is in **dual-run**: portal recipes exist; some sites still run `InstallatorService`.
+### Done
+
+- Control-plane + Operations Portal on a dedicated EC2 host (PM2). Lab: `http://vtest.tgirb.com`. Production: `https://infra.virtualott.com`.
+- `agent-service` on Linux and Windows. AWS hosts: GitHub Actions → S3 → SSM → PM2. Arena Windows PCs: operator runs `infra-agent-installer_<version>.zip` from the portal (Products → S3 Files). The bundle installs PM2, agent-service, and the approval UI; the agent then enrolls itself. The machine only calls out.
+- Enrollment is outbound: bootstrap token, then a rotating control token. Heartbeats carry inventory. Jobs are pulled by the agent. Operators queue them in the portal, or stat queues Injecto package jobs.
+- Injecto Installator replacement is in **dual-run**: portal recipes exist; some sites still run `InstallatorService`. Cutover steps: [`control-plane/docs/injecto-cutover.md`](../control-plane/docs/injecto-cutover.md).
+- `s3-files/` is a sibling Node service (default `:8091`) for operator S3 browse, including versioned Windows installer zips. Own GHA workflow **Deploy s3-files** to `/opt/s3-files` on the control-plane EC2.
+
+### Still open in the running system
+
 - Approval waiters live in agent-service RAM. An agent restart during `awaiting_user` can wedge that host (single in-flight job).
-- `state.json` is flushed whole-file every few seconds. Job history is retained with caps (`CONTROL_PLANE_JOB_RETENTION_*`).
-- `s3-files/` is a sibling Node service (default `:8091`) for operator S3 browse, including versioned Windows installer zips (Products → S3 Files, default root Agent installer). Own GHA workflow **Deploy s3-files** to `/opt/s3-files` on the control-plane EC2 — not inside the control-plane tarball. The portal WC is copied into the control-plane artifact at build time.
+- `state.json` is flushed whole-file every few seconds. Job history is retained with caps (`CONTROL_PLANE_JOB_RETENTION_*`). Unproven at the 50–200 host target.
+- Which arenas are on the agent, and how many hosts, is not recorded in this repository.
 
 ## Near-term roadmap
 
