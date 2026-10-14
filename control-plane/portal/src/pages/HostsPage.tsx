@@ -354,7 +354,28 @@ function buildDataColumns(): HostsColumnDef[] {
     columnHelper.accessor("agent_status", {
       id: "agentStatus",
       header: HOSTS_COLUMN_LABELS.agentStatus,
-      cell: (c) => <StatusBadge status={String(c.getValue())} raw className="normal-case" />,
+      cell: (c) => {
+        const status = String(c.getValue());
+        const sleep = c.row.original.sleep;
+        return (
+          <div className="flex flex-col items-start gap-0.5">
+            <StatusBadge status={status} raw className="normal-case" />
+            {status === "sleeping" && sleep?.until ? (
+              <span className="text-[10px] text-muted-foreground" title={sleep.until}>
+                until {new Date(sleep.until).toLocaleString()}
+              </span>
+            ) : null}
+            {sleep?.deferred_reason === "in_flight_job" ? (
+              <span className="text-[10px] text-amber-700 dark:text-amber-400">sleep waits for job</span>
+            ) : null}
+            {status !== "sleeping" && sleep?.status === "scheduled" && sleep.starts_at ? (
+              <span className="text-[10px] text-muted-foreground" title={sleep.starts_at}>
+                sleeps {new Date(sleep.starts_at).toLocaleString()}
+              </span>
+            ) : null}
+          </div>
+        );
+      },
     }),
 
     columnHelper.display({

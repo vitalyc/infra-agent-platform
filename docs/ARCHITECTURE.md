@@ -102,7 +102,8 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 Push:
 
 - `POST /api/v1/agents/enroll`
-- `POST /api/v1/agents/{agent_id}/heartbeat` every `CONTROL_PLANE_PUSH_MS` (default 5s) — inventory, host_facts, host_status
+- `POST /api/v1/agents/{agent_id}/heartbeat` every `CONTROL_PLANE_PUSH_MS` (default 5s) — inventory, host_facts, host_status. The response may include `sleep` (a quiet window).
+- `POST /api/v1/agents/{agent_id}/sleep-check` about every 10 minutes while that window is active — no inventory
 - Job `state` / `logs` / `progress` / `result`
 - Optional `POST .../logs/upload` when `LOG_UPLOAD_MODE=control_plane`
 
@@ -112,9 +113,13 @@ Pull (poll):
 - Separate cancel poll `CANCEL_POLL_MS` (default 2s) — not gated by the in-flight job flag
 - Artifact downloads (command bundles, installator `s3_tree` objects) with agent control token
 
-Heartbeat responses may include a rotated `control_token`. Assignments include `pending_jobs`, `deferred_jobs`, `cancelled_job_ids`, and `active_job_pids` (orphan reconciliation).
+Heartbeat responses may include a rotated `control_token` and `sleep`. Assignments include `pending_jobs`, `deferred_jobs`, `cancelled_job_ids`, and `active_job_pids` (orphan reconciliation). During an active sleep window, `pending_jobs` is empty.
 
 Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Operator install integration (packages, `POST /jobs`, job status/log): [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
+
+### Host sleep
+
+An operator schedules a one-shot UTC window per host (shared `batch_id` for a selection) from the portal Sleep page. The agent process stays up and the loopback app API stays up. From `starts_at` until `until` it stops heartbeats, job polls, log upload, PM2/process discovery, and Windows probes. It persists the window at `shared/sleep-window.json` and wakes on a local timer aligned to control-plane `server_time`. A sleep-check every 10 minutes (inside the 900s control-token TTL) can wake or extend the window; that change is visible on the next check. Entry waits if a job is `downloading`, `running`, or `awaiting_user`. After the window, queued jobs are delivered as for any host that came back. See [ADR-018](decisions/ADR-018-agent-sleep-windows.md).
 
 ## Identity
 
@@ -148,7 +153,7 @@ Service lifecycle:
 | `missing` | Absent; within `CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS` (default 90s) |
 | `dead` | Missing longer than dead timeout; later cleaned up (`CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS`, default 10 min) |
 
-Host `agent_status` is live vs dead by heartbeat freshness (same 90s default).
+Host `agent_status` is `live` vs `dead` by heartbeat freshness (same 90s default). During an acknowledged sleep window with a fresh sleep-check (two intervals, 20 minutes) it is `sleeping`, and the service snapshot is frozen. A sleep-check that stops arriving makes the host `dead`.
 
 Tags are flat key/value objects (not a tag table). Environment/product can arrive from app tags, `AGENT_TAG_*`, EC2 tags, operator PUTs — precedence is implemented in more than one place and is **not fully consistent**. See [ADR-004](decisions/ADR-004-json-state-store.md) for store shape; tag-resolver cleanup is a roadmap item.
 
@@ -227,7 +232,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 - `GET /health` on agent, control-plane, and s3-files.
 - Agent loopback debug: `/v1/debug/inventory`, `/control-plane`, `/log-upload` (GET/POST: force tick + status), `/heartbeat-payload`.
 - Control-plane debug (token): `/api/v1/debug/jobs`, `/hosts`, `/memory`.
-- Portal: Hosts / Services / Jobs / Logs / Alerts.
+- Portal: Hosts / Services / Jobs / Logs / Alerts / Sleep.
 - Metric episodes from host CPU/memory (defaults 90% / 95%, two consecutive samples). **No external notify.**
 - PM2 logs under install-root `shared/logs/`. Optional upload of agent console as a synthetic service.
 - Request log: `CONTROL_PLANE_API_LOG` (heartbeats off by default).
@@ -237,6 +242,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 | Failure | Behavior |
 |---------|----------|
 | Agent offline | Host goes `dead` after heartbeat timeout; jobs stay `queued` until the agent returns (or operator cancels). |
+| Host sleep window | Agent stays up and quiet. Portal shows `sleeping` while sleep-checks arrive. Queued jobs wait until the window ends or an operator wakes the host, then run. Control-plane down during the window: the agent keeps the local `until`. |
 | Control-plane offline | Agent retries enroll/heartbeat/job posts; local apps keep talking to the agent (must not block the host app if CP is down). |
 | Network blip mid-download | `PACKAGE_DOWNLOAD_MAX_ATTEMPTS` (default 5) with backoff. No Range/resume on zip catalog path today. |
 | Operator defer | Requeue with `retry_after`; not terminal. |

@@ -65,6 +65,26 @@ export type HostListItem = {
   alert_counts?: { open: number; last_24h: number };
   last_seen_at: string | null;
   agent_version: string | null;
+  /** Set while a sleep window is scheduled or active. Inventory is stale during `sleeping`. */
+  sleep?: HostSleep | null;
+};
+
+export type HostSleep = {
+  window_id: string;
+  batch_id: string | null;
+  status: "scheduled" | "sleeping" | string;
+  starts_at: string;
+  until: string;
+  timezone?: string | null;
+  deferred_reason?: "in_flight_job" | null;
+};
+
+export type SleepWindow = HostSleep & {
+  agent_id: string;
+  last_sleep_check_at?: string | null;
+  entered_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type HostDetail = HostListItem & {
@@ -362,6 +382,39 @@ export function fetchAuthMe() {
 
 export function fetchHosts() {
   return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
+}
+
+export function fetchSleepWindows() {
+  return apiFetch<{ windows: SleepWindow[]; server_time: string }>("/api/v1/sleep-windows");
+}
+
+export function createSleepWindows(body: {
+  agent_ids: string[];
+  starts_at: string;
+  until: string;
+  timezone?: string | null;
+}) {
+  return apiFetch<{ batch_id: string; windows: SleepWindow[] }>("/api/v1/sleep-windows", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function wakeSleepWindows(body: { window_ids?: string[]; batch_id?: string }) {
+  return apiFetch<{ windows: SleepWindow[] }>("/api/v1/sleep-windows/wake", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function extendSleepWindows(body: { window_ids?: string[]; batch_id?: string; until: string }) {
+  return apiFetch<{ windows: SleepWindow[] }>("/api/v1/sleep-windows/extend", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 export function fetchHostDetail(agentId: string) {

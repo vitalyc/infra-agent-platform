@@ -78,7 +78,8 @@ DevOps who are not in the Injecto UI use the Operations Portal on this control p
 | Host CPU/memory episode Alerts page | Implemented (no notifiers) |
 | Operator S3 file browser (`s3-files`) | Implemented (list/download; admin upload/delete) |
 | Durable approval state (survives agent restart) | Not implemented (RAM-only) |
-| Staging vs execute / blackout windows | Not implemented |
+| Host sleep windows (quiet until a clock time; process stays up) | Implemented |
+| Staging vs execute / job blackout (keep heartbeat, hold jobs only) | Not implemented |
 | Immutable versioned artifact keys | Not implemented (overwrite-in-place exists) |
 
 ## Constraints
@@ -129,7 +130,7 @@ Ordered from the July 2026 improvement plan, minus items already shipped (defer-
 5. SQLite (or equivalent) instead of whole-file JSON at 50–200 hosts.
 6. Stream + Range/resume + digest verify on the `s3_tree` driver path.
 7. Immutable versioned artifact keys.
-8. Split staging from execution; then blackout windows (schedule lives on control-plane — calendar source still unknown).
+8. Split staging from execution; then job blackout windows that keep heartbeat (calendar source still unknown). Host sleep — quiet the agent on a one-shot clock, process stays up — is implemented ([ADR-018](decisions/ADR-018-agent-sleep-windows.md)).
 9. Merge `package_command` / `injecto_recipe` into one `steps[]` runner before more job-type features.
 10. Mechanical cuts (unused alerting plumbing, product-plugin demo, inconsistent tag resolvers) once the install path is trustworthy.
 

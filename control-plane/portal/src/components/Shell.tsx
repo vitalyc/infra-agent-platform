@@ -3,6 +3,7 @@ import { NavLink, Outlet } from "react-router-dom";
 import {
   Bell,
   ChevronDown,
+  Moon,
   CircleUser,
   FileText,
   Layers,
@@ -229,6 +230,7 @@ export function Shell({ session, hostViews, serviceViews, products, onLogout }: 
                 )}
               </div>
               <NavItem to="/alerts" icon={Bell} label="Alerts" collapsed={collapsed} />
+              <NavItem to="/sleep" icon={Moon} label="Sleep" collapsed={collapsed} />
               <NavItem to="/logs" icon={FileText} label="Logs" collapsed={collapsed} />
               <NavItem to="/jobs" icon={Terminal} label="Jobs" collapsed={collapsed} />
               <NavItem to="/injecto/install" icon={Layers} label="Script Maker" collapsed={collapsed} />

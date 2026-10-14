@@ -21,6 +21,7 @@ const hostMetrics = require("./hostMetrics");
 const { resolveCognitoPools, resolveSafeConfig } = require("./serviceMeta");
 const { resolveDiscoveryForInstance, alignDiscoveryTags, ensureAppRegisterProvenance } = require("./discoveryMeta");
 const config = require("./config");
+const sleepControl = require("./sleepControl");
 
 function applyAppInventoryAndDropPm2Aliases(store, payload, opts = {}) {
   const stamped = ensureAppRegisterProvenance(payload, opts);
@@ -291,6 +292,14 @@ async function main() {
   const agentId = resolvedAgentId;
   let packageJobInFlight = false;
   let currentJobId = null;
+  let quietMode = false;
+  let sleepDeferred = false;
+  let sleepState = null;
+  let wakeTimer = null;
+  let sleepStartTimer = null;
+  let sleepCheckTimer = null;
+  let wakeJitterTimer = null;
+  const sleepFile = sleepControl.resolveSleepFile(config.PACKAGE_COMMAND_JOB_WORK_DIR);
   const cancelSignal = new CancelSignal();
   let lastPackageJobIdleLogMs = 0;
   const SUPPORTED_ASSIGNMENT_TYPES = new Set([
@@ -357,7 +366,7 @@ async function main() {
   }
 
   async function pollAgentJobsTick() {
-    if (!controlPlaneBaseUrl || packageJobInFlight) return;
+    if (!controlPlaneBaseUrl || quietMode || packageJobInFlight) return;
     packageJobInFlight = true;
     try {
       await ensureEnrolled();
@@ -495,6 +504,7 @@ async function main() {
       if (currentJobId) cancelSignal.clear(currentJobId);
       currentJobId = null;
       packageJobInFlight = false;
+      if (sleepState && !quietMode) tryEnterQuiet();
     }
   }
 
@@ -620,14 +630,21 @@ async function main() {
       console.error("[log-upload] tick failed:", err && err.message ? err.message : err);
     }
   }
-  if (logUploader.enabled()) {
+  function startLogUploadLoop() {
+    if (!logUploader.enabled() || quietMode || logUploadTimer) return;
     // eslint-disable-next-line no-console
     console.log(`[log-upload] started: first tick now, then every ${logIntervalMs}ms`);
     logUploadTimer = setInterval(() => {
+      if (quietMode) return;
       runLogUploadTick().catch(() => {});
     }, logIntervalMs);
     runLogUploadTick().catch(() => {});
-  } else {
+  }
+  function stopLogUploadLoop() {
+    if (logUploadTimer) clearInterval(logUploadTimer);
+    logUploadTimer = null;
+  }
+  if (!logUploader.enabled()) {
     // eslint-disable-next-line no-console
     console.warn("[log-upload] disabled (set LOG_UPLOAD_S3_BUCKET to enable S3 uploads)");
   }
@@ -737,12 +754,19 @@ async function main() {
 
   let pushInFlight = false;
   async function pushInventoryTick() {
-    if (!controlPlaneBaseUrl) return;
+    if (!controlPlaneBaseUrl || quietMode) return;
     if (pushInFlight) return;
     pushInFlight = true;
     try {
       await ensureEnrolled();
       const payload = await buildHeartbeatPayload();
+      if (sleepDeferred && sleepState) {
+        payload.sleep_ack = {
+          window_id: sleepState.window_id,
+          phase: "deferred",
+          reason: "in_flight_job",
+        };
+      }
       lastHeartbeatPayload = payload;
 
       const hbResp = await requestJson(
@@ -755,6 +779,7 @@ async function main() {
       if (hbResp && hbResp.control_token) {
         controlToken = hbResp.control_token;
       }
+      applyHeartbeatSleep(hbResp);
       lastPushStatus.last_push_at = new Date().toISOString();
       lastPushStatus.last_error = null;
     } catch (e) {
@@ -1148,6 +1173,231 @@ async function main() {
     }
   });
 
+  function clearSleepTimers() {
+    if (wakeTimer) clearTimeout(wakeTimer);
+    if (sleepStartTimer) clearTimeout(sleepStartTimer);
+    if (sleepCheckTimer) clearInterval(sleepCheckTimer);
+    wakeTimer = null;
+    sleepStartTimer = null;
+    sleepCheckTimer = null;
+  }
+
+  function clearSleepState() {
+    clearSleepTimers();
+    sleepState = null;
+    sleepDeferred = false;
+    try {
+      sleepControl.clearWindow(sleepFile);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[sleep] failed to clear local window:", err && err.message ? err.message : err);
+    }
+  }
+
+  function rememberSleep(next) {
+    sleepState = next;
+    try {
+      sleepControl.saveWindow(sleepFile, next);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[sleep] failed to persist window:", err && err.message ? err.message : err);
+    }
+  }
+
+  function stopDiscoveryLoops() {
+    processDiscovery.stop();
+    pm2Discovery.stop();
+    stopLogUploadLoop();
+  }
+
+  function resumeActivity() {
+    if (quietMode) return;
+    processDiscovery.stop();
+    pm2Discovery.stop();
+    processDiscovery.start();
+    pm2Discovery.start();
+    startLogUploadLoop();
+    pushInventoryTick().catch(() => {});
+    pollAgentJobsTick().catch(() => {});
+  }
+
+  function leaveQuiet(reason) {
+    const wasQuiet = quietMode;
+    quietMode = false;
+    if (wakeJitterTimer) clearTimeout(wakeJitterTimer);
+    wakeJitterTimer = null;
+    clearSleepState();
+    // eslint-disable-next-line no-console
+    console.log(`[sleep] resume reason=${reason}`);
+    if (!wasQuiet) return;
+    const jitter = reason === "until" || reason === "server" ? sleepControl.wakeJitterMs() : 0;
+    wakeJitterTimer = setTimeout(() => {
+      wakeJitterTimer = null;
+      resumeActivity();
+    }, jitter);
+  }
+
+  function armWakeTimer() {
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeTimer = null;
+    if (!sleepState) return;
+    const fireAt = sleepControl.localDeadlineMs(sleepState.until, sleepState.skew_ms);
+    if (!Number.isFinite(fireAt)) return;
+    const delay = Math.max(0, fireAt - Date.now());
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null;
+      onLocalWake().catch((err) => {
+        // eslint-disable-next-line no-console
+        console.error("[sleep] local wake failed:", err && err.message ? err.message : err);
+        if (quietMode) leaveQuiet("until");
+      });
+    }, delay);
+  }
+
+  function armStartTimer(fireAt) {
+    if (sleepStartTimer) clearTimeout(sleepStartTimer);
+    const delay = Math.max(0, fireAt - Date.now());
+    sleepStartTimer = setTimeout(() => {
+      sleepStartTimer = null;
+      tryEnterQuiet();
+    }, delay);
+  }
+
+  function ensureSleepCheckTimer() {
+    if (sleepCheckTimer) return;
+    sleepCheckTimer = setInterval(() => {
+      postSleepCheck("check")
+        .then((result) => {
+          if (result === "wake" && quietMode) leaveQuiet("server");
+        })
+        .catch(() => {});
+    }, sleepControl.SLEEP_CHECK_MS);
+  }
+
+  async function postSleepCheck(phase, retried) {
+    if (!controlPlaneBaseUrl || !sleepState) return "skip";
+    try {
+      await ensureEnrolled();
+      const body = await requestJson(
+        "POST",
+        `${controlPlaneBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/sleep-check`,
+        controlToken,
+        { window_id: sleepState.window_id, phase },
+        controlPlaneTimeoutMs,
+      );
+      if (body && body.control_token) controlToken = body.control_token;
+      const interpreted = sleepControl.interpretSleepCheck(body);
+      if (interpreted.kind === "sleep" && interpreted.directive) {
+        const next = sleepControl.withSkew(interpreted.directive, interpreted.serverTime);
+        if (next) {
+          rememberSleep(next);
+          if (quietMode) armWakeTimer();
+        }
+        return "sleep";
+      }
+      if (interpreted.kind === "wake") return "wake";
+      return "keep";
+    } catch (e) {
+      const statusCode = e && e.statusCode ? Number(e.statusCode) : 0;
+      if (statusCode === 401 && !retried) {
+        controlToken = null;
+        lastPushStatus.enrolled = false;
+        return postSleepCheck(phase, true);
+      }
+      // eslint-disable-next-line no-console
+      console.warn(
+        "[sleep] check failed; keeping the local window:",
+        e && e.message ? e.message : e,
+      );
+      return "unreachable";
+    }
+  }
+
+  async function onLocalWake() {
+    const result = await postSleepCheck("check");
+    if (result === "sleep") return;
+    if (quietMode) leaveQuiet(result === "unreachable" ? "until" : "server");
+  }
+
+  function enterQuiet() {
+    if (quietMode || !sleepState) return;
+    quietMode = true;
+    sleepDeferred = false;
+    if (sleepStartTimer) clearTimeout(sleepStartTimer);
+    sleepStartTimer = null;
+    stopDiscoveryLoops();
+    // eslint-disable-next-line no-console
+    console.log(`[sleep] quiet until ${sleepState.until} window=${sleepState.window_id}`);
+    armWakeTimer();
+    ensureSleepCheckTimer();
+    postSleepCheck("enter")
+      .then((result) => {
+        if (result === "wake") leaveQuiet("server");
+      })
+      .catch(() => {});
+  }
+
+  function tryEnterQuiet() {
+    if (!sleepState || quietMode) return;
+    const startAt = sleepControl.localDeadlineMs(sleepState.starts_at, sleepState.skew_ms);
+    const untilAt = sleepControl.localDeadlineMs(sleepState.until, sleepState.skew_ms);
+    if (!Number.isFinite(untilAt) || untilAt <= Date.now()) {
+      clearSleepState();
+      return;
+    }
+    if (!Number.isFinite(startAt) || startAt > Date.now()) {
+      if (Number.isFinite(startAt)) armStartTimer(startAt);
+      return;
+    }
+    if (packageJobInFlight) {
+      sleepDeferred = true;
+      return;
+    }
+    enterQuiet();
+  }
+
+  function applyHeartbeatSleep(hbResp) {
+    if (!hbResp || !Object.prototype.hasOwnProperty.call(hbResp, "sleep")) return;
+    if (!hbResp.sleep) {
+      if (quietMode) leaveQuiet("server");
+      else if (sleepState) clearSleepState();
+      return;
+    }
+    const next = sleepControl.withSkew(hbResp.sleep, hbResp.server_time);
+    if (!next) return;
+    const unchanged = Boolean(
+      sleepState &&
+        sleepState.window_id === next.window_id &&
+        sleepState.starts_at === next.starts_at &&
+        sleepState.until === next.until,
+    );
+    rememberSleep(next);
+    if (quietMode) {
+      armWakeTimer();
+      return;
+    }
+    const startAt = sleepControl.localDeadlineMs(next.starts_at, next.skew_ms);
+    if (Number.isFinite(startAt) && startAt <= Date.now()) {
+      tryEnterQuiet();
+      return;
+    }
+    if (!unchanged || !sleepStartTimer) {
+      if (Number.isFinite(startAt)) armStartTimer(startAt);
+    }
+  }
+
+  const savedSleep = sleepControl.loadWindow(sleepFile);
+  const savedUntilAt = savedSleep ? sleepControl.localDeadlineMs(savedSleep.until, savedSleep.skew_ms) : NaN;
+  const savedStartAt = savedSleep ? sleepControl.localDeadlineMs(savedSleep.starts_at, savedSleep.skew_ms) : NaN;
+  if (savedSleep && Number.isFinite(savedUntilAt) && savedUntilAt > Date.now() && Number.isFinite(savedStartAt) && savedStartAt <= Date.now()) {
+    sleepState = savedSleep;
+    quietMode = true;
+  } else if (savedSleep && Number.isFinite(savedUntilAt) && savedUntilAt > Date.now()) {
+    sleepState = savedSleep;
+  } else if (savedSleep) {
+    clearSleepState();
+  }
+
   // Clean up periodically to avoid stale entries.
   const cleanupMs = config.INVENTORY_CLEANUP_MS;
   const cleanupTimer = setInterval(() => store.cleanupExpired(Date.now()), cleanupMs);
@@ -1167,11 +1417,25 @@ async function main() {
       pollCancelSignalTick().catch(() => {});
     }, config.CANCEL_POLL_MS);
   }
-  processDiscovery.start();
-  pm2Discovery.start();
   serviceConfigStore.reload().catch(() => {});
-  // initial push attempt
-  pushInventoryTick().catch(() => {});
+  if (quietMode) {
+    // Restart during a window must not resume probes, log upload, or a full heartbeat.
+    // eslint-disable-next-line no-console
+    console.log(`[sleep] resumed quiet until ${sleepState.until} window=${sleepState.window_id}`);
+    armWakeTimer();
+    ensureSleepCheckTimer();
+    postSleepCheck("enter")
+      .then((result) => {
+        if (result === "wake") leaveQuiet("server");
+      })
+      .catch(() => {});
+  } else {
+    processDiscovery.start();
+    pm2Discovery.start();
+    startLogUploadLoop();
+    pushInventoryTick().catch(() => {});
+    if (sleepState) tryEnterQuiet();
+  }
 
   server.listen(port, host, () => {
     // eslint-disable-next-line no-console
@@ -1203,10 +1467,12 @@ async function main() {
     clearInterval(pushTimer);
     if (packageJobTimer) clearInterval(packageJobTimer);
     if (cancelPollTimer) clearInterval(cancelPollTimer);
+    clearSleepTimers();
+    if (wakeJitterTimer) clearTimeout(wakeJitterTimer);
     processDiscovery.stop();
     pm2Discovery.stop();
     if (logUploadTimer) clearInterval(logUploadTimer);
-    if (logUploader.enabled()) {
+    if (logUploader.enabled() && !quietMode) {
       try {
         const outcome = await logUploadGate.flush();
         // eslint-disable-next-line no-console

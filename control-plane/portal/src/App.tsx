@@ -18,6 +18,7 @@ import { JobsPage } from "./pages/JobsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ProductPage } from "./pages/ProductPage";
 import { ServicesPage } from "./pages/ServicesPage";
+import { SleepPage } from "./pages/SleepPage";
 
 const LAST_HOSTS_VIEW_KEY = "portal.lastHostsViewId";
 const LAST_SERVICES_VIEW_KEY = "portal.lastServicesViewId";
@@ -86,6 +87,7 @@ export default function App() {
         <Route path="logs" element={<LogsPage />} />
         <Route path="jobs" element={<JobsPage />} />
         <Route path="alerts" element={<AlertsPage />} />
+        <Route path="sleep" element={<SleepPage />} />
         <Route path="agent-install" element={<Navigate to="/products/s3-files" replace />} />
         <Route path="injecto/install" element={<InjectoInstallPage />} />
         <Route path="products/:productId" element={<ProductRoute products={products} scope={session.scope} />} />
