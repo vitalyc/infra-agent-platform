@@ -103,7 +103,7 @@ DevOps who are not in the Injecto UI use the Operations Portal on this control p
 
 ## Current state
 
-Shipped as **control-plane / agent-service / agent-ui 2.1.3** (September 2026).
+Shipped as **control-plane / agent-ui 2.1.3** and **agent-service 2.1.4** (October 2026). Hosts report `agent_version` from the agent package.
 
 ### Done
 

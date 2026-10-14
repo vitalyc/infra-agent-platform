@@ -50,7 +50,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`, `control-plane-url`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
-There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: **2.1.3** (`s3-files` is **0.1.0**).
+There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.4** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
 
 ### Control-plane
 
