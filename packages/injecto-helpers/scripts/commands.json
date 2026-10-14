@@ -2,6 +2,9 @@
   "schema_version": 1,
   "package_key": "injecto-helpers",
   "package_version": "2.0.0",
+  "display_name": "Injecto helpers",
+  "description": "Rename or smoke-test the Injecto install folder on Windows.",
+  "tags": ["injecto"],
   "commands": [
     {
       "command_ref": "injecto-helpers/rename-current",

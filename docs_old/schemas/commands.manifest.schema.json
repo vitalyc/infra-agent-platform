@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infra-agent-platform.local/schemas/commands.manifest.schema.json",
+  "title": "Package command manifest (commands.json)",
+  "description": "Optional root file inside a command package. When present, the control plane and agent use it as the source of truth for runnable commands instead of scanning the archive.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "package_key", "commands"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Increment when breaking the manifest shape."
+    },
+    "package_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+      "description": "Stable key for the package (zip stem or folder name), e.g. cudasnik."
+    },
+    "package_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Semantic or opaque version string; must match the catalog entry this manifest ships with."
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command_ref", "entry_relative"],
+        "properties": {
+          "command_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+            "description": "API-safe id: package_key + '/' + logical name, e.g. simple/restart or cudasnik/update_1.3.6.8"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional operator-facing label; defaults to command_ref."
+          },
+          "approval_title": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional title shown in agent-ui when user approval is required; defaults to display_name or command_ref."
+          },
+          "approval_description": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Optional longer description shown in agent-ui approval prompt."
+          },
+          "entry_relative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*\\.\\./)[^\\x00]+$",
+            "description": "Path to the executable inside the package root, using forward slashes, e.g. restart.bat or tools/update_1.3.6.8.exe"
+          },
+          "disruptive": {
+            "type": "boolean",
+            "default": true,
+            "description": "If true, Windows agents should apply user-approval policy before materialization/run."
+          }
+        }
+      }
+    }
+  }
+}

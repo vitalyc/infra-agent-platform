@@ -25,6 +25,27 @@
       "maxLength": 128,
       "description": "Semantic or opaque version string; must match the catalog entry this manifest ships with."
     },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Optional operator-facing package title; defaults to package_key."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2048,
+      "description": "Optional 1–2 sentence summary shown on the package card in the portal."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Virtual folder paths. A package may appear in several folders. Nested tags use '/' (e.g. jobber/utils). Not S3 paths. Invalid entries are dropped at parse time.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 192,
+        "pattern": "^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*){0,2}$"
+      }
+    },
     "commands": {
       "type": "array",
       "minItems": 1,

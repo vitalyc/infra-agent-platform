@@ -101,7 +101,7 @@ function applyHostFilters(
     if (statusFilter !== "all" && health !== statusFilter) return false;
 
     if (q) {
-      const hay = `${h.display_hostname || ""} ${h.agent_id}`.toLowerCase();
+      const hay = `${h.display_hostname || ""} ${h.agent_id} ${h.internal_ip || ""} ${h.public_ip || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
 
@@ -115,7 +115,10 @@ function applyHostFilters(
 
 
 
-function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
+// Mixed accessor/display columns cannot share a precise TValue; ColumnDef is invariant in that parameter.
+type HostsColumnDef = ColumnDef<HostListItem, any>;
+
+function buildDataColumns(): HostsColumnDef[] {
 
   return [
 
@@ -330,6 +333,18 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
 
     }),
 
+    columnHelper.accessor("public_ip", {
+      id: "publicIp",
+      header: HOSTS_COLUMN_LABELS.publicIp,
+      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
+    }),
+
+    columnHelper.accessor("internal_ip", {
+      id: "internalIp",
+      header: HOSTS_COLUMN_LABELS.internalIp,
+      cell: (c) => <span className="font-mono text-xs text-muted-foreground">{c.getValue() || "—"}</span>,
+    }),
+
     columnHelper.accessor("commands_platform", {
       id: "platform",
       header: HOSTS_COLUMN_LABELS.platform,
@@ -339,7 +354,28 @@ function buildDataColumns(): ColumnDef<HostListItem, unknown>[] {
     columnHelper.accessor("agent_status", {
       id: "agentStatus",
       header: HOSTS_COLUMN_LABELS.agentStatus,
-      cell: (c) => <StatusBadge status={String(c.getValue())} raw className="normal-case" />,
+      cell: (c) => {
+        const status = String(c.getValue());
+        const sleep = c.row.original.sleep;
+        return (
+          <div className="flex flex-col items-start gap-0.5">
+            <StatusBadge status={status} raw className="normal-case" />
+            {status === "sleeping" && sleep?.until ? (
+              <span className="text-[10px] text-muted-foreground" title={sleep.until}>
+                until {new Date(sleep.until).toLocaleString()}
+              </span>
+            ) : null}
+            {sleep?.deferred_reason === "in_flight_job" ? (
+              <span className="text-[10px] text-amber-700 dark:text-amber-400">sleep waits for job</span>
+            ) : null}
+            {status !== "sleeping" && sleep?.status === "scheduled" && sleep.starts_at ? (
+              <span className="text-[10px] text-muted-foreground" title={sleep.starts_at}>
+                sleeps {new Date(sleep.starts_at).toLocaleString()}
+              </span>
+            ) : null}
+          </div>
+        );
+      },
     }),
 
     columnHelper.display({
@@ -1384,7 +1420,9 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
           hosts={packageJobHosts}
           onClose={() => setPackageJobHosts(null)}
           onQueued={(agentIds, jobId) => {
-            setFocusJob({ agentId: agentIds[0], jobId });
+            if (agentIds.length === 1) {
+              setFocusJob({ agentId: agentIds[0], jobId });
+            }
             setExpandedIds((prev) => {
               const next = new Set(prev);
               for (const id of agentIds) next.add(id);

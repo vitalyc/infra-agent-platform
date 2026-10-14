@@ -9,7 +9,7 @@ set "COMMANDS_DIR=%~dp0..\commands"
 set "S3_URI=s3://infra-agent-platform-packages/commands/"
 
 echo Upload all command packages
-echo   Local:  %COMMANDS_DIR%\*.zip
+echo   Local:  %COMMANDS_DIR%\*.zip and %COMMANDS_DIR%\win\*.zip %COMMANDS_DIR%\AL2023\*.zip
 echo   Remote: %S3_URI%
 echo.
 
@@ -40,6 +40,25 @@ for %%F in ("%COMMANDS_DIR%\*.zip") do (
       echo [OK]  %%~nxF
     )
     echo.
+  )
+)
+
+for %%P in (win AL2023) do (
+  if exist "%COMMANDS_DIR%\%%P\" (
+    for %%F in ("%COMMANDS_DIR%\%%P\*.zip") do (
+      if exist "%%~fF" (
+        set /a COUNT+=1
+        echo ==^> aws s3 cp "%%P/%%~nxF" %S3_URI%%%P/
+        aws s3 cp "%%~fF" "%S3_URI%%%P/%%~nxF"
+        if errorlevel 1 (
+          echo [ERR] Failed uploading %%P/%%~nxF
+          set /a FAILED+=1
+        ) else (
+          echo [OK]  %%P/%%~nxF
+        )
+        echo.
+      )
+    )
   )
 )
 

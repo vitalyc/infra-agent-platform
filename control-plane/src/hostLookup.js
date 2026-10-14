@@ -1,5 +1,6 @@
 const portalModel = require("./portalModel");
 const { macKey } = require("./macAddress");
+const { parseIpv4 } = require("./ipv4");
 
 function trimQuery(value) {
   const s = String(value == null ? "" : value).trim();
@@ -11,13 +12,17 @@ function parseLookupQuery(query) {
   const hostname = trimQuery(q.hostname);
   const ec2Raw = trimQuery(q.ec2_instance_id);
   const macRaw = trimQuery(q.mac);
+  const ipRaw = trimQuery(q.ip);
   const hostType = trimQuery(q.host_type) ? String(trimQuery(q.host_type)).toLowerCase() : null;
 
-  if (!hostname && !ec2Raw && !macRaw) {
+  if (!hostname && !ec2Raw && !macRaw && !ipRaw) {
     return { ok: false, error: "lookup_query_required" };
   }
   if (macRaw && !macKey(macRaw)) {
     return { ok: false, error: "invalid_mac" };
+  }
+  if (ipRaw && !parseIpv4(ipRaw)) {
+    return { ok: false, error: "invalid_ip" };
   }
   if (hostType && hostType !== "injecto" && hostType !== "general") {
     return { ok: false, error: "unknown_host_type" };
@@ -28,6 +33,7 @@ function parseLookupQuery(query) {
     hostname,
     ec2_instance_id: ec2Raw,
     mac: macRaw ? macKey(macRaw) : null,
+    ip: ipRaw ? parseIpv4(ipRaw) : null,
     host_type: hostType,
   };
 }
@@ -116,6 +122,14 @@ function lookupHosts(records, query, opts) {
       if (macs.some((m) => macKey(m) === parsed.mac)) {
         score += 80;
         matchedOn.push("mac");
+      }
+    }
+
+    if (parsed.ip) {
+      const ips = portalModel.hostIpList(rec);
+      if (ips.includes(parsed.ip)) {
+        score += 70;
+        matchedOn.push("ip");
       }
     }
 

@@ -1,6 +1,6 @@
 # Injecto Installator cutover runbook
 
-Local ops for replacing Installator.exe + InstallatorService. Platform context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Metrics client: [`agent-service/docs/injecto-live-metrics.md`](../../agent-service/docs/injecto-live-metrics.md). Helper package: [`packages/injecto-helpers/README.md`](../../packages/injecto-helpers/README.md).
+Local ops for replacing Installator.exe + InstallatorService. Platform context: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Metrics client: [`agent-service/docs/injecto-live-metrics.md`](../../agent-service/docs/injecto-live-metrics.md). Helper package: [`packages/injecto-helpers/README.md`](../../packages/injecto-helpers/README.md). Injecto control (stat) HTTP (Bearer token; lookup, list Injecto zips, queue `package_command`, poll job log): [`stat-integration-api.md`](stat-integration-api.md). Sample standing in for stat: [`samples/stat-integration-sample.html`](samples/stat-integration-sample.html).
 
 ## Components
 
@@ -48,7 +48,7 @@ Download/Install in the portal recipe builder lists folders under `versions/` an
 |-------------------|----------|
 | Machine Name (descriptive) | Operator tag / comments (future); not auto-collected |
 | BB Name / hostname | `host_facts.hostname` / `display_hostname` |
-| IP | `host_facts.network.primary_ip` |
+| IP | `host_facts.network.primary_ip` / `network.ec2.{private,public}_ipv4`; portal also shows derived `internal_ip` / `public_ip` |
 | Freq / FPS | App heartbeat counters |
 | Injecto / MediaLook / Plugin / BF / NVIDIA | `host_facts.injecto.*` |
 

@@ -9,7 +9,8 @@ Local notes for this service. Current system: [`docs/ARCHITECTURE.md`](../../doc
 - Store: in-memory + `CONTROL_PLANE_STATE_FILE` JSON flush. See [`data-model.md`](data-model.md).
 - Portal: Vite app built to `public/portal/`
 - Agent HTTP contract: [`agent-api.md`](agent-api.md)
-- Operator integration (packages, install job, status/log, host lookup): [`operator-integration-api.md`](operator-integration-api.md)
+- Stat integration (packages, install job, status/log, host lookup): [`stat-integration-api.md`](stat-integration-api.md)
+- Stat integration HTML sample (Bearer → `http://vtest.tgirb.com`): [`samples/stat-integration-sample.html`](samples/stat-integration-sample.html)
 - Ops: [`ops-checklist.md`](ops-checklist.md)
 
 ## This process owns

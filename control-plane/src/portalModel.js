@@ -1,7 +1,9 @@
 const path = require("path");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
+const sleepWindows = require("./sleepWindows");
 const metricEpisodes = require("./metricEpisodes");
 const { uniqueMacs } = require("./macAddress");
+const { classifyHostIpv4s, hostIpv4Candidates } = require("./ipv4");
 
 function displayHostname(hostFacts) {
   const hf = hostFacts && typeof hostFacts === "object" ? hostFacts : {};
@@ -54,21 +56,32 @@ function serviceCounts(services) {
   return counts;
 }
 
-function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now()) {
+function sleepOf(opts) {
+  return opts && opts.sleepWindow ? opts.sleepWindow : null;
+}
+
+function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now(), sleepWindow = null) {
+  const override = sleepWindows.connectivityOverride(sleepWindow, nowMs);
+  if (override) return override;
   const lastSeenMs = rec.last_seen_at ? Date.parse(rec.last_seen_at) : NaN;
   const fresh = Number.isFinite(lastSeenMs) ? nowMs - lastSeenMs < deadTimeoutMs : false;
   return fresh ? "live" : "dead";
 }
 
-function effectiveServiceStatus(rec, service, deadTimeoutMs, nowMs = Date.now()) {
+function effectiveServiceStatus(rec, service, deadTimeoutMs, nowMs = Date.now(), sleepWindow = null) {
   const s = service || {};
   const stored = String(s.status || "unknown").toLowerCase();
+
+  // Inventory is frozen for the window: missing heartbeats must not age services to dead.
+  if (sleepWindows.connectivityOverride(sleepWindow, nowMs) === "sleeping") {
+    return { status: stored, missing_since_at: s.missing_since_at || null };
+  }
 
   if (stored === "missing" || stored === "dead") {
     return { status: stored, missing_since_at: s.missing_since_at || null };
   }
 
-  if (agentConnectivityStatus(rec, deadTimeoutMs, nowMs) === "live") {
+  if (agentConnectivityStatus(rec, deadTimeoutMs, nowMs, sleepWindow) === "live") {
     return { status: stored, missing_since_at: s.missing_since_at || null };
   }
 
@@ -185,7 +198,7 @@ function hostProducts(rec, opts) {
   const products = new Set();
 
   for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
-    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs, sleepOf(opts));
     if (effective.status === "dead") continue;
     const product = serviceOwnProduct(s);
     if (product) products.add(product);
@@ -209,7 +222,7 @@ function hostEnvironments(rec, opts) {
   const environments = new Set();
 
   for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
-    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs, sleepOf(opts));
     if (effective.status === "dead") continue;
     const env = serviceOwnEnvironment(s);
     if (env) environments.add(env);
@@ -246,6 +259,27 @@ function hostMacs(hostFacts) {
   return uniqueMacs(raw);
 }
 
+function hostNetworkInput(rec) {
+  const hf = rec && rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
+  const network = hf.network && typeof hf.network === "object" ? hf.network : {};
+  return {
+    interfaces: network.interfaces,
+    primary_ip: network.primary_ip,
+    internal_ip: network.internal_ip,
+    public_ip: network.public_ip,
+    ec2: network.ec2,
+    observed_client_ip: rec && rec.observed_client_ip,
+  };
+}
+
+function hostIps(rec) {
+  return classifyHostIpv4s(hostNetworkInput(rec));
+}
+
+function hostIpList(rec) {
+  return hostIpv4Candidates(hostNetworkInput(rec));
+}
+
 function injectoSummaryFromFacts(hf) {
   const injecto = hf.injecto && typeof hf.injecto === "object" ? hf.injecto : null;
   const nvidia = injecto && Array.isArray(injecto.nvidia_gpus) ? injecto.nvidia_gpus : [];
@@ -268,20 +302,25 @@ function injectoSummaryFromFacts(hf) {
 function buildHostListItem(rec, opts) {
   const deadTimeoutMs = opts && opts.deadTimeoutMs ? opts.deadTimeoutMs : 90 * 1000;
   const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
+  const sleepWindow = sleepOf(opts);
   const hf = rec.host_facts && typeof rec.host_facts === "object" ? rec.host_facts : {};
   const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
-  const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs));
+  const effectiveServices = services.map((s) => effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs, sleepWindow));
   const { injecto: injectoSummary, nvidia } = injectoSummaryFromFacts(hf);
   const network = hf.network && typeof hf.network === "object" ? hf.network : {};
   const ec2 = network.ec2 && typeof network.ec2 === "object" ? network.ec2 : {};
   const ec2InstanceId = typeof ec2.instance_id === "string" && ec2.instance_id.trim() ? ec2.instance_id.trim() : null;
+  const ips = hostIps(rec);
 
   return {
     agent_id: rec.agent_id,
     display_hostname: displayHostname(hf),
     ec2_instance_id: ec2InstanceId,
     macs: hostMacs(hf),
-    agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs),
+    internal_ip: ips.internal_ip,
+    public_ip: ips.public_ip,
+    agent_status: agentConnectivityStatus(rec, deadTimeoutMs, nowMs, sleepWindow),
+    sleep: sleepWindows.hostSleepView(sleepWindow, nowMs),
     os_family: hf.os_family || null,
     commands_platform: commandsPlatform.platformFromHostFacts(hf),
     tags: effectiveHostTags(rec),
@@ -333,7 +372,7 @@ function buildServiceListItem(rec, service, opts) {
   const hostTags = effectiveHostTags(rec);
   const tags = s.tags && typeof s.tags === "object" ? s.tags : {};
   const pm = s.process_metrics && typeof s.process_metrics === "object" ? s.process_metrics : null;
-  const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+  const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs, sleepOf(opts));
   const sharedFromHost =
     opts && opts.sharedPidSet instanceof Set && s.pid != null
       ? opts.sharedPidSet.has(Number(s.pid))
@@ -375,7 +414,7 @@ function sharedPidSetForHost(rec, opts) {
   const nowMs = opts && opts.nowMs ? opts.nowMs : Date.now();
   const counts = new Map();
   for (const s of Array.isArray(rec.service_instances) ? rec.service_instances : []) {
-    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs);
+    const effective = effectiveServiceStatus(rec, s, deadTimeoutMs, nowMs, sleepOf(opts));
     if (effective.status === "dead") continue;
     const pid = s.pid != null ? Number(s.pid) : NaN;
     if (!Number.isFinite(pid) || pid <= 0) continue;
@@ -408,4 +447,6 @@ module.exports = {
   hostEnvironments,
   deriveHostType,
   hostMacs,
+  hostIps,
+  hostIpList,
 };

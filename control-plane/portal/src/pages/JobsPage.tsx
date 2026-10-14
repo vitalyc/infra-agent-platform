@@ -96,7 +96,7 @@ export function JobsPage() {
       if (filterStatus !== "all" && j.status !== filterStatus) return false;
       if (filterHost !== "all" && !(j.target_agent_ids || []).includes(filterHost)) return false;
       if (!q) return true;
-      const hay = [j.job_id, j.command_ref, j.package_key, jobPrimaryHost(j), ...(j.target_agent_ids || [])]
+      const hay = [j.job_id, j.batch_id, j.command_ref, j.package_key, jobPrimaryHost(j), ...(j.target_agent_ids || [])]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
@@ -211,6 +211,12 @@ export function JobsPage() {
                   </div>
                   <div className="pl-3.5 text-[10px] font-mono text-muted-foreground/50 flex gap-1.5 flex-wrap">
                     <span>{job.job_id}</span>
+                    {job.batch_id ? (
+                      <>
+                        <span>·</span>
+                        <span className="text-white/35">{job.batch_id}</span>
+                      </>
+                    ) : null}
                     <span>·</span>
                     <span className={jobStatusTextClass(job.status)}>{job.status}</span>
                     {job.stale ? <span className="text-amber-400/80">· stale</span> : null}
@@ -289,8 +295,13 @@ export function JobsPage() {
                 ) : null}
                 <div className="text-xs font-mono text-white/50 space-y-1">
                   <div>
-                    <span className="text-white/30">Hosts</span> {(panelJob.target_agent_ids || []).join(", ") || "—"}
+                    <span className="text-white/30">Host</span> {(panelJob.target_agent_ids || []).join(", ") || "—"}
                   </div>
+                  {panelJob.batch_id ? (
+                    <div>
+                      <span className="text-white/30">Batch</span> {panelJob.batch_id}
+                    </div>
+                  ) : null}
                   <div>
                     <span className="text-white/30">Package</span>{" "}
                     {[panelJob.package_key, panelJob.package_version].filter(Boolean).join("@") || "—"}

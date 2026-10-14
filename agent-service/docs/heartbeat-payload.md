@@ -22,6 +22,8 @@ Samples are stored under [`samples/`](samples/).
 }
 ```
 
+Optional `sleep_ack` (`window_id`, `phase: "deferred"`, `reason: "in_flight_job"`) is sent only while a sleep window is due and a job is still in flight. It is not part of the inventory snapshot. The quiet-period call is `POST .../sleep-check`, not this payload. See [ADR-018](../../docs/decisions/ADR-018-agent-sleep-windows.md).
+
 ### `host_facts`
 
 Static-ish host identity and network (refreshed each heartbeat).

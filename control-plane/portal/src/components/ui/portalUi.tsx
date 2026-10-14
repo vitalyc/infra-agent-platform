@@ -126,7 +126,7 @@ export function SearchInput({
   className?: string;
 }) {
   return (
-    <div className={cn("relative", className)}>
+    <div className={cn("relative", className ?? "w-52")}>
       <svg
         className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground/50 pointer-events-none"
         xmlns="http://www.w3.org/2000/svg"
@@ -145,13 +145,13 @@ export function SearchInput({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={cn(inputClassName(), "pl-8 pr-3 py-1.5 w-52")}
+        className={cn(inputClassName(), "pl-8 pr-3 py-1.5 w-full")}
       />
     </div>
   );
 }
 
-export function TableTh({ children, className }: { children: ReactNode; className?: string }) {
+export function TableTh({ children, className }: { children?: ReactNode; className?: string }) {
   return (
     <th
       className={cn(
@@ -200,34 +200,50 @@ export function btnPrimaryClassName(extra?: string) {
 
 type PortalModalProps = {
   title: string;
+  description?: ReactNode;
   onClose: () => void;
   children: ReactNode;
-  size?: "md" | "lg";
+  size?: "md" | "lg" | "xl";
+  /** Stretch to the viewport max height so inner panes can flex instead of a nested max-h box. */
+  fill?: boolean;
   footer?: ReactNode;
 };
 
-export function PortalModal({ title, onClose, children, size = "md", footer }: PortalModalProps) {
+export function PortalModal({ title, description, onClose, children, size = "md", fill = false, footer }: PortalModalProps) {
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100]" onClick={onClose}>
       <div
         className={cn(
           "bg-card border border-border rounded-lg w-full shadow-xl flex flex-col max-h-[90vh]",
-          size === "lg" ? "max-w-2xl" : "max-w-md",
+          fill && "h-[90vh]",
+          size === "xl" ? "max-w-4xl" : size === "lg" ? "max-w-2xl" : "max-w-md",
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border shrink-0">
-          <h2 className="text-sm font-medium text-foreground pr-4">{title}</h2>
+        <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-border shrink-0">
+          <div className="min-w-0 pr-4">
+            <h2 className="text-sm font-medium text-foreground">{title}</h2>
+            {description ? (
+              <p className="text-xs text-muted-foreground leading-relaxed mt-0.5">{description}</p>
+            ) : null}
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-muted-foreground hover:text-foreground text-lg leading-none px-1"
+            className="text-muted-foreground hover:text-foreground text-lg leading-none px-1 shrink-0"
             aria-label="Close"
           >
             ×
           </button>
         </div>
-        <div className="px-4 py-3 overflow-y-auto flex-1 min-h-0">{children}</div>
+        <div
+          className={cn(
+            "flex-1 min-h-0",
+            fill ? "flex flex-col overflow-hidden p-0" : "px-4 py-3 overflow-y-auto",
+          )}
+        >
+          {children}
+        </div>
         {footer ? <div className="px-4 py-3 border-t border-border shrink-0 flex justify-end gap-2">{footer}</div> : null}
       </div>
     </div>

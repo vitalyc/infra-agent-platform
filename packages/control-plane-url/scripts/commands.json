@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "package_key": "control-plane-url",
+  "package_version": "1.0.5",
+  "display_name": "Control-plane URL",
+  "description": "Point this host's agent at lab (vtest) or production (infra.virtualott.com) control-plane.",
+  "tags": ["common"],
+  "commands": [
+    {
+      "command_ref": "control-plane-url/prod-windows",
+      "display_name": "Point agent-service at prod plane (https://infra.virtualott.com)",
+      "approval_title": "Switch this host to production control-plane?",
+      "approval_description": "Sets CONTROL_PLANE_BASE_URL to https://infra.virtualott.com in C:\\infra-agent\\shared\\.env and restarts PM2 infra-agent-service. The agent will leave http://vtest.tgirb.com and enroll on production. In-flight jobs on this host will stop.",
+      "entry_relative": "switch-url-prod.ps1",
+      "disruptive": true
+    },
+    {
+      "command_ref": "control-plane-url/prod-linux",
+      "display_name": "Point agent-service at prod plane (https://infra.virtualott.com)",
+      "approval_title": "Switch this host to production control-plane?",
+      "approval_description": "Sets CONTROL_PLANE_BASE_URL to https://infra.virtualott.com in /opt/infra-agent/shared/.env and restarts PM2 infra-agent-service. The agent will leave http://vtest.tgirb.com and enroll on production. In-flight jobs on this host will stop.",
+      "entry_relative": "switch-url-prod.sh",
+      "disruptive": true
+    },
+    {
+      "command_ref": "control-plane-url/lab-windows",
+      "display_name": "Point agent-service at lab plane (http://vtest.tgirb.com)",
+      "approval_title": "Switch this host back to lab control-plane?",
+      "approval_description": "Sets CONTROL_PLANE_BASE_URL to http://vtest.tgirb.com in C:\\infra-agent\\shared\\.env and restarts PM2 infra-agent-service. The agent will leave production and enroll on lab. In-flight jobs on this host will stop.",
+      "entry_relative": "switch-url-lab.ps1",
+      "disruptive": true
+    },
+    {
+      "command_ref": "control-plane-url/lab-linux",
+      "display_name": "Point agent-service at lab plane (http://vtest.tgirb.com)",
+      "approval_title": "Switch this host back to lab control-plane?",
+      "approval_description": "Sets CONTROL_PLANE_BASE_URL to http://vtest.tgirb.com in /opt/infra-agent/shared/.env and restarts PM2 infra-agent-service. The agent will leave production and enroll on lab. In-flight jobs on this host will stop.",
+      "entry_relative": "switch-url-lab.sh",
+      "disruptive": true
+    }
+  ]
+}

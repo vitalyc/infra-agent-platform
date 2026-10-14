@@ -3,6 +3,7 @@ const path = require("path");
 const crypto = require("crypto");
 const AdmZip = require("adm-zip");
 const commandsPlatform = require(path.join(__dirname, "..", "..", "lib", "commands-platform.js"));
+const packagesTags = require("./packagesTags");
 
 const SAFE_KEY = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
@@ -107,7 +108,30 @@ function readManifestMeta(zip, packageKey) {
   if (!manifest || manifest.schema_version !== 1) return null;
   if (String(manifest.package_key || "") !== packageKey) return null;
   const package_version = String(manifest.package_version || "").trim() || null;
-  return { manifest, package_version };
+  return { manifest, package_version, ...operatorMetaFromManifest(manifest, packageKey) };
+}
+
+function operatorMetaFromManifest(manifest, packageKey) {
+  return packagesTags.withEffectiveOperatorFields({
+    package_key: packageKey,
+    display_name: manifest && manifest.display_name,
+    description: manifest && manifest.description,
+    tags: manifest && manifest.tags,
+  });
+}
+
+function operatorMetaFromZip(zip, packageKey) {
+  const meta = readManifestMeta(zip, packageKey);
+  if (!meta) return packagesTags.withEffectiveOperatorFields({ package_key: packageKey });
+  return {
+    display_name: meta.display_name,
+    description: meta.description,
+    tags: meta.tags,
+  };
+}
+
+function operatorMetaFromZipBuffer(buf, packageKey) {
+  return operatorMetaFromZip(new AdmZip(buf), packageKey);
 }
 
 function packageVersionFromZipArchive(zip, packageKey) {
@@ -214,6 +238,7 @@ function listCrossPlatformPackages(commandsRoot, platformKey) {
       platform: platformKey || null,
       package_version: packageVersionFromZipArchive(zip, pkg.package_key),
       install_entries: cmds.map((c) => c.entry_relative_path),
+      ...operatorMetaFromZip(zip, pkg.package_key),
     });
   }
   return out;
@@ -232,7 +257,11 @@ function listPackagesForPlatform(commandsRoot, platformKey) {
     if (platformDir !== path.resolve(commandsRoot)) {
       for (const pkg of listZipPackagesInDir(platformDir, { catalog_scope: "platform" })) {
         if (pkg.kind !== "zip") {
-          byKey.set(pkg.package_key, { ...pkg, platform: platformKey });
+          byKey.set(pkg.package_key, {
+            ...pkg,
+            platform: platformKey,
+            ...packagesTags.withEffectiveOperatorFields(pkg),
+          });
           continue;
         }
         const zip = new AdmZip(pkg.path);
@@ -243,6 +272,7 @@ function listPackagesForPlatform(commandsRoot, platformKey) {
           platform: platformKey,
           package_version: packageVersionFromZipArchive(zip, pkg.package_key),
           install_entries: cmds.map((c) => c.entry_relative_path),
+          ...operatorMetaFromZip(zip, pkg.package_key),
         });
       }
     }
@@ -267,6 +297,7 @@ function getPackageCommands(commandsRoot, packageKey, platformKey) {
       platform: platformKey || null,
       package_version: packageVersionFromZipArchive(zip, packageKey),
       commands,
+      ...operatorMetaFromZip(zip, packageKey),
     };
   }
   const platformDir = platformKey
@@ -281,6 +312,7 @@ function getPackageCommands(commandsRoot, packageKey, platformKey) {
       catalog_scope: "platform",
       platform: platformKey || null,
       commands: cmds,
+      ...packagesTags.withEffectiveOperatorFields({ package_key: packageKey }),
     };
   }
   return null;
@@ -307,6 +339,9 @@ module.exports = {
   listCommandsInZipBuffer,
   listCommandsInZipArchive,
   packageVersionFromZipBuffer,
+  operatorMetaFromZip,
+  operatorMetaFromZipBuffer,
+  operatorMetaFromManifest,
   isSafePackageKey,
   filterCommandsForPlatform,
 };

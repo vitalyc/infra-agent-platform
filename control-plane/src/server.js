@@ -29,8 +29,11 @@ const {
 } = require("./installatorVersionsStore");
 const { createModelsStore, isSafeModelName } = require("./modelsStore");
 const portalModel = require("./portalModel");
+const sleepWindows = require("./sleepWindows");
 const hostLookup = require("./hostLookup");
-const { applyPackageAudience } = require("./packagesAudience");
+const { requestClientIpv4 } = require("./ipv4");
+const { applyPackageCatalogFilter } = require("./packagesAudience");
+const { parseCorsOrigins, applyCorsHeaders } = require("./cors");
 const portalViews = require("./portalViews");
 const metricEpisodes = require("./metricEpisodes");
 const { getPlaneVersion } = require("./planeVersion");
@@ -186,6 +189,21 @@ function getBearerToken(req) {
   return m ? m[1] : null;
 }
 
+function timingSafeEqualString(a, b) {
+  const left = Buffer.from(String(a || ""), "utf8");
+  const right = Buffer.from(String(b || ""), "utf8");
+  if (!left.length || left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+/** True when Authorization Bearer matches a non-empty configured secret. */
+function bearerMatchesSecret(req, secret) {
+  if (typeof secret !== "string" || !secret.length) return false;
+  const token = getBearerToken(req);
+  if (!token) return false;
+  return timingSafeEqualString(token, secret);
+}
+
 function parseCookies(req) {
   const raw = req.headers && req.headers.cookie ? String(req.headers.cookie) : "";
   const out = {};
@@ -283,6 +301,37 @@ function sumJobLogChars(events) {
   return total;
 }
 
+function dedupeAgentIds(agentIds) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of agentIds || []) {
+    const id = String(raw || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/** Fill `{agent_id}` (or a baked /agents/<id>/command-bundles/ path) for this host. */
+function resolveArtifactUrlForAgent(urlStr, agentId) {
+  let resolved = String(urlStr || "");
+  if (!resolved) return resolved;
+  const encoded = encodeURIComponent(agentId);
+  if (resolved.includes("{agent_id}")) {
+    return resolved.replace(/\{agent_id\}/g, encoded);
+  }
+  return resolved.replace(/(\/api\/v1\/agents\/)([^/]+)(\/command-bundles\/)/, `$1${encoded}$3`);
+}
+
+function rewritePackageArtifactForAgent(pkg, agentId) {
+  if (!pkg || typeof pkg !== "object") return pkg;
+  const artifact = pkg.artifact && typeof pkg.artifact === "object" ? { ...pkg.artifact } : null;
+  if (!artifact) return pkg;
+  if (artifact.url) artifact.url = resolveArtifactUrlForAgent(artifact.url, agentId);
+  return { ...pkg, artifact };
+}
+
 /** Deep clone job for API / stdout; drops internal counters and structured log chunks. */
 function publicJobSnapshot(job) {
   if (!job || !job.job_id) return null;
@@ -345,10 +394,14 @@ class Store {
     this.serverLogMaxLines = Number(o.serverLogMaxLines || 2000);
     this.jobs = new Map();
     this.jobSeq = 1;
+    this.batchSeq = 1;
     this.jobRetentionMax = Math.max(0, Number(o.jobRetentionMax ?? 500));
     this.jobRetentionMs = Math.max(0, Number(o.jobRetentionMs ?? 7 * 24 * 60 * 60 * 1000));
     this.jobLogMaxChars = Math.max(0, Number(o.jobLogMaxChars ?? 600_000));
     this.uiViews = [];
+    this.sleepWindows = new Map();
+    this.sleepSeq = 1;
+    this.sleepBatchSeq = 1;
     this.dirty = false;
     this._flushing = false;
   }
@@ -420,13 +473,24 @@ class Store {
       if (m) maxSeq = Math.max(maxSeq, Number(m[1]) + 1);
     }
     this.jobSeq = Math.max(1, maxSeq);
+    let maxBatchSeq = Number.isFinite(Number(data.batch_seq)) ? Number(data.batch_seq) : 1;
+    for (const j of this.jobs.values()) {
+      const m = String(j.batch_id || "").match(/^batch-(\d+)$/);
+      if (m) maxBatchSeq = Math.max(maxBatchSeq, Number(m[1]) + 1);
+    }
+    this.batchSeq = Math.max(1, maxBatchSeq);
     this.uiViews = Array.isArray(data.ui_views) ? data.ui_views : [];
+    const loadedSleep = sleepWindows.loadState(data);
+    this.sleepWindows = new Map(loadedSleep.windows.map((w) => [w.window_id, w]));
+    this.sleepSeq = loadedSleep.sleepSeq;
+    this.sleepBatchSeq = loadedSleep.sleepBatchSeq;
     this.dirty = false;
   }
 
   _normalizeJobRecord(j) {
     const out = { ...j };
     out.target_agent_ids = Array.isArray(out.target_agent_ids) ? out.target_agent_ids.map(String) : [];
+    out.batch_id = out.batch_id != null && String(out.batch_id).trim() ? String(out.batch_id).trim() : null;
     out.log_events = Array.isArray(out.log_events) ? out.log_events : [];
     out.state_events = Array.isArray(out.state_events) ? out.state_events : [];
     if (!out.created_at) out.created_at = new Date().toISOString();
@@ -476,11 +540,31 @@ class Store {
     return id;
   }
 
+  _nextBatchId() {
+    const id = `batch-${this.batchSeq}`;
+    this.batchSeq += 1;
+    return id;
+  }
+
+  _jobCreateResponse(jobs, batchId) {
+    const jobIds = jobs.map((j) => j.job_id);
+    return {
+      job_id: jobIds[0],
+      job_ids: jobIds,
+      ...(batchId ? { batch_id: batchId } : {}),
+      per_target: jobs.map((job) => ({
+        agent_id: job.target_agent_ids[0],
+        job_id: job.job_id,
+        status: job.status || "queued",
+      })),
+    };
+  }
+
   createPackageCommandJob(payload) {
     const type = String(payload.type || "").trim();
     if (type !== "package_command") throw new Error("invalid_job_type");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (!agentIds.length) throw new Error("agent_ids_required");
     const commandRef = String(payload.command_ref || "").trim();
     if (!commandRef) throw new Error("command_ref_required");
@@ -493,65 +577,71 @@ class Store {
     if (!isS3Tree && !artifact.sha256) throw new Error("package_artifact_required");
     if (!entry.relative_path) throw new Error("entry_relative_path_required");
     const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
-    const jobId = this._nextJobId();
-    const job = this._normalizeJobRecord({
-      job_id: jobId,
-      type: "package_command",
-      status: "queued",
-      command_ref: commandRef,
-      package_key: String(pkg.package_key || "").trim() || null,
-      package_version: String(payload.package_version || pkg.package_version || "").trim() || null,
-      package: {
+    const nowIso = new Date().toISOString();
+    const batchId = agentIds.length > 1 ? this._nextBatchId() : null;
+    const created = [];
+    for (const agentId of agentIds) {
+      const jobId = this._nextJobId();
+      const job = this._normalizeJobRecord({
+        job_id: jobId,
+        type: "package_command",
+        status: "queued",
+        command_ref: commandRef,
         package_key: String(pkg.package_key || "").trim() || null,
-        package_version: String(pkg.package_version || "").trim() || null,
-        artifact: {
-          kind: artifactKind,
-          url: String(artifact.url),
-          sha256: artifact.sha256 ? String(artifact.sha256).toLowerCase().trim() : null,
-          size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
-          source: artifact.source != null ? String(artifact.source).trim() || null : null,
-          name: artifact.name != null ? String(artifact.name).trim() || null : null,
+        package_version: String(payload.package_version || pkg.package_version || "").trim() || null,
+        package: {
+          package_key: String(pkg.package_key || "").trim() || null,
+          package_version: String(pkg.package_version || "").trim() || null,
+          artifact: {
+            kind: artifactKind,
+            url: resolveArtifactUrlForAgent(String(artifact.url), agentId),
+            sha256: artifact.sha256 ? String(artifact.sha256).toLowerCase().trim() : null,
+            size_bytes: artifact.size_bytes != null ? Number(artifact.size_bytes) : null,
+            source: artifact.source != null ? String(artifact.source).trim() || null : null,
+            name: artifact.name != null ? String(artifact.name).trim() || null : null,
+          },
         },
-      },
-      entry: {
-        relative_path: String(entry.relative_path).replace(/\\/g, "/"),
-        argv_extra: Array.isArray(entry.argv_extra) ? entry.argv_extra.map(String) : [],
-        kind: String(entry.kind || "exe"),
-      },
-      policy: {
-        require_user_approval: Boolean(policy.require_user_approval),
-        materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
-        user_approval_timeout_seconds:
-          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
-        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
-        user_approval_prompt:
-          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
-            ? {
-                title:
-                  policy.user_approval_prompt.title != null
-                    ? String(policy.user_approval_prompt.title).trim() || null
-                    : null,
-                description:
-                  policy.user_approval_prompt.description != null
-                    ? String(policy.user_approval_prompt.description).trim() || null
-                    : null,
-              }
-            : null,
-      },
-      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
-      disruptive: Boolean(payload.disruptive),
-      target_agent_ids: agentIds,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-    this.jobs.set(jobId, job);
+        entry: {
+          relative_path: String(entry.relative_path).replace(/\\/g, "/"),
+          argv_extra: Array.isArray(entry.argv_extra) ? entry.argv_extra.map(String) : [],
+          kind: String(entry.kind || "exe"),
+        },
+        policy: {
+          require_user_approval: Boolean(policy.require_user_approval),
+          materialize_before_user_approval: Boolean(policy.materialize_before_user_approval),
+          user_approval_timeout_seconds:
+            policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+          user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+          user_approval_prompt:
+            policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+              ? {
+                  title:
+                    policy.user_approval_prompt.title != null
+                      ? String(policy.user_approval_prompt.title).trim() || null
+                      : null,
+                  description:
+                    policy.user_approval_prompt.description != null
+                      ? String(policy.user_approval_prompt.description).trim() || null
+                      : null,
+                }
+              : null,
+        },
+        timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+        disruptive: Boolean(payload.disruptive),
+        target_agent_ids: [agentId],
+        ...(batchId ? { batch_id: batchId } : {}),
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+      this.jobs.set(jobId, job);
+      created.push(job);
+    }
     this.markDirty();
     // eslint-disable-next-line no-console
-    console.log(`[jobs] created ${jobId} package_command targets=${agentIds.join(",")} ref=${commandRef}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((agent_id) => ({ agent_id, status: "queued" })),
-    };
+    console.log(
+      `[jobs] created ${created.map((j) => j.job_id).join(",")} package_command targets=${agentIds.join(",")} ref=${commandRef}${batchId ? ` batch=${batchId}` : ""}`,
+    );
+    return this._jobCreateResponse(created, batchId);
   }
 
   createPm2ServiceActionJob(payload) {
@@ -560,7 +650,7 @@ class Store {
     const action = String(payload.action || "").trim().toLowerCase();
     if (action !== "restart" && action !== "stop") throw new Error("invalid_pm2_action");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (agentIds.length !== 1) throw new Error("pm2_service_action_single_agent_required");
     const scope = payload.scope && typeof payload.scope === "object" ? payload.scope : {};
     const serviceType = String(scope.service_type || "").trim();
@@ -592,17 +682,14 @@ class Store {
     this.markDirty();
     // eslint-disable-next-line no-console
     console.log(`[jobs] created ${jobId} pm2_service_action agent=${agentId} action=${action} pm2=${pm2Name} service=${serviceType}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
-    };
+    return this._jobCreateResponse([job], null);
   }
 
   createServiceConfigUpdateJob(payload) {
     const type = String(payload.type || "").trim();
     if (type !== "service_config_update") throw new Error("invalid_job_type");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids) ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (agentIds.length !== 1) throw new Error("service_config_update_single_agent_required");
     const scope = payload.scope && typeof payload.scope === "object" ? payload.scope : {};
     const serviceType = String(scope.service_type || payload.service_type || "").trim();
@@ -666,19 +753,14 @@ class Store {
     this.markDirty();
     // eslint-disable-next-line no-console
     console.log(`[jobs] created ${jobId} service_config_update agent=${agentId} service=${serviceType}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
-    };
+    return this._jobCreateResponse([job], null);
   }
 
   createInjectoRecipeJob(payload) {
     const type = String(payload.type || "").trim();
     if (type !== "injecto_recipe") throw new Error("invalid_job_type");
     const targets = payload.targets && typeof payload.targets === "object" ? payload.targets : {};
-    const agentIds = Array.isArray(targets.agent_ids)
-      ? targets.agent_ids.map((x) => String(x).trim()).filter(Boolean)
-      : [];
+    const agentIds = dedupeAgentIds(Array.isArray(targets.agent_ids) ? targets.agent_ids : []);
     if (!agentIds.length) throw new Error("agent_ids_required");
     const stepsIn = Array.isArray(payload.steps) ? payload.steps : [];
     if (!stepsIn.length) throw new Error("steps_required");
@@ -739,50 +821,65 @@ class Store {
       };
     });
     const policy = payload.policy && typeof payload.policy === "object" ? payload.policy : {};
-    const jobId = this._nextJobId();
-    const job = this._normalizeJobRecord({
-      job_id: jobId,
-      type: "injecto_recipe",
-      status: "queued",
-      command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
-      steps,
-      recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
-      policy: {
-        require_user_approval: policy.require_user_approval !== false,
-        user_approval_timeout_seconds:
-          policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
-        user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
-        user_approval_prompt:
-          policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
-            ? {
-                title:
-                  policy.user_approval_prompt.title != null
-                    ? String(policy.user_approval_prompt.title).trim() || null
-                    : null,
-                description:
-                  policy.user_approval_prompt.description != null
-                    ? String(policy.user_approval_prompt.description).trim() || null
-                    : null,
-              }
-            : {
-                title: "Injecto install recipe",
-                description: `Run ${steps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
-              },
-      },
-      timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
-      disruptive: payload.disruptive !== false,
-      target_agent_ids: agentIds,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-    this.jobs.set(jobId, job);
+    const nowIso = new Date().toISOString();
+    const batchId = agentIds.length > 1 ? this._nextBatchId() : null;
+    const created = [];
+    for (const agentId of agentIds) {
+      const jobId = this._nextJobId();
+      const hostSteps = steps.map((s) => {
+        if (s.op !== "package_command") {
+          return { ...s, values: s.values && typeof s.values === "object" ? { ...s.values } : {} };
+        }
+        return {
+          ...s,
+          package: rewritePackageArtifactForAgent(s.package, agentId),
+        };
+      });
+      const job = this._normalizeJobRecord({
+        job_id: jobId,
+        type: "injecto_recipe",
+        status: "queued",
+        command_ref: String(payload.command_ref || "injecto_recipe").trim() || "injecto_recipe",
+        steps: hostSteps,
+        recipe_name: payload.recipe_name != null ? String(payload.recipe_name).trim() || null : null,
+        policy: {
+          require_user_approval: policy.require_user_approval !== false,
+          user_approval_timeout_seconds:
+            policy.user_approval_timeout_seconds != null ? Number(policy.user_approval_timeout_seconds) : 600,
+          user_approval_auto_accept_on_timeout: policy.user_approval_auto_accept_on_timeout !== false,
+          user_approval_prompt:
+            policy.user_approval_prompt && typeof policy.user_approval_prompt === "object"
+              ? {
+                  title:
+                    policy.user_approval_prompt.title != null
+                      ? String(policy.user_approval_prompt.title).trim() || null
+                      : null,
+                  description:
+                    policy.user_approval_prompt.description != null
+                      ? String(policy.user_approval_prompt.description).trim() || null
+                      : null,
+                }
+              : {
+                  title: "Injecto install recipe",
+                  description: `Run ${hostSteps.filter((s) => s.enabled !== false).length} install step(s) on this host.`,
+                },
+        },
+        timeout_seconds: payload.timeout_seconds != null ? Number(payload.timeout_seconds) : 7200,
+        disruptive: payload.disruptive !== false,
+        target_agent_ids: [agentId],
+        ...(batchId ? { batch_id: batchId } : {}),
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+      this.jobs.set(jobId, job);
+      created.push(job);
+    }
     this.markDirty();
     // eslint-disable-next-line no-console
-    console.log(`[jobs] created ${jobId} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}`);
-    return {
-      job_id: jobId,
-      per_target: agentIds.map((id) => ({ agent_id: id, status: "queued" })),
-    };
+    console.log(
+      `[jobs] created ${created.map((j) => j.job_id).join(",")} injecto_recipe targets=${agentIds.join(",")} steps=${steps.length}${batchId ? ` batch=${batchId}` : ""}`,
+    );
+    return this._jobCreateResponse(created, batchId);
   }
 
   createJob(payload) {
@@ -826,9 +923,13 @@ class Store {
     const deferredJobs = [];
     const cursor = String(this.jobs.size);
     const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    const suppressPending = sleepWindows.blocksJobs(this.openSleepWindow(agentId, nowMs), nowMs);
     for (const job of this.jobs.values()) {
       if (!job.target_agent_ids || !job.target_agent_ids.includes(agentId)) continue;
       if (job.status === "queued") {
+        // A sleep window holds the queue until it ends. The in-flight job, if any, is not queued.
+        if (suppressPending) continue;
         // A deferred job is re-queued (status "queued") rather than left terminal, but must not
         // be re-offered to the operator until its snooze has actually elapsed.
         if (job.retry_after) {
@@ -1219,7 +1320,11 @@ class Store {
       agents: Array.from(this.agents.values()),
       jobs: Array.from(this.jobs.values()),
       job_seq: this.jobSeq,
+      batch_seq: this.batchSeq,
       ui_views: this.uiViews,
+      sleep_windows: Array.from(this.sleepWindows.values()),
+      sleep_seq: this.sleepSeq,
+      sleep_batch_seq: this.sleepBatchSeq,
     });
   }
 
@@ -1311,6 +1416,7 @@ class Store {
       server_log_upload_events: this.serverLogUploadEvents.length,
       server_log_lines: this.serverLogLines.length,
       ui_views: this.uiViews.length,
+      sleep_windows: this.sleepWindows.size,
       jobs: this.jobs.size,
       active_jobs: activeJobs,
       job_log_events: jobLogEvents,
@@ -1326,7 +1432,7 @@ class Store {
     };
   }
 
-  enroll(payload) {
+  enroll(payload, observedClientIp) {
     const agentId = payload && payload.agent_id;
     if (!agentId) throw new Error("invalid_request");
 
@@ -1349,6 +1455,10 @@ class Store {
     } else {
       rec.host_facts = payload.host_facts || rec.host_facts;
       rec.public_key_fingerprint = payload.public_key_fingerprint || rec.public_key_fingerprint;
+      this.markDirty();
+    }
+    if (observedClientIp) {
+      rec.observed_client_ip = observedClientIp;
       this.markDirty();
     }
     const tokenData = this.issueControlToken(agentId);
@@ -1384,7 +1494,216 @@ class Store {
     return { ok: true, agent_id: meta.agent_id, expires_at: meta.expires_at || null };
   }
 
-  heartbeat(agentIdPath, payload, token) {
+  expireSleepWindows(nowMs = Date.now()) {
+    let changed = false;
+    for (const w of this.sleepWindows.values()) {
+      if (sleepWindows.expireWindow(w, nowMs)) changed = true;
+    }
+    const before = this.sleepWindows.size;
+    for (const [id, w] of this.sleepWindows) {
+      if (!sleepWindows.shouldRetain(w, nowMs)) this.sleepWindows.delete(id);
+    }
+    if (this.sleepWindows.size !== before) changed = true;
+    if (changed) this.markDirty();
+    return changed;
+  }
+
+  openSleepWindow(agentId, nowMs = Date.now()) {
+    let found = null;
+    for (const w of this.sleepWindows.values()) {
+      if (w.agent_id !== agentId) continue;
+      if (!sleepWindows.isOpen(w, nowMs)) continue;
+      if (!found || String(w.created_at) > String(found.created_at)) found = w;
+    }
+    return found;
+  }
+
+  hostPortalOpts(agentId, nowMs) {
+    return {
+      deadTimeoutMs: this.deadTimeoutMs,
+      nowMs,
+      sleepWindow: this.openSleepWindow(agentId, nowMs),
+    };
+  }
+
+  _nextSleepId() {
+    const id = `sleep-${this.sleepSeq}`;
+    this.sleepSeq += 1;
+    return id;
+  }
+
+  _nextSleepBatchId() {
+    const id = `sleep-batch-${this.sleepBatchSeq}`;
+    this.sleepBatchSeq += 1;
+    return id;
+  }
+
+  _selectSleepWindows({ windowIds, batchId }) {
+    const ids = new Set((Array.isArray(windowIds) ? windowIds : []).map((id) => String(id || "").trim()).filter(Boolean));
+    const batch = batchId != null && String(batchId).trim() ? String(batchId).trim() : "";
+    if (!ids.size && !batch) throw new Error("invalid_request");
+    const out = [];
+    for (const w of this.sleepWindows.values()) {
+      if (ids.has(w.window_id) || (batch && w.batch_id === batch)) out.push(w);
+    }
+    return out;
+  }
+
+  createSleepWindows(payload) {
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    const body = payload && typeof payload === "object" ? payload : {};
+    const agentIds = dedupeAgentIds(Array.isArray(body.agent_ids) ? body.agent_ids : []);
+    if (!agentIds.length) throw new Error("agent_ids_required");
+    const validated = sleepWindows.validateCreate({
+      startsAt: body.starts_at,
+      until: body.until,
+      nowMs,
+    });
+    if (!validated.ok) throw new Error(validated.error);
+    for (const agentId of agentIds) {
+      if (!this.agents.has(agentId)) throw new Error("unknown_agent");
+      if (this.openSleepWindow(agentId, nowMs)) throw new Error("sleep_overlap");
+    }
+    const nowIso = new Date(nowMs).toISOString();
+    const startsIso = new Date(validated.startMs).toISOString();
+    const untilIso = new Date(validated.untilMs).toISOString();
+    const timezone = body.timezone != null && String(body.timezone).trim()
+      ? String(body.timezone).trim().slice(0, 80)
+      : null;
+    const batchId = this._nextSleepBatchId();
+    const created = [];
+    for (const agentId of agentIds) {
+      const rec = {
+        window_id: this._nextSleepId(),
+        batch_id: batchId,
+        agent_id: agentId,
+        starts_at: startsIso,
+        until: untilIso,
+        timezone,
+        status: "scheduled",
+        deferred_reason: null,
+        last_sleep_check_at: null,
+        entered_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      this.sleepWindows.set(rec.window_id, rec);
+      created.push(sleepWindows.publicWindow(rec));
+    }
+    this.markDirty();
+    return { batch_id: batchId, windows: created };
+  }
+
+  listSleepWindows() {
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    return Array.from(this.sleepWindows.values())
+      .filter((w) => sleepWindows.shouldList(w, nowMs))
+      .map((w) => sleepWindows.publicWindow(w))
+      .sort((a, b) => String(b.starts_at).localeCompare(String(a.starts_at)) || String(a.agent_id).localeCompare(String(b.agent_id)));
+  }
+
+  wakeSleepWindows(payload) {
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    const body = payload && typeof payload === "object" ? payload : {};
+    const targets = this._selectSleepWindows({ windowIds: body.window_ids, batchId: body.batch_id });
+    if (!targets.length) throw new Error("unknown_window");
+    const nowIso = new Date(nowMs).toISOString();
+    for (const w of targets) {
+      if (!sleepWindows.OPEN_STATUSES.has(w.status)) continue;
+      w.status = "woken";
+      w.deferred_reason = null;
+      w.updated_at = nowIso;
+    }
+    this.markDirty();
+    return { windows: targets.map((w) => sleepWindows.publicWindow(w)) };
+  }
+
+  extendSleepWindows(payload) {
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    const body = payload && typeof payload === "object" ? payload : {};
+    const untilMs = sleepWindows.parseIso(body.until);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) throw new Error("invalid_window");
+    const targets = this._selectSleepWindows({ windowIds: body.window_ids, batchId: body.batch_id });
+    if (!targets.length) throw new Error("unknown_window");
+    const untilIso = new Date(untilMs).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    let changed = false;
+    for (const w of targets) {
+      if (!sleepWindows.OPEN_STATUSES.has(w.status)) continue;
+      if (untilMs <= sleepWindows.parseIso(w.starts_at)) throw new Error("invalid_window");
+      w.until = untilIso;
+      w.updated_at = nowIso;
+      changed = true;
+    }
+    if (!changed) throw new Error("unknown_window");
+    this.markDirty();
+    return { windows: targets.map((w) => sleepWindows.publicWindow(w)) };
+  }
+
+  noteSleepAck(agentId, ack, nowMs = Date.now()) {
+    if (!ack || typeof ack !== "object") return;
+    const w = this.openSleepWindow(agentId, nowMs);
+    if (!w) return;
+    const reported = ack.window_id != null ? String(ack.window_id).trim() : "";
+    if (reported && reported !== w.window_id) return;
+    const phase = String(ack.phase || "").trim();
+    const nowIso = new Date(nowMs).toISOString();
+    if (phase === "deferred") {
+      w.deferred_reason = "in_flight_job";
+      w.updated_at = nowIso;
+      this.markDirty();
+      return;
+    }
+    if (phase === "enter" && nowMs >= sleepWindows.parseIso(w.starts_at)) {
+      w.status = "sleeping";
+      w.deferred_reason = null;
+      w.last_sleep_check_at = nowIso;
+      if (!w.entered_at) w.entered_at = nowIso;
+      w.updated_at = nowIso;
+      this.markDirty();
+    }
+  }
+
+  /**
+   * Tiny liveness call during a sleep window. Does not touch inventory or metric episodes.
+   * `action: "wake"` when the window is gone; otherwise the current directive (extend included).
+   */
+  sleepCheck(agentId, payload) {
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    const nowIso = new Date(nowMs).toISOString();
+    const body = payload && typeof payload === "object" ? payload : {};
+    const phase = String(body.phase || "check").trim() || "check";
+    let w = this.openSleepWindow(agentId, nowMs);
+    if (!w) return { action: "wake", server_time: nowIso, sleep: null };
+    const reported = body.window_id != null ? String(body.window_id).trim() : "";
+    if (reported && reported !== w.window_id) {
+      // Agent is still on a previous window. Hand it the current one.
+    } else if (phase === "deferred") {
+      this.noteSleepAck(agentId, { window_id: w.window_id, phase: "deferred" }, nowMs);
+      w = this.openSleepWindow(agentId, nowMs) || w;
+    } else if ((phase === "enter" || phase === "check") && nowMs >= sleepWindows.parseIso(w.starts_at)) {
+      w.status = "sleeping";
+      w.deferred_reason = null;
+      w.last_sleep_check_at = nowIso;
+      if (!w.entered_at) w.entered_at = nowIso;
+      w.updated_at = nowIso;
+      this.markDirty();
+    }
+    return {
+      action: "sleep",
+      server_time: nowIso,
+      window_id: w.window_id,
+      starts_at: w.starts_at,
+      until: w.until,
+    };
+  }
+
+  heartbeat(agentIdPath, payload, token, observedClientIp) {
     const agentId = payload && payload.agent_id;
     if (!agentIdPath || !agentId || agentId !== agentIdPath) throw new Error("invalid_request");
     const tokenCheck = this.validateControlToken(token, agentIdPath);
@@ -1395,7 +1714,12 @@ class Store {
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    this.expireSleepWindows(nowMs);
+    if (payload.sleep_ack && typeof payload.sleep_ack === "object") {
+      this.noteSleepAck(agentIdPath, payload.sleep_ack, nowMs);
+    }
     rec.last_seen_at = nowIso;
+    if (observedClientIp) rec.observed_client_ip = observedClientIp;
     if (payload.host_facts && typeof payload.host_facts === "object") {
       rec.host_facts = { ...(rec.host_facts || {}), ...payload.host_facts };
     }
@@ -1475,6 +1799,8 @@ class Store {
     const heartbeatResponse = {
       lease_seconds: 300,
       next_heartbeat_in_seconds: 30,
+      server_time: nowIso,
+      sleep: sleepWindows.directiveFor(this.openSleepWindow(agentIdPath, nowMs), nowMs),
     };
     if (tokenCheck.expires_at) {
       const expMs = Date.parse(tokenCheck.expires_at);
@@ -1618,9 +1944,11 @@ class Store {
   getHostsSummary() {
     const hosts = [];
     const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
     for (const rec of this.agents.values()) {
+      const sleepWindow = this.openSleepWindow(rec.agent_id, nowMs);
       const services = (rec.service_instances || []).map((s) => {
-        const effective = portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs);
+        const effective = portalModel.effectiveServiceStatus(rec, s, this.deadTimeoutMs, nowMs, sleepWindow);
         return {
           service_type: s.service_type || "unknown",
           instance_key: s.instance_key || "?",
@@ -1653,7 +1981,8 @@ class Store {
         rec.host_status.health.status != null
           ? String(rec.host_status.health.status).trim().toLowerCase()
           : "";
-      const agentStatus = hostHeartbeatFresh ? (hostHealth || "live") : "dead";
+      const sleepOverride = sleepWindows.connectivityOverride(sleepWindow, nowMs);
+      const agentStatus = sleepOverride || (hostHeartbeatFresh ? (hostHealth || "live") : "dead");
       hosts.push({
         agent_id: rec.agent_id,
         host_facts: rec.host_facts || {},
@@ -1678,8 +2007,10 @@ class Store {
 
   getServicesList() {
     const rows = [];
-    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
     for (const rec of this.agents.values()) {
+      const optsBase = this.hostPortalOpts(rec.agent_id, nowMs);
       const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
       const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
       for (const s of services) {
@@ -1775,15 +2106,19 @@ class Store {
     const rec = this.agents.get(agentId);
     if (!rec) throw new Error("unknown_agent");
     this.agents.delete(agentId);
+    for (const [id, w] of this.sleepWindows) {
+      if (w.agent_id === agentId) this.sleepWindows.delete(id);
+    }
     this.markDirty();
     return { agent_id: agentId, deleted: true, deleted_at: new Date().toISOString() };
   }
 
   getPortalHostsList() {
     const hosts = [];
-    const opts = { deadTimeoutMs: this.deadTimeoutMs };
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
     for (const rec of this.agents.values()) {
-      hosts.push(portalModel.buildHostListItem(rec, opts));
+      hosts.push(portalModel.buildHostListItem(rec, this.hostPortalOpts(rec.agent_id, nowMs)));
     }
     hosts.sort((a, b) => String(a.display_hostname || a.agent_id).localeCompare(String(b.display_hostname || b.agent_id)));
     return hosts;
@@ -1801,13 +2136,17 @@ class Store {
   getPortalHostDetail(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
-    return portalModel.buildHostDetail(rec, { deadTimeoutMs: this.deadTimeoutMs });
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    return portalModel.buildHostDetail(rec, this.hostPortalOpts(agentId, nowMs));
   }
 
   getPortalHostServices(agentId) {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
-    const optsBase = { deadTimeoutMs: this.deadTimeoutMs };
+    const nowMs = Date.now();
+    this.expireSleepWindows(nowMs);
+    const optsBase = this.hostPortalOpts(agentId, nowMs);
     const opts = { ...optsBase, sharedPidSet: portalModel.sharedPidSetForHost(rec, optsBase) };
     const services = Array.isArray(rec.service_instances) ? rec.service_instances : [];
     return services.map((s) => portalModel.buildHostServiceRow(rec, s, opts));
@@ -1904,6 +2243,8 @@ async function main() {
   const port = config.CONTROL_PLANE_PORT;
   const debugToken = config.CONTROL_PLANE_DEBUG_TOKEN || null;
   const uiToken = config.CONTROL_PLANE_UI_TOKEN || debugToken;
+  const integrationToken = config.CONTROL_PLANE_INTEGRATION_TOKEN || null;
+  const corsOrigins = parseCorsOrigins(config.CONTROL_PLANE_CORS_ORIGINS);
   /** /api/v1/debug/* is served only when a debug token is explicitly configured. */
   const debugRoutesEnabled = Boolean(debugToken);
   const bootstrapToken = config.CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN;
@@ -2027,6 +2368,10 @@ async function main() {
   }
 
   async function authorizeUiRequest(req, res) {
+    if (bearerMatchesSecret(req, integrationToken)) {
+      req.portalUserId = "integration-stat";
+      return true;
+    }
     if (authServiceEnabled) {
       return authIntegration.authorizeUiRequest(req, res);
     }
@@ -2252,6 +2597,12 @@ async function main() {
       const pathname = url.pathname;
       requestLogger.attach(res, { method, pathname, search: url.search });
 
+      const corsOk = applyCorsHeaders(req, res, corsOrigins);
+      if (method === "OPTIONS") {
+        res.statusCode = corsOk ? 204 : 404;
+        return res.end();
+      }
+
       if (method === "GET" && pathname === "/health") {
         return sendJson(res, 200, {
           status: "ok",
@@ -2357,7 +2708,7 @@ async function main() {
         if (token !== bootstrapToken) return sendJson(res, 401, { error: "unauthorized" });
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.enroll(payload);
+        const result = store.enroll(payload, requestClientIpv4(req));
         return sendJson(res, 200, result);
       }
 
@@ -2366,7 +2717,28 @@ async function main() {
         const token = getBearerToken(req);
         const raw = await readRequestBody(req);
         const payload = raw ? JSON.parse(raw) : {};
-        const result = store.heartbeat(hbMatch[1], payload, token);
+        const result = store.heartbeat(hbMatch[1], payload, token, requestClientIpv4(req));
+        return sendJson(res, 200, result);
+      }
+
+      const sleepCheckMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/sleep-check$/);
+      if (method === "POST" && sleepCheckMatch) {
+        const agentIdPath = decodeURIComponent(sleepCheckMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        const result = store.sleepCheck(agentIdPath, payload);
+        if (tokenCheck.expires_at) {
+          const expMs = Date.parse(tokenCheck.expires_at);
+          const rotateBeforeMs = controlTokenRotateBeforeSeconds * 1000;
+          if (!Number.isNaN(expMs) && expMs - Date.now() <= rotateBeforeMs) {
+            const rotated = store.issueControlToken(agentIdPath);
+            result.control_token = rotated.control_token;
+            result.control_token_expires_at = rotated.control_token_expires_at;
+          }
+        }
         return sendJson(res, 200, result);
       }
 
@@ -2627,8 +2999,11 @@ async function main() {
         if (!(await authorizeUiRequest(req, res))) return;
         const ctx = await resolveCommandsCatalogContext(store, packageCatalog, req.url);
         const list = await listPackagesForContext(packageCatalog, ctx);
-        const audienceFilter = applyPackageAudience(list, url.searchParams.get("audience"));
-        if (!audienceFilter.ok) return sendJson(res, 400, { error: audienceFilter.error });
+        const catalogFilter = applyPackageCatalogFilter(list, {
+          audience: url.searchParams.get("audience"),
+          tag: url.searchParams.get("tag"),
+        });
+        if (!catalogFilter.ok) return sendJson(res, 400, { error: catalogFilter.error });
         return sendJson(res, 200, {
           commands_root: ctx.commands_root,
           commands_dir: ctx.commands_dir,
@@ -2636,14 +3011,19 @@ async function main() {
           platform: ctx.platform,
           platforms: ctx.platforms,
           agent_id: ctx.agent_id,
-          audience: audienceFilter.audience,
-          packages: audienceFilter.packages.map((p) => ({
+          audience: catalogFilter.audience,
+          tag: catalogFilter.tag,
+          packages: catalogFilter.packages.map((p) => ({
             package_key: p.package_key,
             kind: p.kind,
             platform: p.platform || ctx.platform || null,
             catalog_scope: p.catalog_scope || null,
             package_version: p.package_version || null,
             install_entries: Array.isArray(p.install_entries) ? p.install_entries : [],
+            display_name: p.display_name || p.package_key,
+            description: p.description || "",
+            tags: Array.isArray(p.tags) ? p.tags : [],
+            filename: p.filename || `${p.package_key}.zip`,
           })),
           server_time: new Date().toISOString(),
         });
@@ -2791,6 +3171,9 @@ async function main() {
           catalog_scope: info.catalog_scope || null,
           kind: info.kind,
           package_version: info.package_version || null,
+          display_name: info.display_name || packageKey,
+          description: info.description || "",
+          tags: Array.isArray(info.tags) ? info.tags : [],
           commands: info.commands,
           server_time: new Date().toISOString(),
         });
@@ -3349,6 +3732,30 @@ async function main() {
         return sendJson(res, 200, { hosts: store.getPortalHostsList(), server_time: new Date().toISOString() });
       }
 
+      if (pathname === "/api/v1/sleep-windows" && (method === "GET" || method === "POST")) {
+        if (!(await authorizeUiRequest(req, res))) return;
+        if (method === "GET") {
+          return sendJson(res, 200, { windows: store.listSleepWindows(), server_time: new Date().toISOString() });
+        }
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        return sendJson(res, 201, store.createSleepWindows(payload));
+      }
+
+      if (method === "POST" && pathname === "/api/v1/sleep-windows/wake") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        return sendJson(res, 200, store.wakeSleepWindows(payload));
+      }
+
+      if (method === "POST" && pathname === "/api/v1/sleep-windows/extend") {
+        if (!(await authorizeUiRequest(req, res))) return;
+        const raw = await readRequestBody(req);
+        const payload = raw ? JSON.parse(raw) : {};
+        return sendJson(res, 200, store.extendSleepWindows(payload));
+      }
+
       if (method === "GET" && pathname === "/api/v1/hosts/lookup") {
         if (!(await authorizeUiRequest(req, res))) return;
         const result = hostLookup.lookupHosts(
@@ -3357,6 +3764,7 @@ async function main() {
             hostname: url.searchParams.get("hostname"),
             ec2_instance_id: url.searchParams.get("ec2_instance_id"),
             mac: url.searchParams.get("mac"),
+            ip: url.searchParams.get("ip"),
             host_type: url.searchParams.get("host_type"),
           },
           { deadTimeoutMs: store.deadTimeoutMs },
@@ -3928,6 +4336,20 @@ async function main() {
       if (method === "GET" && pathname === "/log-upload-viewer") {
         return servePublicFile(res, "log-upload-viewer.html");
       }
+      if (
+        method === "GET" &&
+        (pathname === "/samples/stat-integration-sample" ||
+          pathname === "/samples/stat-integration-sample.html" ||
+          pathname === "/samples/injecto-package-install" ||
+          pathname === "/samples/injecto-package-install.html")
+      ) {
+        const samplePath = path.resolve(__dirname, "..", "docs", "samples", "stat-integration-sample.html");
+        if (!fs.existsSync(samplePath) || !fs.statSync(samplePath).isFile()) {
+          return sendJson(res, 404, { error: "not_found" });
+        }
+        const data = fs.readFileSync(samplePath);
+        return sendBytes(res, 200, "text/html; charset=utf-8", data);
+      }
 
       if (method === "GET" && pathname === "/login") {
         return servePublicFile(res, "login.html");
@@ -3957,6 +4379,10 @@ async function main() {
       if (msg === "invalid_request") return sendJson(res, 400, { error: "invalid_request" });
       if (msg === "unauthorized") return sendJson(res, 401, { error: "unauthorized" });
       if (msg === "unknown_agent") return sendJson(res, 404, { error: "unknown_agent" });
+      if (msg === "agent_ids_required") return sendJson(res, 400, { error: "agent_ids_required" });
+      if (msg === "invalid_window") return sendJson(res, 400, { error: "invalid_window" });
+      if (msg === "sleep_overlap") return sendJson(res, 409, { error: "sleep_overlap" });
+      if (msg === "unknown_window") return sendJson(res, 404, { error: "unknown_window" });
       if (msg === "unknown_service_instance") return sendJson(res, 404, { error: "unknown_service_instance" });
       if (msg === "service_not_dead") return sendJson(res, 409, { error: "service_not_dead" });
       if (msg === "service_not_live") return sendJson(res, 409, { error: "service_not_live" });

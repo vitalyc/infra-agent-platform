@@ -30,6 +30,7 @@ const STATUS_LABEL: Record<string, string> = {
   offline: "Offline",
   live: "Healthy",
   dead: "Offline",
+  sleeping: "Sleeping",
 };
 
 const STATUS_BADGE: Record<string, string> = {
@@ -85,6 +86,10 @@ const STATUS_BADGE: Record<string, string> = {
     "bg-sky-100 text-sky-800 border-sky-300",
     "dark:bg-sky-950/60 dark:text-sky-400 dark:border-sky-800/40",
   ),
+  sleeping: dualTheme(
+    "bg-indigo-100 text-indigo-800 border-indigo-300",
+    "dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800/40",
+  ),
 };
 
 const STATUS_BADGE_DEFAULT = dualTheme(
@@ -108,6 +113,7 @@ const STATUS_DOT: Record<string, string> = {
   dead: "bg-red-600 dark:bg-red-500",
   failed: "bg-red-600 dark:bg-red-500",
   running: "bg-sky-600 dark:bg-sky-400",
+  sleeping: "bg-indigo-600 dark:bg-indigo-300",
 };
 
 export function statusBadgeClass(status: string) {

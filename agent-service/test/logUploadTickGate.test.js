@@ -45,3 +45,23 @@ test("flush returns timeout when extra tick exceeds the cap", async () => {
   assert.equal(outcome, "timeout");
   await delay(100);
 });
+
+test("runExclusive waits for in-flight tick then runs fn", async () => {
+  let runs = 0;
+  const gate = createTickGate(async () => {
+    runs += 1;
+    await delay(40);
+  });
+
+  const first = gate.tick();
+  await delay(5);
+  let exclusiveRan = false;
+  await gate.runExclusive(async () => {
+    exclusiveRan = true;
+    assert.equal(runs, 1);
+  });
+  await first;
+  assert.equal(exclusiveRan, true);
+  assert.equal((await gate.tick()).skipped, false);
+  assert.equal(runs, 2);
+});

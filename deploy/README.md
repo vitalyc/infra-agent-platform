@@ -129,18 +129,21 @@ Same GitHub Actions → S3 → SSM → PM2 pattern as agent-service, but targets
 | Variable | Required | Example / notes |
 |----------|----------|-----------------|
 | `AWS_ROLE_TO_ASSUME` | yes | Same OIDC role as agent deploy |
-| `PLANE_INSTANCE_ID` | yes | `i-0ebd887c59201691d` |
+| `PLANE_INSTANCE_ID` | yes | Lab: `i-0ebd887c59201691d`. Prod: `i-004c160a4b18faab9` (`virtualott-infra-plane`) |
 | `DEPLOY_TARGET_ENV` | optional | `dev` — S3 prefix `control-plane/dev/<version>/` |
-| `CONTROL_PLANE_PORT` | optional | Health check port (workflow default **80** if unset; local listen default is 8090) |
+| `CONTROL_PLANE_PORT` | optional | Health check port (must match host `.env`). Workflow default **80** if unset. **Prod: `3000`**. |
 
 ### IAM on the control-plane EC2 instance
 
-The instance profile (e.g. `DTC-Dev-NodeAppServerRole`) needs:
+The instance profile needs:
 
 1. **`AmazonSSMManagedInstanceCore`** — so SSM Run Command works
 2. **S3 read on the deploy bucket** — the on-host script runs `aws s3 cp` as the instance role (GitHub only uploads; the instance downloads)
+3. **Runtime S3 for the catalog and s3-files** (same buckets as lab `DTC-Dev-NodeAppServerRole`): `infra-agent-platform-packages` (commands + installer zips), `installator-data`, script-upload prefix `tmp/script-uploads/`
 
-Example inline policy:
+Lab: `DTC-Dev-NodeAppServerRole`. Prod: `virtualott-infra-plane-role` / policy `virtualott-infra-plane-rolePolicy` (v2 adds packages + installator; v1 was deploy-bucket only, so Queue package job returned `s3:ListBucket` AccessDenied).
+
+Example (prod managed policy, truncated):
 
 ```json
 {
@@ -154,12 +157,21 @@ Example inline policy:
         "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an",
         "arn:aws:s3:::deployment-storage-988025273188-us-east-1-an/control-plane/*"
       ]
+    },
+    {
+      "Sid": "CommandsPackages",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetObject", "s3:PutObject"],
+      "Resource": [
+        "arn:aws:s3:::infra-agent-platform-packages",
+        "arn:aws:s3:::infra-agent-platform-packages/*"
+      ]
     }
   ]
 }
 ```
 
-Portal agent hosts use the same bucket under `infra-agent-platform/*`; copy that policy from a working agent role if available.
+Portal agent hosts use the deploy bucket under `infra-agent-platform/*`; copy that policy from a working agent role if available.
 
 ### Trigger
 
@@ -198,13 +210,21 @@ S3 layout mirrors local `commands/`: `*.zip` at prefix root (cross-platform) and
 After control-plane is live, set on each agent host `/opt/infra-agent/shared/.env`:
 
 ```text
-CONTROL_PLANE_BASE_URL=http://<control-plane-host>:8090
+# lab
+CONTROL_PLANE_BASE_URL=http://vtest.tgirb.com
+# production (ALB; no :3000)
+CONTROL_PLANE_BASE_URL=https://infra.virtualott.com
 ```
+
+Public production origin is ALB + ACM ([ADR-016](../docs/decisions/ADR-016-prod-alb-https.md)): `https://infra.virtualott.com` → instance HTTP `:3000`. CI health-checks loopback, not the public name.
 
 ### Post-deploy (control-plane host)
 
 ```bash
-curl -fsS http://127.0.0.1:8090/health
+# lab (port 80) or prod (port 3000) — use CONTROL_PLANE_PORT from .env
+curl -fsS http://127.0.0.1:${CONTROL_PLANE_PORT:-80}/health
+# prod public
+curl -fsS https://infra.virtualott.com/health
 ```
 
 ## Deploy s3-files

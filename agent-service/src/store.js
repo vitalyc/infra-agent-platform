@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { pickServiceVersion } = require("./serviceVersion");
 
 function normalizeInstanceKey(key) {
   return String(key || "").trim();
@@ -45,6 +46,7 @@ class InMemoryInventoryStore {
     const leaseSeconds = this.leaseSecondsDefault;
     const nextHeartbeatSeconds = this.nextHeartbeatSecondsDefault;
 
+    const existing = this.records.get(key);
     const rec = {
       serviceType,
       instanceKey,
@@ -52,7 +54,7 @@ class InMemoryInventoryStore {
       // keep original payload fields (metadata)
       meta: payload,
       pid: payload.pid,
-      version: payload.version,
+      version: pickServiceVersion(payload.version, existing && existing.version),
       leaseSeconds,
       nextHeartbeatSeconds,
       updatedAtMs: nowMs,
@@ -79,7 +81,7 @@ class InMemoryInventoryStore {
     }
     rec.meta = next;
     rec.pid = payload.pid || rec.pid;
-    rec.version = payload.version || rec.version;
+    rec.version = pickServiceVersion(payload.version, rec.version);
     rec.updatedAtMs = nowMs;
     rec.expiresAtMs = nowMs + rec.leaseSeconds * 1000;
 

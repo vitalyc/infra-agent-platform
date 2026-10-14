@@ -1,8 +1,8 @@
 # infra-agent-platform
 
-Outbound remote ops for AWS and arena hosts that cannot accept inbound SSH/WinRM: **see** the fleet, **install** via jobs, with a person at the Windows keyboard for disruptive work.
+Fleet remote operations for AWS EC2 and on-prem arena PCs: see which hosts and services are up, and install or update them through jobs. Arena machines allow outbound HTTP(S) to our domain only. On Windows, a person at the keyboard approves disruptive work.
 
-Not an LLM agent. `agent-service` is a host daemon. Details: [`docs/PROJECT.md`](docs/PROJECT.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+`agent-service` is a host daemon (the same role as an SSM agent), not an LLM. Injecto control (stat) is a separate system; the Injecto Dashboard calls this platform for remote installs. Details: [`docs/PROJECT.md`](docs/PROJECT.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ```mermaid
 flowchart LR
@@ -11,6 +11,11 @@ flowchart LR
   CP --> Portal["Operations Portal"]
   AgentUi["agent-ui"] -->|"Approve / Defer / Reject"| Agent
 ```
+
+## Environments
+
+- Production: https://infra.virtualott.com
+- Dev: http://vtest.tgirb.com
 
 ## Quick start (local)
 
@@ -44,3 +49,5 @@ Production deploy: [`deploy/README.md`](deploy/README.md).
 - [`docs/decisions/`](docs/decisions/README.md) — ADRs
 - [`docs/history/`](docs/history/README.md) — what changed when
 - [`docs/diagrams/`](docs/diagrams/README.md) — extra diagrams
+- [`control-plane/docs/stat-integration-api.md`](control-plane/docs/stat-integration-api.md) — Injecto control (stat): Bearer token, list packages, queue install, poll job log
+- [`control-plane/docs/samples/stat-integration-sample.html`](control-plane/docs/samples/stat-integration-sample.html) — one-page sample of stat → `http://vtest.tgirb.com` (token required)

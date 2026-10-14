@@ -766,6 +766,8 @@ function formatHostOptionLabel(h: HostListItem): string {
   if (name) parts.push(name);
   if (instanceId && instanceId !== name) parts.push(instanceId);
   if (!parts.length && instanceId) parts.push(instanceId);
+  if (h.internal_ip) parts.push(h.internal_ip);
+  if (h.public_ip && h.public_ip !== h.internal_ip) parts.push(h.public_ip);
   if (plat) parts.push(plat);
   if (h.injecto?.injecto_version) parts.push(`Injecto ${h.injecto.injecto_version}`);
   return parts.join(" · ") || h.agent_id;
@@ -778,6 +780,8 @@ function hostMatchesSearch(h: HostListItem, query: string): boolean {
     h.display_hostname,
     h.agent_id,
     h.ec2_instance_id,
+    h.internal_ip,
+    h.public_ip,
     h.commands_platform,
     h.os_family,
     h.injecto?.injecto_version,
@@ -852,7 +856,7 @@ function TargetHostPicker({
               ref={searchRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search hostname, instance id…"
+              placeholder="Search hostname, instance id, IP…"
               className="w-full bg-muted/40 border border-border rounded px-2 py-1.5 text-sm font-mono"
             />
           </div>

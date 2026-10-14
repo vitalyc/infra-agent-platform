@@ -109,3 +109,40 @@ test("LogUploader uploads agent console under reserved identity when files exist
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("resetSkipCache re-uploads unchanged files on the next tick", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-reinit-"));
+  const outPath = path.join(dir, "out.log");
+  fs.writeFileSync(outPath, "hello out\n");
+
+  const store = new InMemoryInventoryStore({});
+  const uploaded = [];
+  const uploader = new LogUploader({
+    store,
+    agentId: "i-test",
+    mode: "control_plane",
+    intervalMs: 1000,
+    maxUploadBytes: 1024,
+    verbose: false,
+    agentConsoleLogGlobs: outPath.replace(/\\/g, "/"),
+    uploadViaControlPlane: async () => {
+      uploaded.push(Date.now());
+    },
+  });
+
+  await uploader.tick();
+  assert.equal(uploaded.length, 1);
+  await uploader.tick();
+  assert.equal(uploaded.length, 1);
+  assert.equal(uploader.lastRun.skipped, 1);
+
+  uploader.resetSkipCache();
+  await uploader.tick();
+  assert.equal(uploaded.length, 2);
+  assert.equal(uploader.lastRun.uploaded, 1);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

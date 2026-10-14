@@ -21,8 +21,10 @@ test("parseLookupQuery requires at least one identity", () => {
   assert.equal(parseLookupQuery({}).ok, false);
   assert.equal(parseLookupQuery({}).error, "lookup_query_required");
   assert.equal(parseLookupQuery({ mac: "00:00:00:00:00:00" }).error, "invalid_mac");
+  assert.equal(parseLookupQuery({ ip: "not-an-ip" }).error, "invalid_ip");
   assert.equal(parseLookupQuery({ host_type: "other", hostname: "x" }).error, "unknown_host_type");
   assert.equal(parseLookupQuery({ hostname: "pc1" }).ok, true);
+  assert.equal(parseLookupQuery({ ip: "10.1.2.3" }).ok, true);
 });
 
 test("empty fleet returns empty matches", () => {
@@ -52,6 +54,13 @@ test("on-prem host matches MAC and hostname, not EC2", () => {
   assert.equal(byMac.matches[0].match_score, 80);
   assert.deepEqual(byMac.matches[0].matched_on, ["mac"]);
   assert.deepEqual(byMac.matches[0].macs, ["aa:bb:cc:dd:ee:ff"]);
+  assert.equal(byMac.matches[0].internal_ip, "10.1.2.3");
+
+  const byIp = lookupHosts([onPrem], { ip: "10.1.2.3", host_type: "injecto" }, opts);
+  assert.equal(byIp.matches.length, 1);
+  assert.equal(byIp.matches[0].agent_id, "ARENA-PC-01");
+  assert.equal(byIp.matches[0].match_score, 70);
+  assert.deepEqual(byIp.matches[0].matched_on, ["ip"]);
 
   const byEc2 = lookupHosts([onPrem], { ec2_instance_id: "i-abc" }, opts);
   assert.deepEqual(byEc2.matches, []);
@@ -173,4 +182,25 @@ test("portal Host column (agent_id Zeev1) and Windows computer name both match",
   const byMachine = lookupHosts([zeev], { hostname: "DESKTOP-FC6L8U4", host_type: "injecto" }, opts);
   assert.equal(byMachine.matches.length, 1);
   assert.equal(byMachine.matches[0].agent_id, "Zeev1");
+});
+
+test("lookup matches public IP from observed heartbeat address", () => {
+  const arena = rec({
+    agent_id: "ARENA-PC-02",
+    observed_client_ip: "203.0.113.55",
+    host_facts: {
+      hostname: "ARENA-PC-02",
+      injecto: { present: true },
+      network: {
+        primary_ip: "192.168.4.12",
+        interfaces: [{ interface: "Ethernet", address: "192.168.4.12" }],
+        ec2: null,
+      },
+    },
+  });
+  const byPublic = lookupHosts([arena], { ip: "203.0.113.55", host_type: "injecto" }, opts);
+  assert.equal(byPublic.matches.length, 1);
+  assert.equal(byPublic.matches[0].public_ip, "203.0.113.55");
+  assert.equal(byPublic.matches[0].internal_ip, "192.168.4.12");
+  assert.deepEqual(byPublic.matches[0].matched_on, ["ip"]);
 });

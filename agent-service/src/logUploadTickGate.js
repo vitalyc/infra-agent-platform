@@ -26,6 +26,28 @@ function createTickGate(runTick) {
   }
 
   /**
+   * Wait for any in-flight tick, then run `fn` as the exclusive current tick.
+   * Interval fires skip while this is running. Safe vs TOCTOU: after the wait,
+   * `current` is assigned without an await in between.
+   */
+  async function runExclusive(fn) {
+    while (current) {
+      try {
+        await current;
+      } catch {
+        // In-flight tick already logged by the runner.
+      }
+    }
+    const p = Promise.resolve()
+      .then(() => fn())
+      .finally(() => {
+        if (current === p) current = null;
+      });
+    current = p;
+    return p;
+  }
+
+  /**
    * @param {{ extraTick?: boolean, timeoutMs?: number }} [opts]
    * @returns {Promise<"ok"|"timeout">}
    */
@@ -61,7 +83,7 @@ function createTickGate(runTick) {
     }
   }
 
-  return { tick, flush };
+  return { tick, flush, runExclusive };
 }
 
 module.exports = { createTickGate, DEFAULT_FLUSH_TIMEOUT_MS };

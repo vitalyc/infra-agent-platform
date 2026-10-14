@@ -26,6 +26,10 @@ export type HostListItem = {
   ec2_instance_id?: string | null;
   /** Canonical MACs from heartbeat (`aa:bb:…`). Empty until the host agent reports them. */
   macs?: string[];
+  /** RFC1918 IPv4 derived from host NICs / EC2 private IP. */
+  internal_ip?: string | null;
+  /** Public IPv4 from EC2 IMDS, a public NIC, or the heartbeat source address. */
+  public_ip?: string | null;
   agent_status: string;
   os_family: string | null;
   commands_platform: string | null;
@@ -61,6 +65,26 @@ export type HostListItem = {
   alert_counts?: { open: number; last_24h: number };
   last_seen_at: string | null;
   agent_version: string | null;
+  /** Set while a sleep window is scheduled or active. Inventory is stale during `sleeping`. */
+  sleep?: HostSleep | null;
+};
+
+export type HostSleep = {
+  window_id: string;
+  batch_id: string | null;
+  status: "scheduled" | "sleeping" | string;
+  starts_at: string;
+  until: string;
+  timezone?: string | null;
+  deferred_reason?: "in_flight_job" | null;
+};
+
+export type SleepWindow = HostSleep & {
+  agent_id: string;
+  last_sleep_check_at?: string | null;
+  entered_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type HostDetail = HostListItem & {
@@ -187,6 +211,10 @@ export type PackageListItem = {
   catalog_scope?: string | null;
   package_version?: string | null;
   install_entries?: string[];
+  display_name?: string | null;
+  description?: string | null;
+  tags?: string[];
+  filename?: string | null;
 };
 
 export type PackagesResponse = {
@@ -196,6 +224,7 @@ export type PackagesResponse = {
   platforms?: string[];
   agent_id?: string | null;
   audience?: string | null;
+  tag?: string | null;
   packages: PackageListItem[];
   server_time?: string;
 };
@@ -215,6 +244,9 @@ export type PackageCommandsResponse = {
   catalog_scope?: string | null;
   kind?: string;
   package_version?: string | null;
+  display_name?: string | null;
+  description?: string | null;
+  tags?: string[];
   commands: PackageCommand[];
 };
 
@@ -289,6 +321,7 @@ export type JobSnapshot = {
   package_key?: string | null;
   package_version?: string | null;
   target_agent_ids?: string[];
+  batch_id?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
   last_log_at?: string | null;
@@ -349,6 +382,39 @@ export function fetchAuthMe() {
 
 export function fetchHosts() {
   return apiFetch<{ hosts: HostListItem[] }>("/api/v1/hosts");
+}
+
+export function fetchSleepWindows() {
+  return apiFetch<{ windows: SleepWindow[]; server_time: string }>("/api/v1/sleep-windows");
+}
+
+export function createSleepWindows(body: {
+  agent_ids: string[];
+  starts_at: string;
+  until: string;
+  timezone?: string | null;
+}) {
+  return apiFetch<{ batch_id: string; windows: SleepWindow[] }>("/api/v1/sleep-windows", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function wakeSleepWindows(body: { window_ids?: string[]; batch_id?: string }) {
+  return apiFetch<{ windows: SleepWindow[] }>("/api/v1/sleep-windows/wake", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function extendSleepWindows(body: { window_ids?: string[]; batch_id?: string; until: string }) {
+  return apiFetch<{ windows: SleepWindow[] }>("/api/v1/sleep-windows/extend", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 export function fetchHostDetail(agentId: string) {
@@ -498,8 +564,15 @@ export function fetchInstallatorModels() {
   return apiFetch<InstallatorModelsResponse>("/api/v1/installator/models");
 }
 
+export type CreateJobResponse = {
+  job_id: string;
+  job_ids?: string[];
+  batch_id?: string | null;
+  per_target?: Array<{ agent_id: string; job_id?: string; status: string }>;
+};
+
 export function createPackageJob(body: Record<string, unknown>) {
-  return apiFetch<{ job_id: string }>("/api/v1/jobs", {
+  return apiFetch<CreateJobResponse>("/api/v1/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

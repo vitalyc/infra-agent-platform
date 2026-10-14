@@ -26,6 +26,8 @@ const HOSTS_COLUMN_IDS = [
   "alerts",
   "lastSeen",
   "agentVer",
+  "publicIp",
+  "internalIp",
   "platform",
   "agentStatus",
   "environment",

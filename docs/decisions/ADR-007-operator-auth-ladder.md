@@ -36,6 +36,8 @@ Runtime ladder in control-plane:
 2. Else Cognito if `COGNITO_POOL_ID` + `COGNITO_CLIENT_ID` are set (admin group `COGNITO_ADMIN_GROUP`, code default **`control-plane`**)
 3. Else legacy bearer UI token
 
+Machine caller (Injecto stat), checked **before** that ladder: `CONTROL_PLANE_INTEGRATION_TOKEN` Bearer if configured. Unset → not accepted. See [ADR-015](ADR-015-injecto-stat-separate-idp.md).
+
 CP calls an auth **facade** (`createAuthFacade`) so the portal contract stays stable while the backend moves.
 
 ## Why
@@ -49,3 +51,5 @@ Three mechanisms in one process during migration. Debug routes kept for POC when
 ## Consequences
 
 Finish auth-service cutover, then drop direct Cognito from control-plane. Do not restore a default debug token.
+
+Injecto control (stat) is a **separate** identity domain and may use another Cognito pool. That caller authenticates to infra with `CONTROL_PLANE_INTEGRATION_TOKEN`, not with Injecto UI cookies. See [ADR-015](ADR-015-injecto-stat-separate-idp.md).

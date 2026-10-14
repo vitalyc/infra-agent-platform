@@ -2,6 +2,9 @@
   "schema_version": 1,
   "package_key": "restart-host",
   "package_version": "1.0.2",
+  "display_name": "Restart host",
+  "description": "Reboot the machine after operator approval on Windows, or immediately on Linux.",
+  "tags": ["common"],
   "commands": [
     {
       "command_ref": "restart-host/windows",

@@ -166,6 +166,11 @@ class LogUploader {
     return Boolean(this.client && this.bucket);
   }
 
+  /** Drop size/mtime skip cache so the next tick re-uploads unchanged files. */
+  resetSkipCache() {
+    this.lastUploaded.clear();
+  }
+
   async uploadOneFile(serviceType, instanceKey, absPath, relPath) {
     const basename = path.basename(absPath);
     const fileRelPath = relPath || basename;

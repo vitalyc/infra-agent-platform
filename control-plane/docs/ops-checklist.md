@@ -47,6 +47,10 @@ Expected behavior:
 
 ## 5) S3/IAM permissions
 
+### For package catalog (Queue package job)
+
+Role used by control-plane must allow `s3:ListBucket` on `infra-agent-platform-packages` and `s3:GetObject` on `commands/*` (and `win/` / `AL2023/`). Missing ListBucket shows as portal `internal_error` / AccessDenied. Prod role: `virtualott-infra-plane-role`.
+
 ### For control-plane log viewer
 
 Role used by control-plane must allow:
@@ -103,6 +107,7 @@ How to read the result:
 ## 7) Anti-overlap guardrails (agent)
 
 - Agent log upload tick is single-flight by design (no overlapping waves).
+- `GET /v1/debug/log-upload` (package `log-upload`) waits for an in-flight tick, then runs one exclusive tick.
 - Optionally keep:
   - `LOG_UPLOAD_MAX_BYTES` low enough (for example `1048576`)
   - `LOG_UPLOAD_INTERVAL_MS` higher for slower links (for example `120000` or `300000`)

@@ -29,7 +29,7 @@ Before running `agent-service/install-linux` or `agent-service/install-windows` 
 
 Place deploy-only auth in `packages/agent-service/.npmrc` before building the zip (gitignored; falls back to `agent-service/.npmrc`).
 
-Default host `.env` is bundled as `shared/.env.default` in the zip from `packages/agent-service/.env.default` (override with `-DefaultEnvFile`). Windows install seeds `C:\infra-agent\shared\.env` from that file when missing.
+Default host `.env` is bundled as `shared/.env.default` in the zip from `packages/agent-service/.env.default` (gitignored; override with `-DefaultEnvFile`). Windows/Linux install seeds `shared/.env` from that file **only when missing**. Current default points at prod `https://infra.virtualott.com`.
 
 ## Package commands
 
