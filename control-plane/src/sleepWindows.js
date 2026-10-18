@@ -1,9 +1,8 @@
 /**
- * Host sleep windows. The agent process stays up; for the window it stops inventory,
- * log upload, job polls, and host probes. A short sleep-check keeps the control token
- * alive and lets an operator wake or extend the window early.
+ * One-time sleep windows. The agent process stays up and keeps a cheap keepalive.
+ * Weekly rules live in sleepSchedules.js and are resolved into the same window shape.
  *
- * One record per host. A multi-host schedule shares batch_id.
+ * One open one-time record per host. A multi-host Sleep now shares batch_id.
  */
 
 const SLEEP_CHECK_INTERVAL_MS = 10 * 60 * 1000;
@@ -110,23 +109,44 @@ function blocksJobs(w, nowMs) {
   return Number.isFinite(start) && nowMs >= start;
 }
 
-function contactMs(w) {
-  return Math.max(parseIso(w && w.last_sleep_check_at) || 0, parseIso(w && w.entered_at) || 0);
-}
-
 /**
- * Portal connectivity while a window is in effect.
- * "sleeping" — agent has entered and a sleep-check is fresh.
- * "dead" — agent entered, then sleep-checks stopped.
+ * Portal connectivity while the agent has entered sleep.
+ * "sleeping" — keepalive heartbeat is still inside the normal dead timeout.
+ * "dead" — heartbeats stopped, so the host is offline even if the window has not ended.
  * null — use the normal heartbeat live/dead rule.
  */
-function connectivityOverride(w, nowMs, staleMs = SLEEP_CHECK_STALE_MS) {
+function connectivityOverride(w, nowMs, lastSeenAt, deadTimeoutMs = 90 * 1000) {
   if (!w || w.status !== "sleeping") return null;
   const until = parseIso(w.until);
   if (!Number.isFinite(until) || until <= nowMs) return null;
-  const contact = contactMs(w);
-  if (!contact || nowMs - contact >= staleMs) return "dead";
+  const seen = typeof lastSeenAt === "number" ? lastSeenAt : parseIso(lastSeenAt);
+  const timeout = Number(deadTimeoutMs);
+  const staleMs = Number.isFinite(timeout) && timeout > 0 ? timeout : 90 * 1000;
+  if (!Number.isFinite(seen) || nowMs - seen >= staleMs) return "dead";
   return "sleeping";
+}
+
+/**
+ * A sleeping keepalive updates CPU, memory, and uptime only.
+ * Disk and everything else already on the host stay as they were.
+ */
+function mergeSleepingHostStatus(prev, incoming) {
+  const prevStatus = prev && typeof prev === "object" ? prev : {};
+  const prevSystem = prevStatus.system && typeof prevStatus.system === "object" ? prevStatus.system : {};
+  const nextStatus = incoming && typeof incoming === "object" ? incoming : {};
+  const nextSystem = nextStatus.system && typeof nextStatus.system === "object" ? nextStatus.system : {};
+  return {
+    ...prevStatus,
+    health: nextStatus.health || prevStatus.health || { status: "ok" },
+    uptime_seconds: nextStatus.uptime_seconds != null ? nextStatus.uptime_seconds : prevStatus.uptime_seconds ?? null,
+    system: {
+      ...prevSystem,
+      collected_at: nextSystem.collected_at || prevSystem.collected_at || null,
+      cpu_percent: nextSystem.cpu_percent != null ? nextSystem.cpu_percent : prevSystem.cpu_percent ?? null,
+      memory: nextSystem.memory || prevSystem.memory || null,
+      disk: Array.isArray(prevSystem.disk) ? prevSystem.disk : [],
+    },
+  };
 }
 
 /** Host-list annotation for an upcoming or active window. */
@@ -187,6 +207,7 @@ module.exports = {
   isOpen,
   blocksJobs,
   connectivityOverride,
+  mergeSleepingHostStatus,
   hostSleepView,
   directiveFor,
   shouldList,

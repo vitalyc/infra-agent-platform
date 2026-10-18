@@ -50,7 +50,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`, `control-plane-url`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
-There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.4** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
+There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.5** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
 
 ### Control-plane
 
@@ -102,8 +102,8 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 Push:
 
 - `POST /api/v1/agents/enroll`
-- `POST /api/v1/agents/{agent_id}/heartbeat` every `CONTROL_PLANE_PUSH_MS` (default 5s) — inventory, host_facts, host_status. The response may include `sleep` (a quiet window).
-- `POST /api/v1/agents/{agent_id}/sleep-check` about every 10 minutes while that window is active — no inventory
+- `POST /api/v1/agents/{agent_id}/heartbeat` every `CONTROL_PLANE_PUSH_MS` (default 5s) — inventory, host_facts, host_status. The response may include `sleep`. During a Windows sleep the same call continues with `sleeping: true` and only CPU, memory, and uptime.
+- `POST /api/v1/agents/{agent_id}/sleep-check` — confirm or extend a window without inventory. Wake also arrives on the next heartbeat.
 - Job `state` / `logs` / `progress` / `result`
 - Optional `POST .../logs/upload` when `LOG_UPLOAD_MODE=control_plane`
 
@@ -119,7 +119,7 @@ Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agen
 
 ### Host sleep
 
-An operator schedules a one-shot UTC window per host (shared `batch_id` for a selection) from the portal Sleep page. The agent process stays up and the loopback app API stays up. From `starts_at` until `until` it stops heartbeats, job polls, log upload, PM2/process discovery, and Windows probes. It persists the window at `shared/sleep-window.json` and wakes on a local timer aligned to control-plane `server_time`. A sleep-check every 10 minutes (inside the 900s control-token TTL) can wake or extend the window; that change is visible on the next check. Entry waits if a job is `downloading`, `running`, or `awaiting_user`. After the window, queued jobs are delivered as for any host that came back. See [ADR-018](decisions/ADR-018-agent-sleep-windows.md).
+Sleep is for Windows injectors. The portal Sleep page holds weekly UTC rules and a one-time Sleep now. The agent process and the loopback app API stay up. During the window it keeps a cheap heartbeat (Node CPU, memory, uptime) and stops log upload, job polls, PM2 `jlist`, process discovery, and Windows disk probes. Control-plane does not replace frozen disk, network, or host facts on that heartbeat. The agent persists `shared/sleep-window.json` and wakes on a local timer aligned to control-plane `server_time` if the control-plane is down. Entry waits if a job is `downloading`, `running`, or `awaiting_user`. After the window, queued jobs are delivered as for any host that came back. Linux agents ignore `sleep`. See [ADR-018](decisions/ADR-018-agent-sleep-windows.md).
 
 ## Identity
 
@@ -153,7 +153,7 @@ Service lifecycle:
 | `missing` | Absent; within `CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS` (default 90s) |
 | `dead` | Missing longer than dead timeout; later cleaned up (`CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS`, default 10 min) |
 
-Host `agent_status` is `live` vs `dead` by heartbeat freshness (same 90s default). During an acknowledged sleep window with a fresh sleep-check (two intervals, 20 minutes) it is `sleeping`, and the service snapshot is frozen. A sleep-check that stops arriving makes the host `dead`.
+Host `agent_status` is `live` vs `dead` by heartbeat freshness (same 90s default). During an acknowledged Windows sleep with a fresh keepalive it is `sleeping`, and the service snapshot is frozen. If those heartbeats stop, the host is `dead`.
 
 Tags are flat key/value objects (not a tag table). Environment/product can arrive from app tags, `AGENT_TAG_*`, EC2 tags, operator PUTs — precedence is implemented in more than one place and is **not fully consistent**. See [ADR-004](decisions/ADR-004-json-state-store.md) for store shape; tag-resolver cleanup is a roadmap item.
 
@@ -242,7 +242,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 | Failure | Behavior |
 |---------|----------|
 | Agent offline | Host goes `dead` after heartbeat timeout; jobs stay `queued` until the agent returns (or operator cancels). |
-| Host sleep window | Agent stays up and quiet. Portal shows `sleeping` while sleep-checks arrive. Queued jobs wait until the window ends or an operator wakes the host, then run. Control-plane down during the window: the agent keeps the local `until`. |
+| Host sleep window | Windows agent stays up and sends a cheap keepalive. Portal shows `sleeping` while that heartbeat is fresh, otherwise `dead`. Queued jobs wait until the window ends or an operator wakes the host, then run. Control-plane down during the window: the agent keeps the local `until`. |
 | Control-plane offline | Agent retries enroll/heartbeat/job posts; local apps keep talking to the agent (must not block the host app if CP is down). |
 | Network blip mid-download | `PACKAGE_DOWNLOAD_MAX_ATTEMPTS` (default 5) with backoff. No Range/resume on zip catalog path today. |
 | Operator defer | Requeue with `retry_after`; not terminal. |

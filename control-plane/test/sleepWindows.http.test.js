@@ -66,7 +66,7 @@ async function main() {
         headers: { Authorization: `Bearer ${BOOTSTRAP_TOKEN}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           agent_id: agentId,
-          host_facts: { hostname: agentId },
+          host_facts: { hostname: agentId, os_family: "windows" },
         }),
       });
       assert.equal(r.status, 200, "enroll should succeed");
@@ -79,7 +79,7 @@ async function main() {
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           agent_id: agentId,
-          host_facts: { hostname: agentId },
+          host_facts: { hostname: agentId, os_family: "windows" },
           host_status: {},
           service_instances: [
             { service_type: "injecto", instance_key: "main", status: "live" },
@@ -129,6 +129,13 @@ async function main() {
     const windowA = created.windows.find((w) => w.agent_id === "sleep-a");
     const directed = await heartbeat("sleep-a", tokenA, {
       sleep_ack: { window_id: windowA.window_id, phase: "deferred" },
+      host_status: {
+        system: {
+          cpu_percent: 4,
+          disk: [{ mount: "C:", used_percent: 10 }],
+          memory: { total_bytes: 1000, free_bytes: 400, used_bytes: 600 },
+        },
+      },
     });
     assert.equal(directed.sleep.window_id, windowA.window_id);
 
@@ -178,6 +185,24 @@ async function main() {
     const sleeping = (await hostsSleeping.json()).hosts.find((h) => h.agent_id === "sleep-a");
     assert.equal(sleeping.agent_status, "sleeping");
     assert.equal(sleeping.service_counts.live, 1);
+
+    const cheap = await heartbeat("sleep-a", tokenA, {
+      sleeping: true,
+      host_facts: { hostname: "replaced-while-asleep" },
+      host_status: {
+        uptime_seconds: 42,
+        system: { cpu_percent: 0.5, memory: { total_bytes: 100, free_bytes: 40, used_bytes: 60 } },
+      },
+      service_instances: [],
+    });
+    assert.equal(cheap.sleep.window_id, windowA.window_id);
+    const hostsAfterCheap = await fetch(`${BASE}/api/v1/hosts`, { headers: uiHeaders() });
+    const cheapHost = (await hostsAfterCheap.json()).hosts.find((h) => h.agent_id === "sleep-a");
+    assert.equal(cheapHost.agent_status, "sleeping");
+    assert.equal(cheapHost.service_counts.live, 1, "a cheap heartbeat must not age services");
+    assert.equal(cheapHost.metrics.cpu_percent, 0.5);
+    assert.equal(cheapHost.metrics.disk[0].mount, "C:");
+    assert.notEqual(cheapHost.display_hostname, "replaced-while-asleep");
 
     const extendedUntil = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
     const extendResp = await fetch(`${BASE}/api/v1/sleep-windows/extend`, {

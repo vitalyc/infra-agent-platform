@@ -71,6 +71,7 @@ import {
 } from "../components/ui/portalUi";
 
 import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent, memPeakPercent } from "../lib/hostUi";
+import { formatSleepUntil } from "../lib/sleepTime";
 
 import { hostMatchesPortalEnvFilter, hostMatchesPortalHostTypeFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
@@ -362,7 +363,7 @@ function buildDataColumns(): HostsColumnDef[] {
             <StatusBadge status={status} raw className="normal-case" />
             {status === "sleeping" && sleep?.until ? (
               <span className="text-[10px] text-muted-foreground" title={sleep.until}>
-                until {new Date(sleep.until).toLocaleString()}
+                {formatSleepUntil(sleep.until)}
               </span>
             ) : null}
             {sleep?.deferred_reason === "in_flight_job" ? (

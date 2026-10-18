@@ -481,12 +481,37 @@ function metricsForPid(metricsByPid, pid) {
   return metricsByPid.get(key) || undefined;
 }
 
+/**
+ * CPU and memory the Node process can read without spawning a console.
+ * Used while a Windows host is asleep: no tasklist, disk, nvidia-smi, or reg.exe.
+ */
+function collectLightweightSystemMetrics() {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  let cpuPercent = null;
+  try {
+    cpuPercent = readSystemCpuPercentFromOsCpus();
+  } catch (_) {
+    cpuPercent = null;
+  }
+  return {
+    collected_at: new Date().toISOString(),
+    cpu_percent: cpuPercent,
+    memory: {
+      total_bytes: totalMem,
+      free_bytes: freeMem,
+      used_bytes: Math.max(0, totalMem - freeMem),
+    },
+  };
+}
+
 module.exports = {
   AGENT_VERSION,
   buildHostFacts,
   collectNetworkInfo,
   collectLocalNetworkInterfaces,
   collectSystemMetrics,
+  collectLightweightSystemMetrics,
   collectProcessMetrics,
   metricsForPid,
   computeCpuPercentFromDelta,
