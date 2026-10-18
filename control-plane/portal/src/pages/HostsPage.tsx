@@ -22,9 +22,13 @@ import {
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { ChevronRight, Columns3, Package } from "lucide-react";
+import { ChevronRight, Columns3 } from "lucide-react";
 
 import {
+
+  createSleepNow,
+
+  createSleepSchedule,
 
   deleteHostsView,
 
@@ -71,7 +75,7 @@ import {
 } from "../components/ui/portalUi";
 
 import { cpuPeakPercent, diskPercent, formatRelativeTime, hostHealth, memPercent, memPeakPercent } from "../lib/hostUi";
-import { formatSleepUntil } from "../lib/sleepTime";
+import { dayLabel, formatSleepUntil } from "../lib/sleepTime";
 
 import { hostMatchesPortalEnvFilter, hostMatchesPortalHostTypeFilter, hostMatchesPortalProductFilter, usePortalFilters } from "../lib/portalFilters";
 import { HOSTS_COLUMN_IDS, HOSTS_COLUMN_LABELS, visibleColumnIds, visibilityFromColumnIds } from "../lib/hostView";
@@ -618,6 +622,12 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
   const [packageJobHosts, setPackageJobHosts] = useState<HostListItem[] | null>(null);
 
+  const [invalidateOpen, setInvalidateOpen] = useState(false);
+
+  const [scheduleAgentIds, setScheduleAgentIds] = useState<string[] | null>(null);
+
+  const [sleepNowAgentIds, setSleepNowAgentIds] = useState<string[] | null>(null);
+
   const [focusJob, setFocusJob] = useState<{ agentId: string; jobId: string } | null>(null);
 
   const [saveTitle, setSaveTitle] = useState("");
@@ -680,6 +690,43 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
     [hosts, search, statusFilter, selectedEnvs, selectedProducts, selectedHostTypes],
 
   );
+
+  const selectedHostRows = useMemo(
+    () => filteredHosts.filter((host) => rowSelection.has(host.agent_id)),
+    [filteredHosts, rowSelection],
+  );
+  const windowsHostIds = selectedHostRows.filter(isWindowsHost).map((host) => host.agent_id);
+  const skippedLinux = selectedHostRows.length - windowsHostIds.length;
+  const sleepActionTitle = windowsHostIds.length
+    ? skippedLinux > 0
+      ? `${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} skipped. Sleep is Windows only.`
+      : undefined
+    : "Sleep is only for Windows hosts";
+  const hostActionItems: ActionMenuItem[] = [
+    {
+      label: "Deploy package",
+      onClick: () => {
+        if (selectedHostRows.length) setPackageJobHosts(selectedHostRows);
+      },
+    },
+    {
+      label: "Invalidate",
+      danger: true,
+      onClick: () => setInvalidateOpen(true),
+    },
+    {
+      label: "New schedule",
+      disabled: windowsHostIds.length === 0,
+      title: sleepActionTitle,
+      onClick: () => setScheduleAgentIds(windowsHostIds),
+    },
+    {
+      label: "Sleep now",
+      disabled: windowsHostIds.length === 0,
+      title: sleepActionTitle,
+      onClick: () => setSleepNowAgentIds(windowsHostIds),
+    },
+  ];
 
 
 
@@ -1004,50 +1051,32 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
 
 
-          <button
-
-            type="button"
-
+          <ActionMenu
             disabled={rowSelection.size === 0}
-
-            title={
-              rowSelection.size === 0
-                ? "Select hosts to deploy the same package command"
-                : `Deploy package to ${rowSelection.size} selected host(s)`
-            }
-
-            onClick={() => {
-              const selected = filteredHosts.filter((h) => rowSelection.has(h.agent_id));
-              if (selected.length) setPackageJobHosts(selected);
-            }}
-
-            className={cn(
-
-              "flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-all",
-
+            buttonClassName={cn(
+              "w-auto h-auto px-2.5 py-1.5 rounded-md text-xs font-medium border transition-all",
               rowSelection.size > 0
-
-                ? "bg-primary/20 border-primary/40 text-primary hover:bg-primary/30 cursor-pointer"
-
-                : "bg-muted/20 border-border/50 text-muted-foreground/40 cursor-not-allowed",
-
+                ? "bg-primary/20 border-primary/40 text-primary hover:bg-primary/30"
+                : "bg-muted/20 border-border/50 text-muted-foreground/40",
             )}
-
-          >
-
-            <Package className="w-3.5 h-3.5" />
-
-            Deploy Package
-
-          </button>
+            trigger={
+              <span>
+                {rowSelection.size > 0
+                  ? `Do on ${rowSelection.size} selected host${rowSelection.size === 1 ? "" : "s"}`
+                  : "Do on selected hosts"}
+              </span>
+            }
+            items={hostActionItems}
+          />
 
           <InvalidateSelectedHostsButton
-            hosts={filteredHosts
-              .filter((h) => rowSelection.has(h.agent_id))
-              .map((h) => ({
-                agentId: h.agent_id,
-                displayName: h.display_hostname || h.agent_id,
-              }))}
+            hideTrigger
+            open={invalidateOpen}
+            onOpenChange={setInvalidateOpen}
+            hosts={selectedHostRows.map((h) => ({
+              agentId: h.agent_id,
+              displayName: h.display_hostname || h.agent_id,
+            }))}
             onInvalidated={handleHostsInvalidated}
           />
 
@@ -1416,6 +1445,22 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 
       )}
 
+      {scheduleAgentIds && (
+        <HostScheduleModal
+          agentIds={scheduleAgentIds}
+          skippedLinux={skippedLinux}
+          onClose={() => setScheduleAgentIds(null)}
+        />
+      )}
+
+      {sleepNowAgentIds && (
+        <HostSleepNowModal
+          agentIds={sleepNowAgentIds}
+          skippedLinux={skippedLinux}
+          onClose={() => setSleepNowAgentIds(null)}
+        />
+      )}
+
       {packageJobHosts && packageJobHosts.length > 0 && (
         <PackageJobModal
           hosts={packageJobHosts}
@@ -1440,6 +1485,157 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
 }
 
 
+
+function isWindowsHost(host: HostListItem) {
+  return host.os_family === "windows" || host.commands_platform === "win";
+}
+
+function sleepActionMessage(err: unknown) {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg === "agent_has_schedule") {
+    return "One of these hosts already has a weekly rule. Edit that rule on the Sleep page.";
+  }
+  if (msg === "platform_not_windows") return "Sleep applies only to Windows hosts.";
+  return msg;
+}
+
+const SLEEP_PRESETS = [
+  { id: "30m", label: "30 minutes" },
+  { id: "1h", label: "1 hour" },
+  { id: "4h", label: "4 hours" },
+  { id: "tomorrow", label: "Until 00:00 UTC" },
+] as const;
+
+function HostScheduleModal({
+  agentIds,
+  skippedLinux,
+  onClose,
+}: {
+  agentIds: string[];
+  skippedLinux: number;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [days, setDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [sleepAt, setSleepAt] = useState("20:00");
+  const [wakeAt, setWakeAt] = useState("07:00");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function create() {
+    setBusy(true);
+    setError(null);
+    try {
+      await createSleepSchedule({
+        name: name.trim(),
+        days,
+        sleep_at: sleepAt,
+        wake_at: wakeAt,
+        agent_ids: agentIds,
+      });
+      onClose();
+    } catch (err) {
+      setError(sleepActionMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="New schedule" onClose={onClose}>
+      <p className="text-[11px] text-muted-foreground">
+        {agentIds.length} Windows host{agentIds.length === 1 ? "" : "s"}. Times are UTC. A running job is not interrupted.
+        You can edit this rule later on the Sleep page.
+        {skippedLinux > 0 ? ` ${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} in the selection are not included.` : ""}
+      </p>
+      <label className="block text-xs text-muted-foreground">
+        Name
+        <input className={inputClassName("w-full mt-1")} value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      <div className="flex flex-wrap gap-1">
+        {[1, 2, 3, 4, 5, 6, 7].map((day) => {
+          const on = days.includes(day);
+          return (
+            <button
+              key={day}
+              type="button"
+              className={on ? btnPrimaryClassName() : btnGhostClassName()}
+              onClick={() => setDays(on ? days.filter((item) => item !== day) : [...days, day].sort())}
+            >
+              {dayLabel(day)}
+            </button>
+          );
+        })}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-xs text-muted-foreground">
+          Sleep at (UTC)
+          <input className={inputClassName("w-full mt-1")} value={sleepAt} onChange={(event) => setSleepAt(event.target.value)} />
+        </label>
+        <label className="text-xs text-muted-foreground">
+          Wake at (UTC)
+          <input className={inputClassName("w-full mt-1")} value={wakeAt} onChange={(event) => setWakeAt(event.target.value)} />
+        </label>
+      </div>
+      {error ? <div className="text-sm text-red-400">{error}</div> : null}
+      <button type="button" className={btnPrimaryClassName()} disabled={busy || !name.trim() || !days.length} onClick={() => void create()}>
+        {busy ? "Creating…" : "Create"}
+      </button>
+    </Modal>
+  );
+}
+
+function HostSleepNowModal({
+  agentIds,
+  skippedLinux,
+  onClose,
+}: {
+  agentIds: string[];
+  skippedLinux: number;
+  onClose: () => void;
+}) {
+  const [preset, setPreset] = useState<(typeof SLEEP_PRESETS)[number]["id"]>("1h");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      await createSleepNow({ agent_ids: agentIds, preset });
+      onClose();
+    } catch (err) {
+      setError(sleepActionMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Sleep now" onClose={onClose}>
+      <p className="text-[11px] text-muted-foreground">
+        {agentIds.length} Windows host{agentIds.length === 1 ? "" : "s"}. One-time window in UTC. A weekly rule stays in place.
+        {skippedLinux > 0 ? ` ${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} in the selection are not included.` : ""}
+      </p>
+      <div className="flex flex-wrap gap-1">
+        {SLEEP_PRESETS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={preset === item.id ? btnPrimaryClassName() : btnGhostClassName()}
+            onClick={() => setPreset(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {error ? <div className="text-sm text-red-400">{error}</div> : null}
+      <button type="button" className={btnPrimaryClassName()} disabled={busy} onClick={() => void submit()}>
+        {busy ? "Starting…" : "Sleep"}
+      </button>
+    </Modal>
+  );
+}
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
 

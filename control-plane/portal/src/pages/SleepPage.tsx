@@ -30,6 +30,41 @@ function hostName(host: SleepBoardHost) {
   return host.display_hostname || host.agent_id;
 }
 
+function listText(values: string[] | undefined) {
+  const items = (values || []).map((item) => String(item).trim()).filter((item) => item && item !== "unassigned");
+  return items.length ? items.join(", ") : "—";
+}
+
+function hostMatchesQuery(host: SleepBoardHost, query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const hay = [
+    host.display_hostname,
+    host.agent_id,
+    host.ec2_instance_id,
+    host.internal_ip,
+    host.public_ip,
+    ...(host.environments || []),
+    ...(host.products || []),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return hay.includes(needle);
+}
+
+function IdentityCells({ host }: { host: SleepBoardHost }) {
+  return (
+    <>
+      <td className="py-1.5 pr-2 font-mono text-xs text-muted-foreground">{host.ec2_instance_id || "—"}</td>
+      <td className="py-1.5 pr-2 font-mono text-xs text-muted-foreground">{host.internal_ip || "—"}</td>
+      <td className="py-1.5 pr-2 font-mono text-xs text-muted-foreground">{host.public_ip || "—"}</td>
+      <td className="py-1.5 pr-2 text-xs text-muted-foreground">{listText(host.environments)}</td>
+      <td className="py-1.5 pr-2 text-xs text-muted-foreground">{listText(host.products)}</td>
+    </>
+  );
+}
+
 function rowKind(host: SleepBoardHost) {
   if (host.agent_status === "dead") return "offline";
   if (host.agent_status === "sleeping") return "sleeping";
@@ -54,6 +89,7 @@ export function SleepPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [machineQuery, setMachineQuery] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -84,6 +120,10 @@ export function SleepPage() {
   const selectedHosts = useMemo(
     () => (selected ? hosts.filter((host) => host.schedule_id === selected.schedule_id) : []),
     [hosts, selected],
+  );
+  const visibleHosts = useMemo(
+    () => selectedHosts.filter((host) => hostMatchesQuery(host, machineQuery)),
+    [selectedHosts, machineQuery],
   );
   const freeHosts = useMemo(() => hosts.filter((host) => !host.schedule_id), [hosts]);
 
@@ -209,64 +249,87 @@ export function SleepPage() {
                 </button>
               </div>
               <WeekTimeline schedule={selected} />
-              <div className="mt-3 flex items-center justify-between">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-muted-foreground">Machines</div>
-                <button type="button" className={btnGhostClassName()} onClick={() => setAddOpen(true)}>
-                  Add machines
-                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    className={inputClassName("w-64")}
+                    value={machineQuery}
+                    placeholder="Search name, instance, IP, environment, product"
+                    onChange={(event) => setMachineQuery(event.target.value)}
+                  />
+                  <button type="button" className={btnGhostClassName()} onClick={() => setAddOpen(true)}>
+                    Add machines
+                  </button>
+                </div>
               </div>
-              <table className="w-full mt-2 text-sm">
-                <thead className="text-[11px] text-muted-foreground">
-                  <tr>
-                    <th className="text-left font-medium py-1">Host</th>
-                    <th className="text-left font-medium py-1">Status</th>
-                    <th className="text-left font-medium py-1">Last seen</th>
-                    <th className="text-left font-medium py-1">Next</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedHosts.map((host) => (
-                    <tr key={host.agent_id} className="border-t border-border">
-                      <td className="py-1.5 pr-2">{hostName(host)}</td>
-                      <td className="py-1.5 pr-2">
-                        <RowStatus host={host} nowMs={nowMs} />
-                      </td>
-                      <td className="py-1.5 pr-2 text-xs text-muted-foreground">
-                        {host.last_seen_at ? formatRelativeTime(host.last_seen_at) : "—"}
-                      </td>
-                      <td className="py-1.5 pr-2 text-xs text-muted-foreground">{nextLabel(host)}</td>
-                      <td className="py-1.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          className={btnGhostClassName("mr-1")}
-                          disabled={busy || rowKind(host) === "awake"}
-                          onClick={() => run(() => wakeAgents([host.agent_id]))}
-                        >
-                          Wake
-                        </button>
-                        <button
-                          type="button"
-                          className={btnGhostClassName()}
-                          disabled={busy}
-                          onClick={() =>
-                            run(() => setSleepScheduleAgents(selected.schedule_id, { op: "remove", agent_ids: [host.agent_id] }))
-                          }
-                        >
-                          Remove
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {!selectedHosts.length ? (
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-[11px] text-muted-foreground">
                     <tr>
-                      <td colSpan={5} className="py-3 text-sm text-muted-foreground">
-                        No machines on this schedule.
-                      </td>
+                      <th className="text-left font-medium py-1 pr-2">Name</th>
+                      <th className="text-left font-medium py-1 pr-2">Instance ID</th>
+                      <th className="text-left font-medium py-1 pr-2">Internal IP</th>
+                      <th className="text-left font-medium py-1 pr-2">External IP</th>
+                      <th className="text-left font-medium py-1 pr-2">Environment</th>
+                      <th className="text-left font-medium py-1 pr-2">Product</th>
+                      <th className="text-left font-medium py-1 pr-2">Status</th>
+                      <th className="text-left font-medium py-1 pr-2">Last seen</th>
+                      <th className="text-left font-medium py-1 pr-2">Next</th>
+                      <th />
                     </tr>
-                  ) : null}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {visibleHosts.map((host) => (
+                      <tr key={host.agent_id} className="border-t border-border">
+                        <td className="py-1.5 pr-2">{hostName(host)}</td>
+                        <IdentityCells host={host} />
+                        <td className="py-1.5 pr-2">
+                          <RowStatus host={host} nowMs={nowMs} />
+                        </td>
+                        <td className="py-1.5 pr-2 text-xs text-muted-foreground whitespace-nowrap">
+                          {host.last_seen_at ? formatRelativeTime(host.last_seen_at) : "—"}
+                        </td>
+                        <td className="py-1.5 pr-2 text-xs text-muted-foreground whitespace-nowrap">{nextLabel(host)}</td>
+                        <td className="py-1.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            className={btnGhostClassName("mr-1")}
+                            disabled={busy || rowKind(host) === "awake"}
+                            onClick={() => run(() => wakeAgents([host.agent_id]))}
+                          >
+                            Wake
+                          </button>
+                          <button
+                            type="button"
+                            className={btnGhostClassName()}
+                            disabled={busy}
+                            onClick={() =>
+                              run(() => setSleepScheduleAgents(selected.schedule_id, { op: "remove", agent_ids: [host.agent_id] }))
+                            }
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {!selectedHosts.length ? (
+                      <tr>
+                        <td colSpan={10} className="py-3 text-sm text-muted-foreground">
+                          No machines on this schedule.
+                        </td>
+                      </tr>
+                    ) : null}
+                    {selectedHosts.length > 0 && !visibleHosts.length ? (
+                      <tr>
+                        <td colSpan={10} className="py-3 text-sm text-muted-foreground">
+                          No machines match this search.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
             </>
           ) : (
             <div className="text-sm text-muted-foreground">Create a schedule to pick Windows machines and a UTC window.</div>
@@ -380,15 +443,17 @@ function ModalFrame({
   title,
   children,
   onClose,
+  wide,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  wide?: boolean;
 }) {
   return (
     <div className="fixed inset-0 z-40 bg-black/50 flex items-start justify-center p-6" onClick={onClose}>
       <div
-        className="w-full max-w-lg rounded-md border border-border bg-card p-4"
+        className={cn("w-full rounded-md border border-border bg-card p-4", wide ? "max-w-6xl" : "max-w-lg")}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-3">
@@ -470,24 +535,59 @@ function HostPicker({
   selected: string[];
   onChange: (ids: string[]) => void;
 }) {
+  const [query, setQuery] = useState("");
+  const visible = hosts.filter((host) => hostMatchesQuery(host, query));
   if (!hosts.length) return <div className="text-sm text-muted-foreground mb-3">No Windows hosts.</div>;
   return (
-    <div className="max-h-56 overflow-auto rounded border border-border mb-3">
-      {hosts.map((host) => {
-        const on = selected.includes(host.agent_id);
-        return (
-          <label key={host.agent_id} className="flex items-center gap-2 px-2 py-1 text-sm border-b border-border last:border-b-0">
-            <input
-              type="checkbox"
-              checked={on}
-              onChange={() =>
-                onChange(on ? selected.filter((id) => id !== host.agent_id) : [...selected, host.agent_id])
-              }
-            />
-            <span>{hostName(host)}</span>
-          </label>
-        );
-      })}
+    <div className="mb-3">
+      <input
+        className={inputClassName("w-full mb-2")}
+        value={query}
+        placeholder="Search name, instance, IP, environment, product"
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <div className="max-h-72 overflow-auto rounded border border-border">
+        <table className="w-full text-sm">
+          <thead className="text-[11px] text-muted-foreground sticky top-0 bg-card">
+            <tr>
+              <th className="w-8" />
+              <th className="text-left font-medium py-1 pr-2">Name</th>
+              <th className="text-left font-medium py-1 pr-2">Instance ID</th>
+              <th className="text-left font-medium py-1 pr-2">Internal IP</th>
+              <th className="text-left font-medium py-1 pr-2">External IP</th>
+              <th className="text-left font-medium py-1 pr-2">Environment</th>
+              <th className="text-left font-medium py-1 pr-2">Product</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((host) => {
+              const on = selected.includes(host.agent_id);
+              return (
+                <tr key={host.agent_id} className="border-t border-border">
+                  <td className="py-1.5 pl-2">
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() =>
+                        onChange(on ? selected.filter((id) => id !== host.agent_id) : [...selected, host.agent_id])
+                      }
+                    />
+                  </td>
+                  <td className="py-1.5 pr-2">{hostName(host)}</td>
+                  <IdentityCells host={host} />
+                </tr>
+              );
+            })}
+            {!visible.length ? (
+              <tr>
+                <td colSpan={7} className="py-3 px-2 text-sm text-muted-foreground">
+                  No machines match this search.
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -506,7 +606,7 @@ function SleepNowModal({
   const [selected, setSelected] = useState<string[]>([]);
   const [preset, setPreset] = useState<(typeof PRESETS)[number]["id"]>("1h");
   return (
-    <ModalFrame title="Sleep now" onClose={onClose}>
+    <ModalFrame title="Sleep now" onClose={onClose} wide>
       <p className="text-[11px] text-muted-foreground mb-2">
         One-time window in UTC. A weekly rule stays in place. If that rule is already active and ends later, the host sleeps until the later end.
       </p>
@@ -549,7 +649,7 @@ function AddMachinesModal({
 }) {
   const [selected, setSelected] = useState<string[]>([]);
   return (
-    <ModalFrame title="Add machines" onClose={onClose}>
+    <ModalFrame title="Add machines" onClose={onClose} wide>
       <p className="text-[11px] text-muted-foreground mb-2">A machine can belong to one weekly rule. Linux hosts are not listed.</p>
       <HostPicker hosts={hosts} selected={selected} onChange={setSelected} />
       <button
