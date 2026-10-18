@@ -33,12 +33,19 @@ export function HostInfoModal({ host, detail, onClose }: HostInfoModalProps) {
         <InfoRow label="Instance ID" value={instanceId || "—"} copy={Boolean(instanceId)} />
         <InfoRow label="Platform" value={[host.os_family, host.commands_platform].filter(Boolean).join(" · ") || "—"} />
         <InfoRow label="Host type" value={host.host_type || "—"} />
+        {anydeskRows(facts).map((row) => (
+          <InfoRow key={`${row.label}:${row.value}`} label={row.label} value={row.value} copy />
+        ))}
       </Section>
       <Section title="Network">
         {addresses.map((row) => (
           <InfoRow key={`${row.label}:${row.address}`} label={row.label} value={row.address} copy />
         ))}
-        <InfoRow label="MAC" value={host.macs && host.macs.length ? host.macs.join(", ") : "—"} />
+        <InfoRow
+          label="MAC"
+          value={host.macs && host.macs.length ? host.macs.join(", ") : "—"}
+          copy={Boolean(host.macs && host.macs.length)}
+        />
       </Section>
       <Section title="Agent">
         <InfoRow label="Agent version" value={host.agent_version || "—"} />
@@ -145,6 +152,23 @@ function addressRows(host: HostListItem, facts: Record<string, unknown>): Addres
     add(name ? `IP ${name}` : "IP", address);
   }
   if (!rows.length) rows.push({ label: "IP", address: "—" });
+  return rows;
+}
+
+function anydeskRows(facts: Record<string, unknown>) {
+  const anydesk = facts.anydesk;
+  if (!anydesk || typeof anydesk !== "object") return [];
+  const record = anydesk as { id?: unknown; system_id?: unknown; user_ids?: unknown };
+  const systemId = readString(record.system_id);
+  const userIds = Array.isArray(record.user_ids) ? record.user_ids.map(readString).filter(Boolean) : [];
+  const rows: { label: string; value: string }[] = [];
+  if (systemId) rows.push({ label: "AnyDesk ID", value: systemId });
+  for (const id of userIds) {
+    if (id === systemId) continue;
+    rows.push({ label: rows.length ? "AnyDesk ID (user)" : "AnyDesk ID", value: id });
+  }
+  const primary = readString(record.id);
+  if (!rows.length && primary) rows.push({ label: "AnyDesk ID", value: primary });
   return rows;
 }
 

@@ -39,6 +39,7 @@ Static-ish host identity and network (refreshed each heartbeat).
 | `agent_version` | string | From `agent-service/package.json` |
 | `config_tags` | object | From agent `.env`: `AGENT_TAG_*`, `ENVIRONMENT` (raw; CP applies priority) |
 | `injecto` | object \| omitted | Windows Injecto host facts (see below); omitted on Linux |
+| `anydesk` | object \| null | Windows only. AnyDesk id read on the same interval as free disk space. `id` is the service id, or a per-user id when the service file is absent. `system_id` and `user_ids` are set when those files exist. `null` when AnyDesk is not installed. Omitted on Linux. Left unchanged during sleep |
 | `network.interfaces` | array | Non-internal IPv4 addresses `{ interface, address, mac }` (`mac` is canonical `aa:bb:…` or `null`) |
 | `network.macs` | string[] | Unique canonical MACs (skips empty / `00:00:00:00:00:00`) |
 | `network.primary_ip` | string \| null | First interface address |

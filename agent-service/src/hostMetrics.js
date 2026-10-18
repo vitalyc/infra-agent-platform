@@ -1,6 +1,7 @@
 const fs = require("fs");
 const http = require("http");
 const os = require("os");
+const path = require("path");
 
 const commandsPlatform = require("./commandsPlatform");
 const agentTags = require("./agentTags");
@@ -15,6 +16,7 @@ let lastSystemCpuSample = null;
 const lastProcessCpuSamples = new Map();
 let linuxBootTimeMsCache = null;
 let windowsDiskCache = { at: 0, value: null, inFlight: null };
+let anydeskSnapshot = null;
 
 function requestText(method, urlString, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -176,7 +178,48 @@ async function buildHostFacts() {
   } catch (_) {
     // best-effort; omit injecto on collector failure
   }
+  if (process.platform === "win32") {
+    facts.anydesk = anydeskSnapshot;
+  }
   return facts;
+}
+
+/** AnyDesk writes `ad.anynet.id=<digits>` into system.conf. Spaces inside the number are ignored. */
+function parseAnyDeskId(text) {
+  const match = String(text || "").match(/^\s*ad\.anynet\.id\s*=\s*([0-9 ]+)\s*$/m);
+  if (!match) return null;
+  const id = match[1].replace(/\s+/g, "");
+  return /^\d{3,}$/.test(id) ? id : null;
+}
+
+async function readAnyDeskIdFile(filePath) {
+  try {
+    const text = await fs.promises.readFile(filePath, "utf8");
+    return parseAnyDeskId(text);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function readWindowsAnyDeskIdsUncached() {
+  const programData = process.env.PROGRAMDATA || "C:\\ProgramData";
+  const systemId = await readAnyDeskIdFile(path.join(programData, "AnyDesk", "system.conf"));
+  const userIds = [];
+  const usersRoot = path.join(process.env.SystemDrive || "C:", "Users");
+  const skip = new Set(["public", "default", "default user", "all users"]);
+  try {
+    const entries = await fs.promises.readdir(usersRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || skip.has(entry.name.toLowerCase())) continue;
+      const id = await readAnyDeskIdFile(path.join(usersRoot, entry.name, "AppData", "Roaming", "AnyDesk", "system.conf"));
+      if (id && id !== systemId && !userIds.includes(id)) userIds.push(id);
+    }
+  } catch (_) {
+    // no user profiles to scan
+  }
+  const primary = systemId || userIds[0] || null;
+  if (!primary) return null;
+  return { id: primary, system_id: systemId, user_ids: userIds };
 }
 
 function roundPercent(value) {
@@ -299,6 +342,11 @@ async function readWindowsDiskVolumes() {
   if (windowsDiskCache.value && now - windowsDiskCache.at < minIntervalMs) return windowsDiskCache.value;
   const run = (async () => {
     try {
+      try {
+        anydeskSnapshot = await readWindowsAnyDeskIdsUncached();
+      } catch (_) {
+        // keep the previous id; a missing file is already stored as null
+      }
       const value = await readWindowsDiskVolumesUncached();
       windowsDiskCache = { at: Date.now(), value, inFlight: null };
       return value;
@@ -516,4 +564,5 @@ module.exports = {
   metricsForPid,
   computeCpuPercentFromDelta,
   sampleOsCpuTimes,
+  parseAnyDeskId,
 };
