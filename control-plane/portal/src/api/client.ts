@@ -417,6 +417,98 @@ export function extendSleepWindows(body: { window_ids?: string[]; batch_id?: str
   });
 }
 
+export type SleepSchedule = {
+  schedule_id: string;
+  name: string;
+  days: number[];
+  sleep_at: string;
+  wake_at: string;
+  enabled: boolean;
+  agent_ids: string[];
+  machine_count: number;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type SleepBoardHost = HostListItem & {
+  schedule_id: string | null;
+  schedule_name: string | null;
+  next_event: { kind: "sleep" | "wake"; at: string } | null;
+};
+
+export type SleepBoard = {
+  stats: {
+    awake: number;
+    sleeping: number;
+    offline: number;
+    active_schedules: number;
+    unscheduled: number;
+  };
+  schedules: SleepSchedule[];
+  hosts: SleepBoardHost[];
+  server_time: string;
+};
+
+export function fetchSleepBoard() {
+  return apiFetch<SleepBoard>("/api/v1/sleep-board");
+}
+
+export function createSleepSchedule(body: {
+  name: string;
+  days: number[];
+  sleep_at: string;
+  wake_at: string;
+  agent_ids?: string[];
+}) {
+  return apiFetch<SleepSchedule>("/api/v1/sleep-schedules", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateSleepSchedule(
+  scheduleId: string,
+  body: Partial<Pick<SleepSchedule, "name" | "days" | "sleep_at" | "wake_at" | "enabled">>,
+) {
+  return apiFetch<SleepSchedule>(`/api/v1/sleep-schedules/${encodeURIComponent(scheduleId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteSleepSchedule(scheduleId: string) {
+  return apiFetch<{ schedule_id: string; deleted: boolean }>(
+    `/api/v1/sleep-schedules/${encodeURIComponent(scheduleId)}/delete`,
+    { method: "POST" },
+  );
+}
+
+export function setSleepScheduleAgents(scheduleId: string, body: { op: "add" | "remove"; agent_ids: string[] }) {
+  return apiFetch<SleepSchedule>(`/api/v1/sleep-schedules/${encodeURIComponent(scheduleId)}/agents`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function createSleepNow(body: { agent_ids: string[]; preset: "30m" | "1h" | "4h" | "tomorrow" }) {
+  return apiFetch<{ batch_id: string; windows: SleepWindow[] }>("/api/v1/sleep-now", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function wakeAgents(agentIds: string[]) {
+  return apiFetch<{ agent_ids: string[]; woken_at: string }>("/api/v1/sleep-wake", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent_ids: agentIds }),
+  });
+}
+
 export function fetchHostDetail(agentId: string) {
   return apiFetch<HostDetail>(`/api/v1/hosts/${encodeURIComponent(agentId)}`);
 }

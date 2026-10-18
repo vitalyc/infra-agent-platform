@@ -115,7 +115,7 @@ Response `200`:
 }
 ```
 
-`sleep` is `null` or `{ "window_id", "starts_at", "until" }` (UTC). The agent keeps working until `starts_at`, then goes quiet. Optional request field `sleep_ack`: `{ "window_id", "phase": "deferred", "reason": "in_flight_job" }` while a job is still running and entry into sleep is waiting.
+`sleep` is `null` or `{ "window_id", "starts_at", "until" }` (UTC). A Windows agent keeps a normal heartbeat until `starts_at`, then sends `sleeping: true` with CPU, memory, and uptime only. Control-plane does not replace disk, network, host facts, or the service list on that call. Linux agents ignore `sleep`. Optional `sleep_ack`: `{ "window_id", "phase": "deferred", "reason": "in_flight_job" }` while a job is still running and entry into sleep is waiting.
 
 Notes:
 
@@ -125,7 +125,7 @@ Notes:
 
 ### `POST {BASE}/api/v1/agents/{agent_id}/sleep-check`
 
-Quiet liveness while a sleep window is active. No inventory, no host probes, no metric episodes. Same control token as heartbeat; the token rotates here the same way.
+Confirm a sleep window without inventory or metric episodes. The cheap Windows heartbeat is the steady keepalive; this call is how a restart or a local timer checks the current directive. Same control token as heartbeat.
 
 Request:
 
@@ -151,8 +151,15 @@ Response `200` while the window is open:
 
 Operator routes (portal session, not the agent token):
 
+- `GET /api/v1/sleep-board` — weekly rules and Windows hosts
+- `GET` / `POST /api/v1/sleep-schedules` — `{ name, days, sleep_at, wake_at, agent_ids? }`
+- `POST /api/v1/sleep-schedules/{id}` — update, including `{ enabled }`
+- `POST /api/v1/sleep-schedules/{id}/agents` — `{ op: "add"|"remove", agent_ids }`
+- `POST /api/v1/sleep-schedules/{id}/delete`
+- `POST /api/v1/sleep-now` — `{ agent_ids, preset: "30m"|"1h"|"4h"|"tomorrow" }`
+- `POST /api/v1/sleep-wake` — `{ agent_ids }`
 - `GET /api/v1/sleep-windows`
-- `POST /api/v1/sleep-windows` — `{ agent_ids, starts_at, until, timezone? }`
+- `POST /api/v1/sleep-windows` — `{ agent_ids, starts_at, until, timezone? }` (Windows hosts only)
 - `POST /api/v1/sleep-windows/wake` — `{ batch_id }` or `{ window_ids }`
 - `POST /api/v1/sleep-windows/extend` — same selector plus `until`
 

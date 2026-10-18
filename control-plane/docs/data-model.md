@@ -8,7 +8,7 @@ Canonical behavior: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Agent 
 
 - In-memory `Store` in `src/server.js`
 - Flushed to `CONTROL_PLANE_STATE_FILE` (default `data/control-plane-state.json`)
-- Schema version written as `3`; treat the file as opaque JSON maps (`agents`, `jobs`, `ui_views`, `sleep_windows`, tokens)
+- Schema version written as `3`; treat the file as opaque JSON maps (`agents`, `jobs`, `ui_views`, `sleep_windows`, `sleep_schedules`, `sleep_holds`, `sleep_acks`, tokens)
 - Single process only. Job history capped by `CONTROL_PLANE_JOB_RETENTION_*` and `CONTROL_PLANE_JOB_LOG_MAX_CHARS`
 
 There is no SQL database. There is no `Template` table. `desired_tags_revision` is hardcoded `0`.
@@ -60,7 +60,9 @@ Also: `log_events`, `state_events`, `progress`, `cancel_requested_at`, `target_a
 
 ## Sleep windows
 
-One record per host in `sleep_windows`. A multi-host schedule shares `batch_id` (`sleep-batch-N`); `window_id` is `sleep-N`. Status: `scheduled`, `sleeping`, `ended`, `woken`. `starts_at` / `until` are UTC. While the window has started and is still open, assignment polls omit `pending_jobs`. See [ADR-018](../../docs/decisions/ADR-018-agent-sleep-windows.md).
+`sleep_windows` is the one-time Sleep now record per host (`window_id` `sleep-N`, shared `batch_id` `sleep-batch-N`). Status: `scheduled`, `sleeping`, `ended`, `woken`. `starts_at` / `until` are UTC.
+
+`sleep_schedules` is the weekly rule (`sched-N`): `days` 1–7 Monday–Sunday UTC, `sleep_at` / `wake_at` as `HH:mm`, `enabled`, `agent_ids`. One host is in one rule. `sleep_holds` keeps a host that was woken by hand out of the current occurrence. `sleep_acks` records that the agent entered or deferred. The agent is sent one resolved window. While that window has started, assignment polls omit `pending_jobs`. See [ADR-018](../../docs/decisions/ADR-018-agent-sleep-windows.md).
 
 ## UI views
 

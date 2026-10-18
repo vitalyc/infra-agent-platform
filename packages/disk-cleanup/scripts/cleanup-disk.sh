@@ -25,7 +25,7 @@
 # Does NOT touch application uploads/ (app data), shared/.env, or .npmrc.
 # Never pm2-reloads the agent that is running this job.
 # Keep in sync with scripts/commands.json package_version.
-PACKAGE_VERSION="1.3.1"
+PACKAGE_VERSION="1.3.2"
 set -euo pipefail
 
 OPT_ROOT="${OPT_ROOT:-/opt}"
@@ -669,9 +669,9 @@ load_pm2_pid_meta() {
     fi
     seen_home["$home"]=1
     if [[ "$(id -un)" == "$user" ]]; then
-      json="$(PM2_HOME="$home" "$bin" jlist 2>/dev/null || true)"
+      json="$(run_bounded 15 env PM2_HOME="$home" "$bin" jlist)"
     elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-      json="$(sudo -u "$user" env PATH="$PATH" PM2_HOME="$home" "$bin" jlist 2>/dev/null || true)"
+      json="$(run_bounded 15 sudo -u "$user" env PATH="$PATH" PM2_HOME="$home" "$bin" jlist)"
     else
       continue
     fi
@@ -746,6 +746,66 @@ run_pm2() {
   return 1
 }
 
+# Run a command and return its stdout. After `secs`, stop waiting.
+# A child stuck in uninterruptible sleep (hung mount) is left behind;
+# `wait` on it would freeze the job the way bare `lsof` did.
+run_bounded() {
+  local secs="$1"
+  shift
+  local out pid i=0 state grouped=0
+  out="$(mktemp)"
+  # Own process group so a timeout can kill lsof/sudo, not this script.
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" >"$out" 2>/dev/null &
+    grouped=1
+  else
+    "$@" >"$out" 2>/dev/null &
+  fi
+  pid=$!
+  while (( i < secs )); do
+    if [[ ! -d "/proc/$pid" ]]; then
+      wait "$pid" 2>/dev/null || true
+      cat "$out" 2>/dev/null || true
+      rm -f -- "$out"
+      return 0
+    fi
+    state="$(awk '/^State:/{print $2}' "/proc/$pid/status" 2>/dev/null || echo gone)"
+    if [[ "$state" == "Z" || "$state" == "gone" ]]; then
+      wait "$pid" 2>/dev/null || true
+      cat "$out" 2>/dev/null || true
+      rm -f -- "$out"
+      return 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  echo "    [WARN] gave up after ${secs}s: $*" >&2
+  if (( grouped == 1 )); then
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  else
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
+  sleep 1
+  state="$(awk '/^State:/{print $2}' "/proc/$pid/status" 2>/dev/null || echo gone)"
+  if [[ "$state" != "gone" && "$state" != "Z" ]]; then
+    if (( grouped == 1 )); then
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    else
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    sleep 1
+    state="$(awk '/^State:/{print $2}' "/proc/$pid/status" 2>/dev/null || echo gone)"
+  fi
+  if [[ "$state" == "Z" || "$state" == "gone" ]]; then
+    wait "$pid" 2>/dev/null || true
+  else
+    echo "    [WARN] pid $pid did not exit (uninterruptible sleep); continuing" >&2
+  fi
+  cat "$out" 2>/dev/null || true
+  rm -f -- "$out"
+  return 0
+}
+
 run_lsof() {
   if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
     sudo lsof "$@"
@@ -758,7 +818,9 @@ run_lsof() {
 collect_open_deleted_lines() {
   if command -v lsof >/dev/null 2>&1; then
     local raw
-    raw="$(run_lsof -nP +L1 2>/dev/null || true)"
+    # -b skips stat/readlink calls that block forever on a wedged mount.
+    echo "    scanning deleted-but-open files (lsof -b, up to 25s)" >&2
+    raw="$(run_bounded 25 run_lsof -nP -b +L1)"
     if [[ -n "$raw" ]]; then
       awk '
         $5 == "REG" && $8 == "0" {
@@ -780,41 +842,24 @@ collect_open_deleted_lines() {
       ' <<<"$raw"
       return 0
     fi
-    run_lsof -nP 2>/dev/null | awk '
-      /deleted/ && $5 == "REG" {
-        size = $7
-        pid = $2
-        node = $8
-        if (size !~ /^[0-9]+$/ || pid !~ /^[0-9]+$/) next
-        if (size < 4096) next
-        key = $6 ":" node
-        if (seen[key]++) next
-        path = ""
-        for (i = 9; i <= NF; i++) {
-          if ($i == "(deleted)") break
-          path = (path == "" ? $i : path " " $i)
-        }
-        if (path == "" || path ~ /^\/memfd:/) next
-        printf "%s %s %s %s\n", size, pid, node, path
-      }
-    ' || true
-    return 0
+    echo "    [WARN] lsof produced no list; walking /proc instead" >&2
   fi
 
-  # No lsof: walk /proc per-pid so the fd glob cannot hit ARG_MAX.
+  # No lsof output: walk /proc per-pid so the fd glob cannot hit ARG_MAX.
+  # -L does not follow the descriptor. stat of the fd is bounded so one wedged mount cannot stall the job.
   local proc pid fd link size inode
   for proc in /proc/[0-9]*; do
     pid="${proc#/proc/}"
     [[ "$pid" =~ ^[0-9]+$ ]] || continue
     for fd in "$proc"/fd/*; do
-      [[ -e "$fd" || -L "$fd" ]] || continue
+      [[ -L "$fd" ]] || continue
       link="$(readlink "$fd" 2>/dev/null || true)"
       case "$link" in
         *"(deleted)") ;;
         *) continue ;;
       esac
-      size="$(stat -c%s -- "$fd" 2>/dev/null || echo 0)"
-      inode="$(stat -c%i -- "$fd" 2>/dev/null || echo "")"
+      size="$(run_bounded 2 stat -c%s -- "$fd")"
+      inode="$(run_bounded 2 stat -c%i -- "$fd")"
       [[ "$size" =~ ^[0-9]+$ ]] || continue
       (( size >= 4096 )) || continue
       [[ -n "$inode" ]] || continue

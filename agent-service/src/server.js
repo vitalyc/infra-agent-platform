@@ -679,6 +679,23 @@ async function main() {
     return enrollInFlight;
   }
 
+  function sleepSupported() {
+    return process.platform === "win32";
+  }
+
+  /** Keepalive during Windows sleep. No child processes, no disk, no host facts. */
+  function buildLightweightHeartbeatPayload() {
+    return {
+      agent_id: agentId,
+      sleeping: true,
+      host_status: {
+        health: { status: "ok" },
+        uptime_seconds: Math.floor(process.uptime()),
+        system: hostMetrics.collectLightweightSystemMetrics(),
+      },
+    };
+  }
+
   async function buildHeartbeatPayload() {
     await serviceConfigStore.reload();
     const snapshot = store.getInventorySnapshot(Date.now());
@@ -754,12 +771,12 @@ async function main() {
 
   let pushInFlight = false;
   async function pushInventoryTick() {
-    if (!controlPlaneBaseUrl || quietMode) return;
+    if (!controlPlaneBaseUrl) return;
     if (pushInFlight) return;
     pushInFlight = true;
     try {
       await ensureEnrolled();
-      const payload = await buildHeartbeatPayload();
+      const payload = quietMode ? buildLightweightHeartbeatPayload() : await buildHeartbeatPayload();
       if (sleepDeferred && sleepState) {
         payload.sleep_ack = {
           window_id: sleepState.window_id,
@@ -1327,7 +1344,7 @@ async function main() {
     sleepStartTimer = null;
     stopDiscoveryLoops();
     // eslint-disable-next-line no-console
-    console.log(`[sleep] quiet until ${sleepState.until} window=${sleepState.window_id}`);
+    console.log(`[sleep] lightweight until ${sleepState.until} window=${sleepState.window_id}`);
     armWakeTimer();
     ensureSleepCheckTimer();
     postSleepCheck("enter")
@@ -1338,7 +1355,7 @@ async function main() {
   }
 
   function tryEnterQuiet() {
-    if (!sleepState || quietMode) return;
+    if (!sleepSupported() || !sleepState || quietMode) return;
     const startAt = sleepControl.localDeadlineMs(sleepState.starts_at, sleepState.skew_ms);
     const untilAt = sleepControl.localDeadlineMs(sleepState.until, sleepState.skew_ms);
     if (!Number.isFinite(untilAt) || untilAt <= Date.now()) {
@@ -1357,6 +1374,11 @@ async function main() {
   }
 
   function applyHeartbeatSleep(hbResp) {
+    if (!sleepSupported()) {
+      if (quietMode) leaveQuiet("server");
+      else if (sleepState) clearSleepState();
+      return;
+    }
     if (!hbResp || !Object.prototype.hasOwnProperty.call(hbResp, "sleep")) return;
     if (!hbResp.sleep) {
       if (quietMode) leaveQuiet("server");
@@ -1373,6 +1395,16 @@ async function main() {
     );
     rememberSleep(next);
     if (quietMode) {
+      const startAt = sleepControl.localDeadlineMs(next.starts_at, next.skew_ms);
+      if (Number.isFinite(startAt) && startAt > Date.now()) {
+        // Wake or pause moved the window into the future. Resume now and wait for that start.
+        quietMode = false;
+        if (wakeTimer) clearTimeout(wakeTimer);
+        wakeTimer = null;
+        resumeActivity();
+        armStartTimer(startAt);
+        return;
+      }
       armWakeTimer();
       return;
     }
@@ -1386,7 +1418,8 @@ async function main() {
     }
   }
 
-  const savedSleep = sleepControl.loadWindow(sleepFile);
+  const savedSleep = sleepSupported() ? sleepControl.loadWindow(sleepFile) : null;
+  if (!sleepSupported() && sleepControl.loadWindow(sleepFile)) clearSleepState();
   const savedUntilAt = savedSleep ? sleepControl.localDeadlineMs(savedSleep.until, savedSleep.skew_ms) : NaN;
   const savedStartAt = savedSleep ? sleepControl.localDeadlineMs(savedSleep.starts_at, savedSleep.skew_ms) : NaN;
   if (savedSleep && Number.isFinite(savedUntilAt) && savedUntilAt > Date.now() && Number.isFinite(savedStartAt) && savedStartAt <= Date.now()) {
@@ -1421,9 +1454,10 @@ async function main() {
   if (quietMode) {
     // Restart during a window must not resume probes, log upload, or a full heartbeat.
     // eslint-disable-next-line no-console
-    console.log(`[sleep] resumed quiet until ${sleepState.until} window=${sleepState.window_id}`);
+    console.log(`[sleep] resumed lightweight until ${sleepState.until} window=${sleepState.window_id}`);
     armWakeTimer();
     ensureSleepCheckTimer();
+    pushInventoryTick().catch(() => {});
     postSleepCheck("enter")
       .then((result) => {
         if (result === "wake") leaveQuiet("server");

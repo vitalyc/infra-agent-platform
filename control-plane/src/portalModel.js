@@ -61,7 +61,7 @@ function sleepOf(opts) {
 }
 
 function agentConnectivityStatus(rec, deadTimeoutMs, nowMs = Date.now(), sleepWindow = null) {
-  const override = sleepWindows.connectivityOverride(sleepWindow, nowMs);
+  const override = sleepWindows.connectivityOverride(sleepWindow, nowMs, rec && rec.last_seen_at, deadTimeoutMs);
   if (override) return override;
   const lastSeenMs = rec.last_seen_at ? Date.parse(rec.last_seen_at) : NaN;
   const fresh = Number.isFinite(lastSeenMs) ? nowMs - lastSeenMs < deadTimeoutMs : false;
@@ -73,7 +73,7 @@ function effectiveServiceStatus(rec, service, deadTimeoutMs, nowMs = Date.now(),
   const stored = String(s.status || "unknown").toLowerCase();
 
   // Inventory is frozen for the window: missing heartbeats must not age services to dead.
-  if (sleepWindows.connectivityOverride(sleepWindow, nowMs) === "sleeping") {
+  if (sleepWindows.connectivityOverride(sleepWindow, nowMs, rec && rec.last_seen_at, deadTimeoutMs) === "sleeping") {
     return { status: stored, missing_since_at: s.missing_since_at || null };
   }
 
