@@ -31,7 +31,7 @@ import {
   jobTitle,
 } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
-import { dayLabel, formatHmUtc, formatSleepUntil, sleepSegments } from "../lib/sleepTime";
+import { dayLabel, formatHmUtc, formatSleepUntil } from "../lib/sleepTime";
 import { queueRestartHostJob } from "../lib/packageJob";
 import { cn } from "../lib/statusUi";
 import { buildPortalHostLogsUrl } from "../lib/logsUrl";
@@ -516,7 +516,7 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
   if (!board) return <div className="text-xs text-muted-foreground/40 font-mono py-3">Loading…</div>;
 
   const row = board.hosts.find((item) => item.agent_id === agentId) || null;
-  const schedule = row?.schedule_id ? board.schedules.find((item) => item.schedule_id === row.schedule_id) || null : null;
+  const schedules = board.schedules.filter((item) => item.agent_ids.includes(agentId));
   const sleep = row?.sleep || host.sleep || null;
   const sleeping = row?.agent_status === "sleeping" || host.agent_status === "sleeping";
 
@@ -571,8 +571,12 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
           </Link>
         </div>
       </div>
-      {schedule ? (
-        <HostScheduleSummary schedule={schedule} />
+      {schedules.length ? (
+        <div className="flex flex-wrap gap-2">
+          {schedules.map((schedule) => (
+            <ScheduleTile key={schedule.schedule_id} schedule={schedule} />
+          ))}
+        </div>
       ) : (
         <div className="text-xs text-muted-foreground">No weekly rule for this host.</div>
       )}
@@ -580,48 +584,20 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
   );
 }
 
-function HostScheduleSummary({ schedule }: { schedule: SleepSchedule }) {
-  const segments = sleepSegments(schedule.days, schedule.sleep_at, schedule.wake_at);
+function ScheduleTile({ schedule }: { schedule: SleepSchedule }) {
+  const days = [...schedule.days].sort((a, b) => a - b).map(dayLabel).join(" ");
+  const overnight = schedule.wake_at < schedule.sleep_at;
   return (
-    <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="text-sm font-medium text-foreground">{schedule.name}</div>
-        <span className="text-[10px] font-mono text-muted-foreground">
-          {schedule.enabled ? "enabled" : "paused"} · {schedule.sleep_at}–{schedule.wake_at} UTC
-        </span>
+    <div className="rounded-md border border-border/50 bg-card px-3 py-2 min-w-[11rem] max-w-xs">
+      <div className="text-sm font-medium text-foreground">{schedule.name}</div>
+      <div className="mt-1 text-[11px] text-muted-foreground">{days || "No days"}</div>
+      <div className="mt-0.5 text-[11px] font-mono text-foreground">
+        {schedule.sleep_at}–{schedule.wake_at} UTC
+        {overnight ? " · next morning" : ""}
       </div>
-      <div className="mt-1 flex flex-wrap gap-1">
-        {[1, 2, 3, 4, 5, 6, 7].map((day) => (
-          <span
-            key={day}
-            className={cn(
-              "text-[10px] px-1 rounded",
-              schedule.days.includes(day) ? "bg-indigo-500/20 text-indigo-200" : "text-muted-foreground/40",
-            )}
-          >
-            {dayLabel(day)}
-          </span>
-        ))}
+      <div className="mt-1 text-[10px] font-mono uppercase tracking-wide text-muted-foreground/70">
+        {schedule.enabled ? "enabled" : "paused"}
       </div>
-      <div className="mt-2 grid grid-cols-7 gap-1 h-10">
-        {[1, 2, 3, 4, 5, 6, 7].map((day) => (
-          <div key={day} className="relative rounded bg-muted/40 overflow-hidden">
-            {segments
-              .filter((segment) => segment.day === day)
-              .map((segment) => (
-                <div
-                  key={`${segment.startMin}-${segment.endMin}`}
-                  className="absolute left-0 right-0 bg-indigo-500/70"
-                  style={{
-                    top: `${(segment.startMin / 1440) * 100}%`,
-                    height: `${((segment.endMin - segment.startMin) / 1440) * 100}%`,
-                  }}
-                />
-              ))}
-          </div>
-        ))}
-      </div>
-      <div className="mt-1 text-[10px] text-muted-foreground">00:00 UTC at the top. A window past midnight continues on the next day.</div>
     </div>
   );
 }
