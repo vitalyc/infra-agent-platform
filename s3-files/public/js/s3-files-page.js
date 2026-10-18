@@ -209,6 +209,8 @@ class VoS3Files extends HTMLElement {
     this._roots = [];
     this._session = null;
     this._listing = null;
+    this._listingError = "";
+    this._loadGen = 0;
   }
 
   connectedCallback() {
@@ -270,15 +272,24 @@ class VoS3Files extends HTMLElement {
       }
       await this._load();
     } catch (err) {
-      this._renderError(err);
+      this._renderFatal(err);
     }
   }
 
+  _beginLoad() {
+    this._listingError = "";
+    this._shadow.querySelector("[data-listing-error]")?.remove();
+    this._setStatus("Loading…");
+  }
+
   async _load() {
+    const gen = ++this._loadGen;
+    this._beginLoad();
     try {
       const res = await fetch(`${this._apiBase}/api/v1/files?${this._qs({ prefix: this._prefix })}`, {
         credentials: "include",
       });
+      if (gen !== this._loadGen) return;
       if (res.status === 401) {
         this._goLogin();
         return;
@@ -287,10 +298,29 @@ class VoS3Files extends HTMLElement {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || body.message || `HTTP ${res.status}`);
       }
-      this._listing = await res.json();
+      const listing = await res.json();
+      if (gen !== this._loadGen) return;
+      this._listing = listing;
+      this._listingError = "";
       this._render();
     } catch (err) {
-      this._renderError(err);
+      if (gen !== this._loadGen) return;
+      this._showListingError(err);
+    }
+  }
+
+  _showListingError(err) {
+    const message = err && err.message ? err.message : String(err || "Request failed");
+    this._listing = { prefixes: [], objects: [] };
+    this._listingError = message;
+    if (!this._roots || !this._roots.length) {
+      this._renderFatal(message);
+      return;
+    }
+    try {
+      this._render();
+    } catch {
+      this._renderFatal(message);
     }
   }
 
@@ -310,8 +340,9 @@ class VoS3Files extends HTMLElement {
     this._shadow.innerHTML = `<style>${STYLES}</style><div class="wrap"><div class="status">${escapeHtml(msg)}</div></div>`;
   }
 
-  _renderError(err) {
-    this._shadow.innerHTML = `<style>${STYLES}</style><div class="err">${escapeHtml(err && err.message ? err.message : err)}</div>`;
+  _renderFatal(err) {
+    const message = err && err.message ? err.message : String(err || "Request failed");
+    this._shadow.innerHTML = `<style>${STYLES}</style><div class="err">${escapeHtml(message)}</div>`;
   }
 
   _crumbs() {
@@ -363,6 +394,10 @@ class VoS3Files extends HTMLElement {
         ? `<tr><td colspan="4" class="empty">This folder is empty.</td></tr>`
         : rows.join("");
 
+    const listingError = this._listingError
+      ? `<div class="err" role="alert" data-listing-error>${escapeHtml(this._listingError)}</div>`
+      : "";
+
     const adminBtns = admin
       ? `<button class="primary" id="uploadBtn">Upload</button>
          <button id="mkdirBtn">New folder</button>
@@ -404,9 +439,13 @@ class VoS3Files extends HTMLElement {
           ${adminBtns}
           <button class="ghost" id="refreshBtn">Refresh</button>
         </div>
-        <div class="drop${admin ? " visible" : ""}" id="dropZone">Drop files here to upload into this folder</div>
+        <div class="drop${admin && !this._listingError ? " visible" : ""}" id="dropZone">Drop files here to upload into this folder</div>
         <div class="progress" id="progress"><span></span></div>
-        <table>
+        ${listingError}
+        ${
+          this._listingError
+            ? ""
+            : `<table>
           <thead>
             <tr>
               <th>Name</th>
@@ -416,7 +455,8 @@ class VoS3Files extends HTMLElement {
             </tr>
           </thead>
           <tbody>${body}</tbody>
-        </table>
+        </table>`
+        }
         <div class="status" id="status"></div>
         <dialog id="mkdirDialog">
           <h3>New folder</h3>
