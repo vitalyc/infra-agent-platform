@@ -408,7 +408,7 @@ export function ExpandedHostPanel({
                 tab === "sleep" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              Sleep
+              Schedule
               {host.agent_status === "sleeping" ? <span className="ml-1 text-indigo-300">●</span> : null}
             </button>
           </div>
