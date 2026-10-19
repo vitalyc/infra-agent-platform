@@ -139,7 +139,7 @@ The instance profile needs:
 
 1. **`AmazonSSMManagedInstanceCore`** — so SSM Run Command works
 2. **S3 read on the deploy bucket** — the on-host script runs `aws s3 cp` as the instance role (GitHub only uploads; the instance downloads)
-3. **Runtime S3 for the catalog and s3-files** (same buckets as lab `DTC-Dev-NodeAppServerRole`): `infra-agent-platform-packages` (commands + installer zips), `installator-data`, script-upload prefix `tmp/script-uploads/`
+3. **Runtime S3 for the catalog and s3-files** (same buckets as lab `DTC-Dev-NodeAppServerRole`): `infra-agent-platform-packages` (commands + installer zips), `installator-data`, script-upload prefix `tmp/script-uploads/`, and read-only `tgi-prod-models` under `models/` (`s3:ListBucket` + `s3:GetObject`). Lab inline policy: `TGI-OpsPlane-ModelsAccess`. Missing `ListBucket` on that prefix shows up in S3 Files as `internal_error`.
 
 Lab: `DTC-Dev-NodeAppServerRole`. Prod: `virtualott-infra-plane-role` / policy `virtualott-infra-plane-rolePolicy` (v2 adds packages + installator; v1 was deploy-bucket only, so Queue package job returned `s3:ListBucket` AccessDenied).
 

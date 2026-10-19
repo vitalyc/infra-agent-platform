@@ -51,6 +51,10 @@ Expected behavior:
 
 Role used by control-plane must allow `s3:ListBucket` on `infra-agent-platform-packages` and `s3:GetObject` on `commands/*` (and `win/` / `AL2023/`). Missing ListBucket shows as portal `internal_error` / AccessDenied. Prod role: `virtualott-infra-plane-role`.
 
+### For S3 Files → Models
+
+Role used by s3-files (same instance role) must allow `s3:ListBucket` on `tgi-prod-models` for prefix `models/` and `s3:GetObject` on `tgi-prod-models/models/*`. Lab: inline policy `TGI-OpsPlane-ModelsAccess` on `DTC-Dev-NodeAppServerRole`. Without `ListBucket`, Products → S3 Files returns `internal_error` for Models. The bucket also holds `assets/` and `_orchestration-backups/`; those prefixes stay out of this policy.
+
 ### For control-plane log viewer
 
 Role used by control-plane must allow:
