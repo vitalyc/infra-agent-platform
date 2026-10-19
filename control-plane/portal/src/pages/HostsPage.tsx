@@ -22,7 +22,7 @@ import {
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { ChevronRight, Columns3 } from "lucide-react";
+import { CalendarClock, CalendarOff, ChevronRight, Columns3, Moon } from "lucide-react";
 
 import {
 
@@ -120,6 +120,41 @@ function applyHostFilters(
 
 
 
+/** 0 none, 1 has a schedule and is awake, 2 sleeping now. */
+function sleepColumnRank(host: HostListItem): number {
+  if (host.agent_status === "sleeping" || host.sleep?.status === "sleeping") return 2;
+  if (host.sleep) return 1;
+  return 0;
+}
+
+function SleepScheduleIcon({ host }: { host: HostListItem }) {
+  const rank = sleepColumnRank(host);
+  const iconClass = "w-4 h-4 text-foreground/80";
+  if (rank === 2) {
+    return (
+      <span title="Sleeping now" className="inline-flex">
+        <Moon className={iconClass} aria-label="Sleeping now" />
+      </span>
+    );
+  }
+  if (rank === 1) {
+    const title =
+      host.sleep?.deferred_reason === "in_flight_job"
+        ? "Scheduled, waiting for the current job"
+        : "Scheduled, awake now";
+    return (
+      <span title={title} className="inline-flex">
+        <CalendarClock className={iconClass} aria-label={title} />
+      </span>
+    );
+  }
+  return (
+    <span title="No schedule" className="inline-flex">
+      <CalendarOff className={iconClass} aria-label="No schedule" />
+    </span>
+  );
+}
+
 // Mixed accessor/display columns cannot share a precise TValue; ColumnDef is invariant in that parameter.
 type HostsColumnDef = ColumnDef<HostListItem, any>;
 
@@ -213,6 +248,13 @@ function buildDataColumns(): HostsColumnDef[] {
 
       cell: ({ row }) => <PeakMetricBar current={diskPercent(row.original.metrics)} warn={80} crit={95} />,
 
+    }),
+
+    columnHelper.accessor((row) => sleepColumnRank(row), {
+      id: "sleep",
+      header: HOSTS_COLUMN_LABELS.sleep,
+      cell: ({ row }) => <SleepScheduleIcon host={row.original} />,
+      sortingFn: "basic",
     }),
 
     columnHelper.display({
