@@ -39,6 +39,7 @@ function sanitizeParams(raw: unknown): FlowStepParams {
   if (!isRecord(raw)) return {};
   const out: FlowStepParams = {};
   if (
+    raw.downloadSource === "catalog" ||
     raw.downloadSource === "version" ||
     raw.downloadSource === "package" ||
     raw.downloadSource === "model" ||
@@ -46,12 +47,16 @@ function sanitizeParams(raw: unknown): FlowStepParams {
   ) {
     out.downloadSource = raw.downloadSource;
   }
+  if (typeof raw.catalogRoot === "string") out.catalogRoot = raw.catalogRoot;
+  if (typeof raw.catalogPrefix === "string") out.catalogPrefix = raw.catalogPrefix;
+  if (raw.catalogKind === "object" || raw.catalogKind === "prefix") out.catalogKind = raw.catalogKind;
+  if (typeof raw.catalogLabel === "string") out.catalogLabel = raw.catalogLabel;
   if (typeof raw.version === "string") out.version = raw.version;
   if (typeof raw.model === "string") out.model = raw.model;
   if (typeof raw.file === "string") out.file = raw.file;
   if (typeof raw.packageRef === "string") out.packageRef = raw.packageRef;
   if (typeof raw.option === "string") out.option = raw.option;
-  if (raw.source === "version" || raw.source === "package" || raw.source === "custom") {
+  if (raw.source === "version" || raw.source === "package" || raw.source === "custom" || raw.source === "catalog") {
     out.source = raw.source;
   }
   if (typeof raw.argv === "string") out.argv = raw.argv;

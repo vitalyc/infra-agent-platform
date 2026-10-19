@@ -103,7 +103,7 @@ DevOps who are not in the Injecto UI use the Operations Portal on this control p
 
 ## Current state
 
-Shipped as **control-plane / agent-ui 2.1.3** and **agent-service 2.1.5** (October 2026). Hosts report `agent_version` from the agent package. 2.1.4 was the earlier full-quiet sleep build.
+Shipped as **control-plane / agent-ui 2.1.3** and **agent-service 2.1.6** (October 2026). Hosts report `agent_version` from the agent package. 2.1.5 was the Windows sleep keepalive build. 2.1.4 was the earlier full-quiet sleep build.
 
 ### Done
 

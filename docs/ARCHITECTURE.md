@@ -50,7 +50,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`, `control-plane-url`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
-There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.5** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
+There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.6** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
 
 ### Control-plane
 
@@ -197,6 +197,8 @@ Approval waiters are **RAM-only** in `localUiBridge.js`. Agent restart during `a
 Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL_PLANE_COMMANDS_S3_*`), platform trees `win/` and `AL2023/` only (not product folders). Optional `commands.json` schema: [`docs/schemas/commands.manifest.schema.json`](schemas/commands.manifest.schema.json). Package-level `display_name`, `description`, and `tags` are virtual UI folders (a zip may list several tags, including nested paths such as `jobber/utils`). Portal Queue package job is folder → package card → command; it does not hide packages by `host_type`. Operator lookup: `GET /api/v1/hosts/lookup` (hostname / EC2 id / MAC / IP). Injecto zip filter: `GET /api/v1/packages?audience=injecto` (alias of `tag=injecto` prefix, plus `package_key` prefix `injecto-`). Integrator contract: [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md). See [ADR-017](decisions/ADR-017-catalog-tags-virtual-folders.md).
 
 Injecto versions/models: live S3 listed and proxied by control-plane (`installator-data/versions/`, `tgi-prod-models/models/`). Agent uses `s3_tree` (manifest + per-file GET). Zip packages are sha256-checked; the `s3_tree` path checks size (etag on the manifest is not used as an integrity check today).
+
+Script Maker Download can also pick one file or one folder from the operator catalog locations (Agent installer, Install packages, installator, Models — not Logs). The portal lists them through the s3-files proxy. The host still fetches bytes from control-plane: `GET /api/v1/agents/{id}/catalog/manifest` and `.../catalog/objects` with the agent control token (`s3_tree`, nested relative paths allowed). A commands zip that is already an install package is delivered as that package zip instead, so Run can start a catalog entry. The location root itself is not a valid pick. Nested folders need agent-service **2.1.6**; a flat file still lands on 2.1.5.
 
 ## Deployment topology
 

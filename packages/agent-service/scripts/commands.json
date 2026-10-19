@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "package_key": "agent-service",
-  "package_version": "2.1.5",
+  "package_version": "2.1.6",
   "display_name": "Agent service",
   "description": "Install or update infra-agent-service (and agent-ui on Windows) under the standard host layout.",
   "tags": ["common"],

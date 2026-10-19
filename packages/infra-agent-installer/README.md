@@ -7,7 +7,7 @@ Builds a standalone Windows bootstrap bundle containing:
 - `agent-service.zip`, which includes both agent-service and agent-ui
 - elevated BAT/CMD launchers
 
-Run `build.ps1`. The output is `dist/infra-agent-installer_<agent-service version>.zip` (for example `infra-agent-installer_2.1.5.zip`). The version comes from `agent-service/package.json`.
+Run `build.ps1`. The output is `dist/infra-agent-installer_<agent-service version>.zip` (for example `infra-agent-installer_2.1.6.zip`). The version comes from `agent-service/package.json`.
 
 The bundle rebuilds `commands/agent-service.zip` from current `agent-service/` + `agent-ui/` sources (needs the private npm registry `.npmrc`). Pass `-SkipAgentServiceRebuild` only to reuse an existing `commands/agent-service.zip`.
 

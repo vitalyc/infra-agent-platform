@@ -28,6 +28,7 @@ const {
   isSafeObjectBasename: isSafeInstallatorObjectBasename,
 } = require("./installatorVersionsStore");
 const { createModelsStore, isSafeModelName } = require("./modelsStore");
+const { createCatalogFilesStore } = require("./catalogFilesStore");
 const portalModel = require("./portalModel");
 const sleepWindows = require("./sleepWindows");
 const sleepSchedules = require("./sleepSchedules");
@@ -2783,6 +2784,7 @@ async function main() {
     prefix: modelsPrefix,
     cacheMs: config.CONTROL_PLANE_MODELS_CACHE_MS,
   });
+  const catalogFiles = createCatalogFilesStore(config);
 
   const logsBucket = String(config.CONTROL_PLANE_LOGS_S3_BUCKET || "").trim() || null;
   const logsRegion = (config.CONTROL_PLANE_LOGS_S3_REGION || config.AWS_REGION || "us-east-1").trim();
@@ -3554,6 +3556,71 @@ async function main() {
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Length", buf.length);
         return res.end(buf);
+      }
+
+      const catalogManifestMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/catalog\/manifest$/);
+      if (method === "GET" && catalogManifestMatch) {
+        const agentIdPath = decodeURIComponent(catalogManifestMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const root = String(url.searchParams.get("root") || "").trim();
+        const prefix = String(url.searchParams.get("prefix") || "");
+        try {
+          const manifest = await catalogFiles.getManifest(root, prefix);
+          // eslint-disable-next-line no-console
+          console.log(
+            `[catalog] manifest root=${root} prefix=${prefix} files=${manifest.file_count} agent=${agentIdPath}`,
+          );
+          return sendJson(res, 200, manifest);
+        } catch (e) {
+          const code = e && (e.code || e.message);
+          if (code === "invalid_key" || code === "invalid_root") return sendJson(res, 400, { error: code });
+          if (code === "unknown_root" || code === "object_not_found" || code === "catalog_empty") {
+            return sendJson(res, 404, { error: code });
+          }
+          if (code === "catalog_too_large") {
+            return sendJson(res, 413, { error: code, max_files: e.maxFiles });
+          }
+          // eslint-disable-next-line no-console
+          console.error(`[catalog] manifest root=${root} prefix=${prefix} failed: ${e && e.message ? e.message : e}`);
+          return sendJson(res, 502, {
+            error: "catalog_manifest_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
+      }
+
+      const catalogObjectMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/catalog\/objects(?:\/([^/]+))?$/);
+      if (method === "GET" && catalogObjectMatch) {
+        const agentIdPath = decodeURIComponent(catalogObjectMatch[1]);
+        const token = getBearerToken(req);
+        const tokenCheck = store.validateControlToken(token, agentIdPath);
+        if (!tokenCheck.ok) return sendJson(res, 401, { error: "unauthorized" });
+        const root = String(url.searchParams.get("root") || "").trim();
+        const prefix = String(url.searchParams.get("prefix") || "");
+        const nameFromPath = catalogObjectMatch[2] ? decodeURIComponent(catalogObjectMatch[2]) : "";
+        const name = String(url.searchParams.get("name") || nameFromPath);
+        try {
+          const obj = await catalogFiles.openObject(root, prefix, name);
+          // eslint-disable-next-line no-console
+          console.log(
+            `[catalog] object root=${root} prefix=${prefix} name=${name} agent=${agentIdPath} bytes=${obj.contentLength || "?"}`,
+          );
+          return pipeS3BodyToResponse(res, obj);
+        } catch (e) {
+          const code = e && (e.code || e.message);
+          if (code === "invalid_key" || code === "invalid_root") return sendJson(res, 400, { error: code });
+          if (code === "unknown_root" || code === "object_not_found") return sendJson(res, 404, { error: code });
+          // eslint-disable-next-line no-console
+          console.error(
+            `[catalog] object root=${root} prefix=${prefix} name=${name} failed: ${e && e.message ? e.message : e}`,
+          );
+          return sendJson(res, 502, {
+            error: "catalog_object_failed",
+            message: e && e.message ? String(e.message) : String(e),
+          });
+        }
       }
 
       if (method === "GET" && pathname === "/api/v1/installator/versions") {

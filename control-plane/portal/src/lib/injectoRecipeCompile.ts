@@ -1,8 +1,11 @@
+import { packageKeyForCatalogZip } from "./packageCatalogTree";
 import { entryKindFromPath, type PackageCommandOption } from "./packageJob";
 import {
   AI_MODES,
   BF_MODES,
+  catalogDownloadKey,
   parseArgvExtra,
+  type CatalogKind,
   type FlowStep,
 } from "./injectoCommandCatalog";
 
@@ -22,6 +25,18 @@ function assertPackageDownloaded(packageRef: string, downloaded: Set<string>, ti
   if (!downloaded.has(ref)) {
     throw new Error(
       `“${title}” uses package “${ref}”, but it is not downloaded above. Add a Download (package) step first.`,
+    );
+  }
+}
+
+function assertCatalogDownloaded(root: string, prefix: string, downloaded: Set<string>, title: string) {
+  const key = catalogDownloadKey(root, prefix);
+  if (!String(root || "").trim() || !String(prefix || "").trim()) {
+    throw new Error(`Select a catalog file or folder for “${title}”.`);
+  }
+  if (!downloaded.has(key)) {
+    throw new Error(
+      `“${title}” uses catalog “${root}/${prefix}”, but it is not downloaded above. Add a Download (catalog) step first.`,
     );
   }
 }
@@ -104,6 +119,51 @@ export function buildS3TreePackageStep(opts: {
       kind: opts.run ? entryKindFromPath(rel) : "download_only",
       run: opts.run,
       argv_extra: Array.isArray(opts.argvExtra) ? opts.argvExtra : [],
+    },
+  };
+}
+
+export function buildCatalogTreeStep(opts: {
+  stepId: string;
+  agentId: string;
+  root: string;
+  prefix: string;
+  entryRelativePath: string;
+  run: boolean;
+  argvExtra?: string[];
+}): Record<string, unknown> {
+  const base = window.location.origin;
+  const root = String(opts.root || "").trim();
+  const prefix = String(opts.prefix || "").trim();
+  const url =
+    base +
+    `/api/v1/agents/{agent_id}/catalog/manifest?root=${encodeURIComponent(root)}&prefix=${encodeURIComponent(prefix)}`;
+  const rel = opts.entryRelativePath || ".";
+  const name = `${root}/${prefix}`;
+  const argv = Array.isArray(opts.argvExtra) ? opts.argvExtra : [];
+
+  return {
+    id: opts.stepId,
+    op: "package_command",
+    enabled: true,
+    command_ref: opts.run ? `catalog/${name}/run` : `catalog/${name}/download`,
+    package: {
+      package_key: `catalog:${name}`,
+      package_version: null,
+      artifact: {
+        kind: "s3_tree",
+        source: "catalog",
+        name,
+        url,
+        sha256: null,
+        size_bytes: null,
+      },
+    },
+    entry: {
+      relative_path: rel,
+      kind: opts.run ? entryKindFromPath(rel) : "download_only",
+      run: opts.run,
+      argv_extra: argv,
     },
   };
 }
@@ -228,6 +288,8 @@ export async function compileFlow(
   const outSteps: Record<string, unknown>[] = [];
   const downloadedVersions = new Set<string>();
   const downloadedPackages = new Set<string>();
+  /** catalogDownloadKey -> package ref when the pick is a commands zip */
+  const downloadedCatalogs = new Map<string, { packageRef: string; kind: CatalogKind }>();
   /** uploadId -> meta from Download(custom) */
   const downloadedCustoms = new Map<
     string,
@@ -241,7 +303,43 @@ export async function compileFlow(
 
     if (row.kind === "download") {
       const src = p.downloadSource || "version";
-      if (src === "version") {
+      if (src === "catalog") {
+        const root = String(p.catalogRoot || "").trim();
+        const prefix = String(p.catalogPrefix || "").trim();
+        const kind: CatalogKind = p.catalogKind === "prefix" ? "prefix" : "object";
+        if (!root || !prefix) throw new Error(`Select a catalog file or folder for “${title}”.`);
+        let packageRef = String(p.packageRef || "").trim();
+        if (!packageRef && root === "commands" && kind === "object") {
+          packageRef = packageKeyForCatalogZip(ctx.pkgOptions, prefix);
+        }
+        downloadedCatalogs.set(catalogDownloadKey(root, prefix), { packageRef, kind });
+        if (packageRef) {
+          const choice = findPackageOption(ctx.pkgOptions, packageRef);
+          if (!choice) throw new Error(`Catalog package “${packageRef}” is not in the commands catalog.`);
+          downloadedPackages.add(choice.package_key);
+          downloadedPackages.add(choice.command_ref);
+          outSteps.push(
+            buildCatalogPackageStep({
+              stepId: row.id,
+              agentId,
+              choice,
+              run: false,
+              entryRelativePath: ".",
+            }),
+          );
+        } else {
+          outSteps.push(
+            buildCatalogTreeStep({
+              stepId: row.id,
+              agentId,
+              root,
+              prefix,
+              entryRelativePath: ".",
+              run: false,
+            }),
+          );
+        }
+      } else if (src === "version") {
         const version = String(p.version || "").trim();
         if (!version) throw new Error(`Select a version for “${title}”.`);
         downloadedVersions.add(version);
@@ -364,7 +462,8 @@ export async function compileFlow(
         values: bfRegistryValues(mode.fifo),
       });
     } else if (row.kind === "run") {
-      const source = p.source === "package" || p.source === "custom" ? p.source : "version";
+      const source =
+        p.source === "package" || p.source === "custom" || p.source === "catalog" ? p.source : "version";
       const argvExtra = parseArgvExtra(p.argv);
       if (source === "version") {
         const version = String(p.version || "").trim();
@@ -382,6 +481,39 @@ export async function compileFlow(
             argvExtra,
           }),
         );
+      } else if (source === "catalog") {
+        const root = String(p.catalogRoot || "").trim();
+        const prefix = String(p.catalogPrefix || "").trim();
+        assertCatalogDownloaded(root, prefix, new Set(downloadedCatalogs.keys()), title);
+        const hit = downloadedCatalogs.get(catalogDownloadKey(root, prefix))!;
+        const entry = String(p.file || p.entry || "").trim();
+        if (!entry || entry === ".") throw new Error(`Select a file to run for “${title}”.`);
+        if (hit.packageRef) {
+          const choice = findPackageOption(ctx.pkgOptions, hit.packageRef);
+          if (!choice) throw new Error(`Catalog package “${hit.packageRef}” is not in the commands catalog.`);
+          outSteps.push(
+            buildCatalogPackageStep({
+              stepId: row.id,
+              agentId,
+              choice,
+              run: true,
+              entryRelativePath: entry,
+              argvExtra,
+            }),
+          );
+        } else {
+          outSteps.push(
+            buildCatalogTreeStep({
+              stepId: row.id,
+              agentId,
+              root,
+              prefix,
+              entryRelativePath: entry,
+              run: true,
+              argvExtra,
+            }),
+          );
+        }
       } else if (source === "package") {
         const ref = String(p.packageRef || "").trim();
         assertPackageDownloaded(ref, downloadedPackages, title);

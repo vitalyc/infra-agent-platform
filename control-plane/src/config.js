@@ -55,6 +55,10 @@ module.exports = loadConfig(process.env, {
   CONTROL_PLANE_COMMANDS_S3_BUCKET: t.string().optional(),
   CONTROL_PLANE_COMMANDS_S3_PREFIX: t.string().default("commands"),
   CONTROL_PLANE_COMMANDS_S3_REGION: t.string().optional(),
+  /** Agent installer zips. Same defaults as s3-files; Script Maker catalog download reads them here. */
+  INFRA_AGENT_INSTALLER_S3_BUCKET: t.string().default("infra-agent-platform-packages"),
+  INFRA_AGENT_INSTALLER_S3_PREFIX: t.string().default("infra-agent"),
+  INFRA_AGENT_INSTALLER_S3_REGION: t.string().optional(),
   /** In-memory catalog index TTL (ms). Default 45s. */
   CONTROL_PLANE_COMMANDS_CACHE_MS: t.int().default(45_000),
   /**

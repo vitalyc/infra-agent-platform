@@ -301,12 +301,28 @@ function s3TreeReuseKey(artifact) {
   return `${source}:${name}`;
 }
 
+/** Flat basename or nested relative path. Rejects traversal. */
+function isSafeS3TreeObjectName(name) {
+  const raw = String(name || "").trim().replace(/\\/g, "/");
+  if (!raw || raw.length > 1024 || raw.startsWith("/") || raw.endsWith("/")) return false;
+  if (/[\0\r\n]/.test(raw) || raw.includes("//")) return false;
+  const parts = raw.split("/");
+  return parts.every((p) => p && p !== "." && p !== ".." && p.length <= 255);
+}
+
 function objectUrlFromManifestUrl(manifestUrl, fileName) {
   const u = new URL(manifestUrl);
   if (!u.pathname.endsWith("/manifest")) {
     throw new Error("invalid_s3_tree_manifest_url");
   }
-  u.pathname = `${u.pathname.slice(0, -"/manifest".length)}/objects/${encodeURIComponent(fileName)}`;
+  const name = String(fileName || "");
+  // A slash in the path segment is decoded by URL parsers, so nested names go in the query.
+  if (name.includes("/")) {
+    u.pathname = `${u.pathname.slice(0, -"/manifest".length)}/objects`;
+    u.searchParams.set("name", name);
+    return u.toString();
+  }
+  u.pathname = `${u.pathname.slice(0, -"/manifest".length)}/objects/${encodeURIComponent(name)}`;
   return u.toString();
 }
 
@@ -438,11 +454,12 @@ async function materializeS3Tree(opts) {
 
   for (const f of files) {
     if (checkDeadline) checkDeadline();
-    const name = String((f && f.name) || "").trim();
-    if (!name || name.includes("..") || name.includes("/") || name.includes("\\")) {
+    const name = String((f && f.name) || "").trim().replace(/\\/g, "/");
+    if (!isSafeS3TreeObjectName(name)) {
       throw new Error(`unsafe_object_name:${name || "?"}`);
     }
-    const dest = path.join(extractRoot, name);
+    const dest = safeResolveUnder(extractRoot, name);
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
     const fileUrl = objectUrlFromManifestUrl(manifestUrl, name);
     const expected = f.size_bytes != null && Number.isFinite(Number(f.size_bytes)) ? Number(f.size_bytes) : null;
     // eslint-disable-next-line no-console
@@ -891,7 +908,8 @@ async function runPackageCommandJob(opts) {
       /[^\w.\-]+/g,
       "_",
     );
-    const treeFolder = isS3Tree && String(artifact.source || "") === "model" ? "models" : "versions";
+    const treeSource = String(artifact.source || "");
+    const treeFolder = treeSource === "model" ? "models" : treeSource === "catalog" ? "catalog" : "versions";
     extractRoot = path.join(workRoot, treeFolder, pkgKey || "pkg");
 
     await postState("downloading", { extract_root: extractRoot, artifact_kind: artifactKind });
@@ -1301,6 +1319,8 @@ module.exports = {
   downloadToFile,
   sha256Hex,
   s3TreeReuseKey,
+  isSafeS3TreeObjectName,
+  objectUrlFromManifestUrl,
   resolvePackageJobWorkBase,
   ensurePackageJobWorkRoot,
   createProgressReporter,

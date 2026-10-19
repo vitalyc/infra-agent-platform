@@ -656,6 +656,44 @@ export function fetchInstallatorModels() {
   return apiFetch<InstallatorModelsResponse>("/api/v1/installator/models");
 }
 
+export type S3FilesRoot = {
+  id: string;
+  label: string;
+  s3_uri?: string;
+};
+
+export type S3FilePrefix = {
+  name: string;
+  prefix: string;
+};
+
+export type S3FileEntry = {
+  key: string;
+  name: string;
+  size?: number;
+};
+
+export type S3FilesListing = {
+  root: string;
+  prefix: string;
+  prefixes: S3FilePrefix[];
+  objects: S3FileEntry[];
+  truncated?: boolean;
+  continuation_token?: string | null;
+};
+
+export function fetchS3FileRoots() {
+  return apiFetch<{ roots: S3FilesRoot[]; default_root?: string }>("/api/v1/files/roots");
+}
+
+export function fetchS3Files(root: string, prefix: string, continuationToken?: string | null) {
+  const q = new URLSearchParams();
+  q.set("root", root);
+  if (prefix) q.set("prefix", prefix);
+  if (continuationToken) q.set("continuation_token", continuationToken);
+  return apiFetch<S3FilesListing>(`/api/v1/files?${q.toString()}`);
+}
+
 export type CreateJobResponse = {
   job_id: string;
   job_ids?: string[];
