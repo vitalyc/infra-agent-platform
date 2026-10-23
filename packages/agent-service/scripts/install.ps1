@@ -20,11 +20,148 @@ $Root = $PSScriptRoot
 $ReleaseStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd.HHmmss")
 $ReleaseVersion = if ($env:RUN_ID) { "${ReleaseStamp}-$($env:RUN_ID)" } else { $ReleaseStamp }
 
+$InstallLogDir = Join-Path $SharedDir "logs"
+New-Item -ItemType Directory -Force -Path $InstallLogDir | Out-Null
+$script:InstallLogPath = Join-Path $InstallLogDir "install-$ReleaseVersion.log"
+$script:InstallLogEncoding = New-Object System.Text.UTF8Encoding $false
+
+function Write-InstallLog {
+  param([AllowEmptyString()][string]$Message = "")
+  $line = [string]$Message
+  try {
+    [Console]::Out.WriteLine($line)
+    [Console]::Out.Flush()
+  } catch {
+  }
+  if ($script:InstallLogPath) {
+    try {
+      [System.IO.File]::AppendAllText($script:InstallLogPath, ($line + "`r`n"), $script:InstallLogEncoding)
+    } catch {
+    }
+  }
+}
+
+# The agent captures this process's stdout. Write-Host / Write-Warning in Windows PowerShell
+# go to the host UI and are dropped when that stdout is a pipe (package job, windowsHide).
+function Write-Host {
+  [CmdletBinding()]
+  param(
+    [Parameter(Position = 0, ValueFromPipeline = $true, ValueFromRemainingArguments = $true)]
+    [object[]]$Object,
+    [object]$Separator = " ",
+    [switch]$NoNewline,
+    [object]$ForegroundColor,
+    [object]$BackgroundColor
+  )
+  begin { $buf = New-Object System.Collections.Generic.List[string] }
+  process {
+    foreach ($item in @($Object)) {
+      if ($null -ne $item) { [void]$buf.Add([string]$item) }
+    }
+  }
+  end {
+    $text = [string]::Join([string]$Separator, $buf.ToArray())
+    if ($NoNewline) {
+      try {
+        [Console]::Out.Write($text)
+        [Console]::Out.Flush()
+      } catch {
+      }
+      return
+    }
+    Write-InstallLog $text
+  }
+}
+
+function Write-Warning {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+    [string]$Message
+  )
+  process { Write-InstallLog "WARNING: $Message" }
+}
+
+trap {
+  Write-InstallLog ("ERROR: " + $_.Exception.Message)
+  if ($_.ScriptStackTrace) { Write-InstallLog $_.ScriptStackTrace }
+  exit 1
+}
+
+function Receive-LoggedProcessLines {
+  param($Queue)
+  $line = $null
+  while ($Queue.TryDequeue([ref]$line)) {
+    Write-InstallLog $line
+  }
+}
+
+# cmd.exe /c so .cmd shims (npm.cmd) actually run. Both streams are read as they arrive
+# and flushed to stdout; otherwise npm's stderr sits in a block buffer until the process exits.
+function Invoke-LoggedProcess {
+  param(
+    [Parameter(Mandatory)][string]$FilePath,
+    [string[]]$ArgumentList = @(),
+    [string]$WorkingDirectory = ""
+  )
+  $queue = New-Object "System.Collections.Concurrent.ConcurrentQueue[string]"
+  $argText = ($ArgumentList | ForEach-Object {
+    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+  }) -join " "
+  $cmdLine = '"{0}" {1}' -f $FilePath, $argText
+  $comspec = $env:ComSpec
+  if (-not $comspec) { $comspec = Join-Path $env:SystemRoot "System32\cmd.exe" }
+
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $comspec
+  $psi.Arguments = "/d /s /c `"$cmdLine`""
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+
+  Write-InstallLog ("exec: " + $psi.Arguments)
+  if ($WorkingDirectory) { Write-InstallLog "cwd: $WorkingDirectory" }
+
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  $proc.EnableRaisingEvents = $true
+  $onLine = {
+    if ($null -ne $EventArgs.Data) {
+      [void]$Event.MessageData.Enqueue([string]$EventArgs.Data)
+    }
+  }
+  $outSub = Register-ObjectEvent -InputObject $proc -EventName OutputDataReceived -MessageData $queue -Action $onLine
+  $errSub = Register-ObjectEvent -InputObject $proc -EventName ErrorDataReceived -MessageData $queue -Action $onLine
+  try {
+    [void]$proc.Start()
+    $proc.BeginOutputReadLine()
+    $proc.BeginErrorReadLine()
+    while (-not $proc.WaitForExit(200)) {
+      Receive-LoggedProcessLines $queue
+    }
+    # WaitForExit() with no timeout finishes async redirect readers.
+    $proc.WaitForExit()
+    Receive-LoggedProcessLines $queue
+    Start-Sleep -Milliseconds 200
+    Receive-LoggedProcessLines $queue
+    Write-InstallLog ("exit_code=" + $proc.ExitCode)
+    return $proc.ExitCode
+  } finally {
+    Unregister-Event -SourceIdentifier $outSub.Name -ErrorAction SilentlyContinue
+    Unregister-Event -SourceIdentifier $errSub.Name -ErrorAction SilentlyContinue
+    if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
+    $proc.Dispose()
+  }
+}
+
 $NewDir = Join-Path $ReleasesDir $ReleaseVersion
 $ServiceSrc = Join-Path $Root $ServiceDir
 $ServiceRoot = Join-Path $NewDir $ServiceDir
 $UiLauncherDir = Join-Path $NewDir "$UiDir\launcher"
 
+Write-Host "install log: $script:InstallLogPath"
 Write-Host "Installing $AppName + $UiDir $ReleaseVersion -> $NewDir"
 
   New-Item -ItemType Directory -Force -Path $ReleasesDir, (Join-Path $SharedDir "logs"), (Join-Path $SharedDir "jobs"), (Join-Path $SharedDir "service-config"), (Join-Path $SharedDir "config") | Out-Null
@@ -54,7 +191,8 @@ if (-not (Test-Path -LiteralPath $ServiceSrc)) {
   throw "Missing $ServiceDir\ in package root"
 }
 
-robocopy $ServiceSrc $ServiceRoot /E /XD node_modules /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+# node_modules is vendored by build.ps1. Copy it; do not reinstall from a registry.
+robocopy $ServiceSrc $ServiceRoot /E /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
 if ($LASTEXITCODE -ge 8) {
   throw "robocopy $ServiceDir -> release failed: $LASTEXITCODE"
 }
@@ -112,30 +250,30 @@ if (Test-Path -LiteralPath (Join-Path $ServiceRoot ".npmrc")) {
 }
 New-Item -ItemType HardLink -Path (Join-Path $ServiceRoot ".npmrc") -Target $npmrc | Out-Null
 
-function Get-NpmCmd {
-  $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
-  if ($npm) { return $npm.Source }
-  $node = Get-Command node -ErrorAction SilentlyContinue
-  if ($node) {
-    $npmCmd = Join-Path (Split-Path $node.Source -Parent) "npm.cmd"
-    if (Test-Path -LiteralPath $npmCmd) { return $npmCmd }
-  }
-  throw "npm.cmd not found. Install Node.js and ensure npm is on PATH."
+$bundledConfig = Join-Path $ServiceRoot "node_modules\@tgitech\config\package.json"
+if (-not (Test-Path -LiteralPath $bundledConfig)) {
+  throw "Bundled node_modules\@tgitech\config is missing. Rebuild commands/agent-service.zip on a machine that can reach the npm registry. install-windows does not run npm ci."
 }
-
-Push-Location $ServiceRoot
+$bundledVersion = "?"
 try {
-  # npm.ps1 breaks argument parsing in PowerShell ("Unknown command: pm"); use npm.cmd.
-  $npmCmd = Get-NpmCmd
-  & $npmCmd ci --omit=dev --no-audit --no-fund
-  if ($LASTEXITCODE -ne 0) {
-    throw "npm ci failed with exit code $LASTEXITCODE"
-  }
-  if (-not (Test-Path -LiteralPath "node_modules\@tgitech\config\package.json")) {
-    throw "@tgitech/config missing after npm ci - check .npmrc and package-lock.json (registry, not file: link)."
-  }
-} finally {
-  Pop-Location
+  $bundledVersion = [string](Get-Content -LiteralPath $bundledConfig -Raw | ConvertFrom-Json).version
+} catch {
+}
+Write-Host "Using bundled node_modules (no npm registry). @tgitech/config $bundledVersion"
+
+$nodeCmd = $null
+$nodeOnPath = Get-Command node.exe -ErrorAction SilentlyContinue
+if ($nodeOnPath) { $nodeCmd = $nodeOnPath.Source }
+if (-not $nodeCmd) {
+  throw "node.exe not found. Install Node.js and ensure it is on PATH."
+}
+Write-Host "node: $nodeCmd"
+$loadExit = Invoke-LoggedProcess -FilePath $nodeCmd -ArgumentList @(
+  "-e",
+  "require('@tgitech/config'); require('@aws-sdk/client-s3'); require('adm-zip'); require('fast-glob'); console.log('bundled modules load ok')"
+) -WorkingDirectory $ServiceRoot
+if ($loadExit -ne 0) {
+  throw "Bundled node_modules failed to load (exit $loadExit)"
 }
 
 function Remove-CurrentJunction {

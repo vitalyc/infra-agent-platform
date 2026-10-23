@@ -18,6 +18,7 @@ try {
   ({ buildLogObjectKey, buildServiceLogsPrefix, instanceKeyHash, sanitizeRelPath } = require("./logs-s3"));
 }
 const config = require("./config");
+const { applyAgentDownloadBase } = require("./agentDownloadBase");
 const commandsCatalog = require("./commandsCatalog");
 const { resolvePm2ProcessName } = require(path.join(__dirname, "..", "..", "lib", "pm2-service-name.js"));
 const { createCommandsCatalog } = require("./commandsCatalogStore");
@@ -334,6 +335,14 @@ function rewritePackageArtifactForAgent(pkg, agentId) {
   return { ...pkg, artifact };
 }
 
+/** Copy an artifact and point its /api/v1/ URL at the agent-facing API base. Does not mutate the job. */
+function artifactForAgentDownload(artifact, baseUrl) {
+  if (!artifact || typeof artifact !== "object" || !artifact.url || !baseUrl) return artifact;
+  const url = applyAgentDownloadBase(artifact.url, baseUrl);
+  if (url === artifact.url) return artifact;
+  return { ...artifact, url };
+}
+
 /** Deep clone job for API / stdout; drops internal counters and structured log chunks. */
 function publicJobSnapshot(job) {
   if (!job || !job.job_id) return null;
@@ -400,6 +409,7 @@ class Store {
     this.jobRetentionMax = Math.max(0, Number(o.jobRetentionMax ?? 500));
     this.jobRetentionMs = Math.max(0, Number(o.jobRetentionMs ?? 7 * 24 * 60 * 60 * 1000));
     this.jobLogMaxChars = Math.max(0, Number(o.jobLogMaxChars ?? 600_000));
+    this.agentApiBaseUrl = String(o.agentApiBaseUrl || "").trim().replace(/\/+$/, "");
     this.uiViews = [];
     this.sleepWindows = new Map();
     this.sleepSeq = 1;
@@ -1014,9 +1024,11 @@ class Store {
       disruptive: job.disruptive,
     };
     if (job.type === "package_command") {
+      const pkg = job.package && typeof job.package === "object" ? { ...job.package } : job.package;
+      if (pkg && pkg.artifact) pkg.artifact = artifactForAgentDownload(pkg.artifact, this.agentApiBaseUrl);
       return {
         ...base,
-        package: job.package,
+        package: pkg,
         entry: job.entry,
         policy: job.policy,
       };
@@ -1037,9 +1049,17 @@ class Store {
       };
     }
     if (job.type === "injecto_recipe") {
+      const steps = Array.isArray(job.steps)
+        ? job.steps.map((step) => {
+            if (!step || !step.package || typeof step.package !== "object" || !step.package.artifact) return step;
+            const artifact = artifactForAgentDownload(step.package.artifact, this.agentApiBaseUrl);
+            if (artifact === step.package.artifact) return step;
+            return { ...step, package: { ...step.package, artifact } };
+          })
+        : job.steps;
       return {
         ...base,
-        steps: job.steps,
+        steps,
         recipe_name: job.recipe_name || null,
         policy: job.policy,
       };
@@ -2737,7 +2757,11 @@ async function main() {
     jobRetentionMax: config.CONTROL_PLANE_JOB_RETENTION_MAX,
     jobRetentionMs: config.CONTROL_PLANE_JOB_RETENTION_MS,
     jobLogMaxChars: config.CONTROL_PLANE_JOB_LOG_MAX_CHARS,
+    agentApiBaseUrl: config.CONTROL_PLANE_AGENT_API_BASE_URL,
   });
+  if (store.agentApiBaseUrl) {
+    console.log(`[agent-download] assignment artifact URLs use ${store.agentApiBaseUrl}`);
+  }
   store.loadFromDisk();
   store.pruneJobs();
 

@@ -24,6 +24,13 @@ module.exports = loadConfig(process.env, {
    */
   CONTROL_PLANE_CORS_ORIGINS: t.string().default("localhost,*.virtualott.com"),
   CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN: t.string().secret(),
+  /**
+   * Base URL the agent uses to reach this plane, including a path prefix when a reverse
+   * proxy sits in front (example `https://www.virtualott.com/infra`). When set, artifact
+   * URLs in agent assignments are rewritten so `/api/v1/...` is requested under this base.
+   * The portal may still create jobs with its own browser origin. Unset leaves those URLs unchanged.
+   */
+  CONTROL_PLANE_AGENT_API_BASE_URL: t.string().optional(),
   CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS: t.int().default(900),
   CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS: t.int().default(120),
   CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS: t.int().default(90 * 1000),

@@ -408,7 +408,7 @@ export function ExpandedHostPanel({
                 tab === "sleep" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              Schedule
+              Quiet Hours
               {host.agent_status === "sleeping" ? <span className="ml-1 text-indigo-300">●</span> : null}
             </button>
           </div>
@@ -510,7 +510,7 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
   }, [windows, load]);
 
   if (!windows) {
-    return <div className="text-xs text-muted-foreground/60 font-mono py-3">Sleep applies only to Windows hosts.</div>;
+    return <div className="text-xs text-muted-foreground/60 font-mono py-3">Quiet Mode applies only to Windows hosts.</div>;
   }
   if (error) return <div className="text-sm text-red-400 py-3">{error}</div>;
   if (!board) return <div className="text-xs text-muted-foreground/40 font-mono py-3">Loading…</div>;
@@ -540,15 +540,15 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
           {sleeping && sleep?.until ? (
             <div className="text-xs font-mono text-foreground">{formatSleepUntil(sleep.until, nowMs)}</div>
           ) : sleep?.deferred_reason === "in_flight_job" ? (
-            <div className="text-xs text-amber-300">Waiting for the current job, then this host sleeps.</div>
+            <div className="text-xs text-amber-300">Waiting for the current job, then Quiet Mode starts.</div>
           ) : sleep?.status === "scheduled" && sleep.starts_at ? (
-            <div className="text-xs font-mono text-foreground">Sleeps {formatHmUtc(sleep.starts_at)}</div>
+            <div className="text-xs font-mono text-foreground">Quiet {formatHmUtc(sleep.starts_at)}</div>
           ) : (
-            <div className="text-xs text-muted-foreground">Awake</div>
+            <div className="text-xs text-muted-foreground">Active</div>
           )}
           {row?.next_event ? (
             <div className="text-[11px] text-muted-foreground mt-0.5">
-              {row.next_event.kind === "wake" ? "Wakes" : "Sleeps"} {formatHmUtc(row.next_event.at)}
+              {row.next_event.kind === "wake" ? "Resumes" : "Quiet"} {formatHmUtc(row.next_event.at)}
             </div>
           ) : null}
         </div>
@@ -560,14 +560,14 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
               onClick={() => void wake()}
               className="px-2.5 py-1 text-[11px] font-mono border border-border rounded hover:bg-muted/60 text-muted-foreground hover:text-foreground disabled:opacity-50"
             >
-              {waking ? "Waking…" : "Wake"}
+              {waking ? "Disabling…" : "Disable Quiet Mode"}
             </button>
           ) : null}
           <Link
             to="/sleep"
             className="px-2.5 py-1 text-[11px] font-mono border border-border rounded hover:bg-muted/60 text-muted-foreground hover:text-foreground no-underline"
           >
-            Edit on Sleep page
+            Edit Quiet Hours
           </Link>
         </div>
       </div>
@@ -578,7 +578,7 @@ function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem
           ))}
         </div>
       ) : (
-        <div className="text-xs text-muted-foreground">No weekly rule for this host.</div>
+        <div className="text-xs text-muted-foreground">No Quiet Hours for this host.</div>
       )}
     </div>
   );

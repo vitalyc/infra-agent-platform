@@ -197,6 +197,8 @@ sudo -u ec2-user cp /path/to/control-plane/.env.example /opt/control-plane/share
 # edit: tokens, Cognito/auth-service, S3 logs, S3_FILES_ORIGIN=http://127.0.0.1:8091, etc.
 # CONTROL_PLANE_BIND is loaded/logged but not passed to listen (Node binds all interfaces when only port is set).
 # CONTROL_PLANE_STATE_FILE=/opt/control-plane/shared/data/control-plane-state.json
+# Hosts that reach the plane only through a reverse proxy (path prefix included):
+# CONTROL_PLANE_AGENT_API_BASE_URL=https://www.virtualott.com/infra
 # CONTROL_PLANE_COMMANDS_DIR=/opt/control-plane/current/commands
 # Or load packages from S3 (recommended for production):
 # CONTROL_PLANE_COMMANDS_S3_BUCKET=deployment-storage-988025273188-us-east-1-an

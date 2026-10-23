@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-14
-- Revised: 2026-10-18
+- Revised: 2026-10-19
 - Related: [ADR-002](ADR-002-outbound-agent-initiated.md), [ADR-009](ADR-009-single-in-flight-job.md), [ADR-014](ADR-014-one-job-per-host.md)
 
 ## Context
@@ -33,10 +33,11 @@ The 5-second heartbeat stays, but it sends only what Node already has (`os` CPU 
 
 Option 3, Windows only.
 
-- Control-plane rejects a schedule or Sleep now for a host that is not Windows. A Linux agent ignores `sleep` and keeps a normal heartbeat.
+- The portal names this Quiet Mode. Enable Quiet Mode Now is the one-time window, Disable Quiet Mode ends it, and Quiet Hours is the weekly rule. The hosts column is Quiet. The agent field stays `sleep`.
+- Control-plane rejects Quiet Hours or Enable Quiet Mode Now for a host that is not Windows. A Linux agent ignores `sleep` and keeps a normal heartbeat.
 - Weekly rules: name, UTC days (Monday–Sunday), `sleep_at` / `wake_at` as `HH:mm` UTC, enabled, agent list. One machine belongs to one weekly rule. A window that crosses midnight starts on the selected day and ends the next morning.
-- Sleep now (30 minutes, 1 hour, 4 hours, or until the next 00:00 UTC) does not delete the rule. The agent sleeps until the later of the one-time end and an already-active weekly end. When the one-time end passes and the weekly window has not started, the host wakes.
-- Pause disables the rule and wakes hosts that are asleep only because of it. Wake on one machine clears the current sleep, keeps the rule, and does not put that machine back into the same occurrence.
+- Enable Quiet Mode Now (30 minutes, 1 hour, 4 hours, or until the next 00:00 UTC) does not delete the rule. The agent stays quiet until the later of the one-time end and an already-active weekly end. When the one-time end passes and the weekly window has not started, Quiet Mode ends.
+- Pause disables the rule and ends Quiet Mode on hosts that are quiet only because of it. Disable Quiet Mode on one machine clears the current window, keeps the rule, and does not put that machine back into the same occurrence.
 - The agent stores one UTC `until` in `shared/sleep-window.json`. Control-plane resolves the rule and the one-time window into that directive on the heartbeat response. A local timer still ends the window if control-plane is down.
 - A heartbeat with `sleeping: true` updates `last_seen_at`, CPU, memory, and uptime. It does not replace disk, network, host facts, or the service list, and it does not open metric episodes.
 - Portal `agent_status` is `sleeping` while that keepalive is fresh, with absolute `until` and the remaining time. If heartbeats stop for the normal 90 seconds, the host is `dead`. Services do not age to `dead` merely because scans stopped.

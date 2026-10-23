@@ -42,7 +42,7 @@ export const HOSTS_COLUMN_LABELS: Record<(typeof HOSTS_COLUMN_IDS)[number], stri
   cpu: "CPU / Peak",
   mem: "Mem / Peak",
   disk: "Disk / Peak",
-  sleep: "Sleep",
+  sleep: "Quiet",
   gpu: "GPU",
   services: "Services",
   alerts: "Alerts",

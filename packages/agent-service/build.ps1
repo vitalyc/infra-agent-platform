@@ -39,10 +39,8 @@ try {
   robocopy $SourceDir (Join-Path $Staging "agent-service") /E /XD node_modules dist /XF .env .npmrc *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
   if ($LASTEXITCODE -ge 8) { throw "robocopy agent-service failed: $LASTEXITCODE" }
 
-  Write-Host "==> Stage agent-ui (Windows install)"
-  robocopy $AgentUiRoot (Join-Path $Staging "agent-ui") /E /XD node_modules /XF .env *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
-  if ($LASTEXITCODE -ge 8) { throw "robocopy agent-ui failed: $LASTEXITCODE" }
-
+  # Windows install-windows does not run npm ci. Air-gapped hosts only reach the control plane,
+  # so production dependencies are downloaded here, on the build machine, and shipped in the zip.
   $npmrcSrc = Join-Path $PackageRoot ".npmrc"
   if (-not (Test-Path -LiteralPath $npmrcSrc)) {
     $npmrcSrc = Join-Path $SourceDir ".npmrc"
@@ -50,6 +48,28 @@ try {
   if (-not (Test-Path -LiteralPath $npmrcSrc)) {
     throw "Missing packages/agent-service/.npmrc (or agent-service/.npmrc) for @tgitech/* GitHub Packages auth."
   }
+  $stagedService = Join-Path $Staging "agent-service"
+  Copy-Item -LiteralPath $npmrcSrc -Destination (Join-Path $stagedService ".npmrc") -Force
+  $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if (-not $npmCmd) { throw "npm.cmd not found. The Windows package vendors node_modules at build time." }
+  Write-Host "==> npm ci --omit=dev into staged agent-service (offline Windows install)"
+  Push-Location $stagedService
+  try {
+    & $npmCmd.Source ci --omit=dev --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+  } finally {
+    Pop-Location
+  }
+  Remove-Item -LiteralPath (Join-Path $stagedService ".npmrc") -Force
+  $vendoredConfig = Join-Path $stagedService "node_modules\@tgitech\config\package.json"
+  if (-not (Test-Path -LiteralPath $vendoredConfig)) {
+    throw "npm ci did not install @tgitech/config into the Windows package."
+  }
+
+  Write-Host "==> Stage agent-ui (Windows install)"
+  robocopy $AgentUiRoot (Join-Path $Staging "agent-ui") /E /XD node_modules /XF .env *.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+  if ($LASTEXITCODE -ge 8) { throw "robocopy agent-ui failed: $LASTEXITCODE" }
+
   New-Item -ItemType Directory -Force -Path (Join-Path $Staging "shared") | Out-Null
   Copy-Item -LiteralPath $npmrcSrc -Destination (Join-Path $Staging "shared\.npmrc") -Force
 

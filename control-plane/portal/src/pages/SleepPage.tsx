@@ -75,11 +75,11 @@ function rowKind(host: SleepBoardHost) {
 function nextLabel(host: SleepBoardHost) {
   if (!host.next_event) return "—";
   const when = formatHmUtc(host.next_event.at);
-  return host.next_event.kind === "wake" ? `Wakes ${when}` : `Sleeps ${when}`;
+  return host.next_event.kind === "wake" ? `Resumes ${when}` : `Quiet ${when}`;
 }
 
 export function SleepPage() {
-  usePageTitle("Sleep");
+  usePageTitle("Quiet Mode");
   const [board, setBoard] = useState<SleepBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -145,24 +145,24 @@ export function SleepPage() {
   return (
     <div onClick={() => setMenuId(null)}>
       <PageHeader
-        title="Sleep"
+        title="Quiet Mode"
         description="Windows injectors only. Keepalive stays up. Logs, disk probes, and new jobs stop until the window ends. Times are UTC."
         actions={
           <>
             <button type="button" className={btnGhostClassName()} onClick={() => setSleepNowOpen(true)}>
-              Sleep now
+              Enable Quiet Mode Now
             </button>
             <button type="button" className={btnPrimaryClassName()} onClick={() => setScheduleOpen(true)}>
-              New schedule
+              Quiet Hours
             </button>
           </>
         }
       />
       {error ? <div className="mb-3 text-sm text-red-400">{error}</div> : null}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-4">
-        <Stat label="Awake now" value={stats?.awake ?? "—"} />
-        <Stat label="Sleeping now" value={stats?.sleeping ?? "—"} />
-        <Stat label="Active schedules" value={stats?.active_schedules ?? "—"} />
+        <Stat label="Active now" value={stats?.awake ?? "—"} />
+        <Stat label="Quiet now" value={stats?.sleeping ?? "—"} />
+        <Stat label="Quiet Hours" value={stats?.active_schedules ?? "—"} />
         <Stat label="Unscheduled" value={stats?.unscheduled ?? "—"} />
       </div>
       <div className="grid grid-cols-1 xl:grid-cols-[280px_1fr] gap-3">
@@ -226,7 +226,7 @@ export function SleepPage() {
               </div>
             </button>
           ))}
-          {!board?.schedules.length ? <div className="p-3 text-sm text-muted-foreground">No schedules yet.</div> : null}
+          {!board?.schedules.length ? <div className="p-3 text-sm text-muted-foreground">No Quiet Hours yet.</div> : null}
         </div>
         <div className="rounded-md border border-border bg-card p-3">
           {selected ? (
@@ -298,7 +298,7 @@ export function SleepPage() {
                             disabled={busy || rowKind(host) === "awake"}
                             onClick={() => run(() => wakeAgents([host.agent_id]))}
                           >
-                            Wake
+                            Disable Quiet Mode
                           </button>
                           <button
                             type="button"
@@ -316,7 +316,7 @@ export function SleepPage() {
                     {!selectedHosts.length ? (
                       <tr>
                         <td colSpan={10} className="py-3 text-sm text-muted-foreground">
-                          No machines on this schedule.
+                          No machines in these Quiet Hours.
                         </td>
                       </tr>
                     ) : null}
@@ -332,7 +332,7 @@ export function SleepPage() {
               </div>
             </>
           ) : (
-            <div className="text-sm text-muted-foreground">Create a schedule to pick Windows machines and a UTC window.</div>
+            <div className="text-sm text-muted-foreground">Create Quiet Hours to pick Windows machines and a UTC window.</div>
           )}
         </div>
       </div>
@@ -404,7 +404,7 @@ function RowStatus({ host, nowMs }: { host: SleepBoardHost; nowMs: number }) {
   }
   if (kind === "waiting") return <span className="text-[11px] text-amber-300">Waiting for job</span>;
   if (kind === "offline") return <StatusBadge status="dead" raw className="normal-case" />;
-  return <span className="text-[11px] text-muted-foreground">AWAKE</span>;
+  return <span className="text-[11px] text-muted-foreground">ACTIVE</span>;
 }
 
 function WeekTimeline({ schedule }: { schedule: SleepSchedule }) {
@@ -482,7 +482,7 @@ function ScheduleModal({
   const [sleepAt, setSleepAt] = useState("20:00");
   const [wakeAt, setWakeAt] = useState("07:00");
   return (
-    <ModalFrame title="New schedule" onClose={onClose}>
+    <ModalFrame title="Quiet Hours" onClose={onClose}>
       <label className="block text-xs text-muted-foreground mb-1">Name</label>
       <input className={inputClassName("w-full mb-3")} value={name} onChange={(event) => setName(event.target.value)} />
       <div className="text-xs text-muted-foreground mb-1">Repeat days (UTC)</div>
@@ -503,16 +503,16 @@ function ScheduleModal({
       </div>
       <div className="grid grid-cols-2 gap-2 mb-3">
         <label className="text-xs text-muted-foreground">
-          Sleep at (UTC)
+          Quiet from (UTC)
           <input className={inputClassName("w-full mt-1")} value={sleepAt} onChange={(event) => setSleepAt(event.target.value)} />
         </label>
         <label className="text-xs text-muted-foreground">
-          Wake at (UTC)
+          Resume at (UTC)
           <input className={inputClassName("w-full mt-1")} value={wakeAt} onChange={(event) => setWakeAt(event.target.value)} />
         </label>
       </div>
       <p className="text-[11px] text-muted-foreground mb-3">
-        Times are UTC. A running job is not interrupted. Logs, disk probes, and new jobs resume at wake.
+        Times are UTC. A running job is not interrupted. Logs, disk probes, and new jobs resume when Quiet Mode ends.
       </p>
       <button
         type="button"
@@ -606,9 +606,9 @@ function SleepNowModal({
   const [selected, setSelected] = useState<string[]>([]);
   const [preset, setPreset] = useState<(typeof PRESETS)[number]["id"]>("1h");
   return (
-    <ModalFrame title="Sleep now" onClose={onClose} wide>
+    <ModalFrame title="Enable Quiet Mode Now" onClose={onClose} wide>
       <p className="text-[11px] text-muted-foreground mb-2">
-        One-time window in UTC. A weekly rule stays in place. If that rule is already active and ends later, the host sleeps until the later end.
+        One-time window in UTC. Quiet Hours stay in place. If those hours are already active and end later, the host stays quiet until the later end.
       </p>
       <div className="text-xs text-muted-foreground mb-1">{selected.length} selected</div>
       <HostPicker hosts={hosts} selected={selected} onChange={setSelected} />
@@ -630,7 +630,7 @@ function SleepNowModal({
         disabled={busy || !selected.length}
         onClick={() => onSubmit(selected, preset)}
       >
-        Sleep
+        Enable Quiet Mode Now
       </button>
     </ModalFrame>
   );
@@ -650,7 +650,7 @@ function AddMachinesModal({
   const [selected, setSelected] = useState<string[]>([]);
   return (
     <ModalFrame title="Add machines" onClose={onClose} wide>
-      <p className="text-[11px] text-muted-foreground mb-2">A machine can belong to one weekly rule. Linux hosts are not listed.</p>
+      <p className="text-[11px] text-muted-foreground mb-2">A machine can belong to one Quiet Hours rule. Linux hosts are not listed.</p>
       <HostPicker hosts={hosts} selected={selected} onChange={setSelected} />
       <button
         type="button"

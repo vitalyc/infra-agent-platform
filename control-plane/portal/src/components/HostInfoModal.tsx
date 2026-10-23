@@ -50,7 +50,7 @@ export function HostInfoModal({ host, detail, onClose }: HostInfoModalProps) {
       <Section title="Agent">
         <InfoRow label="Agent version" value={host.agent_version || "—"} />
         <InfoRow label="Last ping" value={lastPing(host.last_seen_at)} />
-        <InfoRow label="Status" value={host.agent_status || "—"} />
+        <InfoRow label="Status" value={host.agent_status === "sleeping" ? "Quiet" : host.agent_status || "—"} />
         <InfoRow label="Uptime" value={uptime == null ? "—" : formatUptime(uptime)} />
       </Section>
       <Section title="Injecto">
@@ -61,8 +61,8 @@ export function HostInfoModal({ host, detail, onClose }: HostInfoModalProps) {
         <InfoRow label="Bluefish" value={[injecto?.bluefish_mode, injecto?.bluefish_version].filter(Boolean).join(" · ") || "—"} />
         <InfoRow label="NVIDIA" value={nvidiaLabel(host, injecto)} />
       </Section>
-      <Section title="Sleep">
-        <InfoRow label="Sleep" value={sleepLabel(sleeping, sleep)} />
+      <Section title="Quiet Mode">
+        <InfoRow label="Quiet" value={sleepLabel(sleeping, sleep)} />
       </Section>
       <Section title="Workload">
         <InfoRow label="Products" value={listText(host.products)} />
@@ -178,10 +178,10 @@ function lastPing(iso: string | null) {
 }
 
 function sleepLabel(sleeping: boolean, sleep: HostListItem["sleep"]) {
-  if (sleeping && sleep?.until) return `Sleeping, ${formatSleepUntil(sleep.until)}`;
-  if (sleep?.deferred_reason === "in_flight_job") return "Not sleeping yet. Waiting for the current job.";
-  if (sleep?.status === "scheduled" && sleep.starts_at) return `Not sleeping. Next window ${formatAbsoluteUtc(sleep.starts_at)} UTC`;
-  return "Not sleeping";
+  if (sleeping && sleep?.until) return `Quiet, ${formatSleepUntil(sleep.until)}`;
+  if (sleep?.deferred_reason === "in_flight_job") return "Quiet Mode waits for the current job.";
+  if (sleep?.status === "scheduled" && sleep.starts_at) return `Schedule. Next window ${formatAbsoluteUtc(sleep.starts_at)} UTC`;
+  return "No";
 }
 
 function injectoPresent(injecto: HostListItem["injecto"]) {

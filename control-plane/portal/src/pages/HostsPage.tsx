@@ -22,7 +22,7 @@ import {
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { CalendarClock, CalendarOff, ChevronRight, Columns3, Moon } from "lucide-react";
+import { CalendarClock, ChevronRight, Columns3, VolumeX } from "lucide-react";
 
 import {
 
@@ -127,32 +127,28 @@ function sleepColumnRank(host: HostListItem): number {
   return 0;
 }
 
-function SleepScheduleIcon({ host }: { host: HostListItem }) {
+function QuietColumnMark({ host }: { host: HostListItem }) {
   const rank = sleepColumnRank(host);
   const iconClass = "w-4 h-4 text-foreground/80";
   if (rank === 2) {
     return (
-      <span title="Sleeping now" className="inline-flex">
-        <Moon className={iconClass} aria-label="Sleeping now" />
+      <span title="Quiet" className="inline-flex">
+        <VolumeX className={iconClass} aria-label="Quiet" />
       </span>
     );
   }
   if (rank === 1) {
     const title =
       host.sleep?.deferred_reason === "in_flight_job"
-        ? "Scheduled, waiting for the current job"
-        : "Scheduled, awake now";
+        ? "Schedule, waiting for the current job"
+        : "Schedule";
     return (
       <span title={title} className="inline-flex">
-        <CalendarClock className={iconClass} aria-label={title} />
+        <CalendarClock className={iconClass} aria-label="Schedule" />
       </span>
     );
   }
-  return (
-    <span title="No schedule" className="inline-flex">
-      <CalendarOff className={iconClass} aria-label="No schedule" />
-    </span>
-  );
+  return <span className="text-xs font-mono text-muted-foreground/30">—</span>;
 }
 
 // Mixed accessor/display columns cannot share a precise TValue; ColumnDef is invariant in that parameter.
@@ -253,7 +249,7 @@ function buildDataColumns(): HostsColumnDef[] {
     columnHelper.accessor((row) => sleepColumnRank(row), {
       id: "sleep",
       header: HOSTS_COLUMN_LABELS.sleep,
-      cell: ({ row }) => <SleepScheduleIcon host={row.original} />,
+      cell: ({ row }) => <QuietColumnMark host={row.original} />,
       sortingFn: "basic",
     }),
 
@@ -406,18 +402,18 @@ function buildDataColumns(): HostsColumnDef[] {
         const sleep = c.row.original.sleep;
         return (
           <div className="flex flex-col items-start gap-0.5">
-            <StatusBadge status={status} raw className="normal-case" />
+            <StatusBadge status={status} raw={status !== "sleeping"} className="normal-case" />
             {status === "sleeping" && sleep?.until ? (
               <span className="text-[10px] text-muted-foreground" title={sleep.until}>
                 {formatSleepUntil(sleep.until)}
               </span>
             ) : null}
             {sleep?.deferred_reason === "in_flight_job" ? (
-              <span className="text-[10px] text-amber-700 dark:text-amber-400">sleep waits for job</span>
+              <span className="text-[10px] text-amber-700 dark:text-amber-400">Quiet Mode waits for job</span>
             ) : null}
             {status !== "sleeping" && sleep?.status === "scheduled" && sleep.starts_at ? (
               <span className="text-[10px] text-muted-foreground" title={sleep.starts_at}>
-                sleeps {new Date(sleep.starts_at).toLocaleString()}
+                Quiet Hours {new Date(sleep.starts_at).toLocaleString()}
               </span>
             ) : null}
           </div>
@@ -741,9 +737,9 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
   const skippedLinux = selectedHostRows.length - windowsHostIds.length;
   const sleepActionTitle = windowsHostIds.length
     ? skippedLinux > 0
-      ? `${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} skipped. Sleep is Windows only.`
+      ? `${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} skipped. Quiet Mode is Windows only.`
       : undefined
-    : "Sleep is only for Windows hosts";
+    : "Quiet Mode is only for Windows hosts";
   const hostActionItems: ActionMenuItem[] = [
     {
       label: "Deploy package",
@@ -757,13 +753,13 @@ export function HostsPage({ view, onViewSaved }: HostsPageProps) {
       onClick: () => setInvalidateOpen(true),
     },
     {
-      label: "New schedule",
+      label: "Quiet Hours",
       disabled: windowsHostIds.length === 0,
       title: sleepActionTitle,
       onClick: () => setScheduleAgentIds(windowsHostIds),
     },
     {
-      label: "Sleep now",
+      label: "Enable Quiet Mode Now",
       disabled: windowsHostIds.length === 0,
       title: sleepActionTitle,
       onClick: () => setSleepNowAgentIds(windowsHostIds),
@@ -1535,9 +1531,9 @@ function isWindowsHost(host: HostListItem) {
 function sleepActionMessage(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg === "agent_has_schedule") {
-    return "One of these hosts already has a weekly rule. Edit that rule on the Sleep page.";
+    return "One of these hosts already has Quiet Hours. Edit that rule on the Quiet Mode page.";
   }
-  if (msg === "platform_not_windows") return "Sleep applies only to Windows hosts.";
+  if (msg === "platform_not_windows") return "Quiet Mode applies only to Windows hosts.";
   return msg;
 }
 
@@ -1584,10 +1580,10 @@ function HostScheduleModal({
   }
 
   return (
-    <Modal title="New schedule" onClose={onClose}>
+    <Modal title="Quiet Hours" onClose={onClose}>
       <p className="text-[11px] text-muted-foreground">
         {agentIds.length} Windows host{agentIds.length === 1 ? "" : "s"}. Times are UTC. A running job is not interrupted.
-        You can edit this rule later on the Sleep page.
+        You can edit this rule later on the Quiet Mode page.
         {skippedLinux > 0 ? ` ${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} in the selection are not included.` : ""}
       </p>
       <label className="block text-xs text-muted-foreground">
@@ -1611,11 +1607,11 @@ function HostScheduleModal({
       </div>
       <div className="grid grid-cols-2 gap-2">
         <label className="text-xs text-muted-foreground">
-          Sleep at (UTC)
+          Quiet from (UTC)
           <input className={inputClassName("w-full mt-1")} value={sleepAt} onChange={(event) => setSleepAt(event.target.value)} />
         </label>
         <label className="text-xs text-muted-foreground">
-          Wake at (UTC)
+          Resume at (UTC)
           <input className={inputClassName("w-full mt-1")} value={wakeAt} onChange={(event) => setWakeAt(event.target.value)} />
         </label>
       </div>
@@ -1654,7 +1650,7 @@ function HostSleepNowModal({
   }
 
   return (
-    <Modal title="Sleep now" onClose={onClose}>
+    <Modal title="Enable Quiet Mode Now" onClose={onClose}>
       <p className="text-[11px] text-muted-foreground">
         {agentIds.length} Windows host{agentIds.length === 1 ? "" : "s"}. One-time window in UTC. A weekly rule stays in place.
         {skippedLinux > 0 ? ` ${skippedLinux} Linux host${skippedLinux === 1 ? "" : "s"} in the selection are not included.` : ""}
@@ -1673,7 +1669,7 @@ function HostSleepNowModal({
       </div>
       {error ? <div className="text-sm text-red-400">{error}</div> : null}
       <button type="button" className={btnPrimaryClassName()} disabled={busy} onClick={() => void submit()}>
-        {busy ? "Starting…" : "Sleep"}
+        {busy ? "Starting…" : "Enable Quiet Mode Now"}
       </button>
     </Modal>
   );

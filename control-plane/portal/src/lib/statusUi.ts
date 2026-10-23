@@ -30,7 +30,7 @@ const STATUS_LABEL: Record<string, string> = {
   offline: "Offline",
   live: "Healthy",
   dead: "Offline",
-  sleeping: "Sleeping",
+  sleeping: "Quiet",
 };
 
 const STATUS_BADGE: Record<string, string> = {
