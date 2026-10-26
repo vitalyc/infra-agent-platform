@@ -510,7 +510,7 @@ export function wakeAgents(agentIds: string[]) {
 }
 
 export function fetchHostDetail(agentId: string) {
-  return apiFetch<HostDetail>(`/api/v1/hosts/${encodeURIComponent(agentId)}`);
+  return apiFetch<{ host: HostDetail }>(`/api/v1/hosts/${encodeURIComponent(agentId)}`).then((body) => body.host);
 }
 
 export function fetchAlerts(params?: {
