@@ -12,14 +12,17 @@ import {
   type HostListItem,
   type ScriptUploadMeta,
 } from "../api/client";
+import { CatalogFilePicker, type CatalogPick } from "../components/CatalogFilePicker";
 import {
   AI_MODES,
   BF_MODES,
   PRESETS,
   availableRunSourcesBefore,
+  catalogDownloadKey,
   collectTmpUploadIds,
   createFlowStep,
   downloadSourcesForContext,
+  downloadedCatalogsBefore,
   downloadedCustomsBefore,
   downloadedPackagesBefore,
   downloadedVersionsBefore,
@@ -29,11 +32,13 @@ import {
   stepUsesDownloadedVersion,
   type CommandKind,
   type DownloadSource,
+  type DownloadedCatalogRef,
   type FlowStep,
   type FlowStepParams,
   type RunSource,
 } from "../lib/injectoCommandCatalog";
 import { compileFlow } from "../lib/injectoRecipeCompile";
+import { packageKeyForCatalogZip } from "../lib/packageCatalogTree";
 import {
   buildScriptDocument,
   downloadScriptJson,
@@ -205,6 +210,130 @@ function PackageKeySelect(props: {
   );
 }
 
+function CatalogRunFields(props: {
+  catalogs: DownloadedCatalogRef[];
+  pkgOptions: PackageCommandOption[];
+  catalogRoot: string;
+  catalogPrefix: string;
+  file: string;
+  onPatch: (patch: Partial<FlowStepParams>) => void;
+}) {
+  const selected = props.catalogs.find(
+    (c) => c.catalogRoot === props.catalogRoot && c.catalogPrefix === props.catalogPrefix,
+  );
+  const packageRef =
+    selected?.packageRef ||
+    (selected?.catalogRoot === "commands" && selected.catalogKind === "object"
+      ? packageKeyForCatalogZip(props.pkgOptions, selected.catalogPrefix)
+      : "");
+  const packageEntries = props.pkgOptions
+    .filter((o) => packageRef && (o.package_key === packageRef || o.command_ref === packageRef))
+    .map((o) => o.entry_relative_path);
+  const objectName =
+    selected?.catalogKind === "object"
+      ? selected.catalogPrefix.replace(/\/+$/, "").split("/").pop() || selected.catalogPrefix
+      : "";
+
+  return (
+    <div className="space-y-2">
+      <div className="space-y-1">
+        <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Downloaded</span>
+        <select
+          className={selectClass}
+          value={selected ? catalogDownloadKey(selected.catalogRoot, selected.catalogPrefix) : ""}
+          onChange={(e) => {
+            const hit = props.catalogs.find(
+              (c) => catalogDownloadKey(c.catalogRoot, c.catalogPrefix) === e.target.value,
+            );
+            if (!hit) {
+              props.onPatch({
+                catalogRoot: "",
+                catalogPrefix: "",
+                catalogKind: undefined,
+                catalogLabel: "",
+                packageRef: "",
+                file: "",
+                entry: "",
+              });
+              return;
+            }
+            const name =
+              hit.catalogKind === "object"
+                ? hit.catalogPrefix.replace(/\/+$/, "").split("/").pop() || hit.catalogPrefix
+                : "";
+            const resolvedPackage =
+              hit.packageRef ||
+              (hit.catalogRoot === "commands" && hit.catalogKind === "object"
+                ? packageKeyForCatalogZip(props.pkgOptions, hit.catalogPrefix)
+                : "");
+            props.onPatch({
+              source: "catalog",
+              catalogRoot: hit.catalogRoot,
+              catalogPrefix: hit.catalogPrefix,
+              catalogKind: hit.catalogKind,
+              catalogLabel: hit.label,
+              packageRef: resolvedPackage,
+              file: !resolvedPackage && hit.catalogKind === "object" && isRunnableCandidate(name) ? name : "",
+              entry: !resolvedPackage && hit.catalogKind === "object" && isRunnableCandidate(name) ? name : "",
+            });
+          }}
+        >
+          <option value="">
+            {props.catalogs.length ? "Select downloaded catalog item…" : "Add Download (catalog) above…"}
+          </option>
+          {props.catalogs.map((c) => (
+            <option key={catalogDownloadKey(c.catalogRoot, c.catalogPrefix)} value={catalogDownloadKey(c.catalogRoot, c.catalogPrefix)}>
+              {c.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {packageRef ? (
+        <div className="space-y-1">
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">File</span>
+          <select
+            className={selectClass}
+            value={props.file}
+            onChange={(e) => props.onPatch({ file: e.target.value, entry: e.target.value })}
+          >
+            <option value="">{packageEntries.length ? "Select entry…" : "No entries"}</option>
+            {[...new Set(packageEntries)].map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      {selected && !packageRef && selected.catalogKind === "object" ? (
+        <div className="text-[10px] text-muted-foreground font-mono">
+          {objectName && isRunnableCandidate(objectName)
+            ? `File: ${objectName}`
+            : `${objectName || "This file"} is copied onto the host. Run needs .exe, .bat, .cmd, .ps1, or .sh.`}
+        </div>
+      ) : null}
+      {selected && !packageRef && selected.catalogKind === "prefix" ? (
+        <div className="space-y-1">
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">
+            File inside folder{props.file ? `: ${props.file}` : ""}
+          </span>
+          <CatalogFilePicker
+            rootId={selected.catalogRoot}
+            basePrefix={selected.catalogPrefix}
+            runnableOnly
+            onPickFile={(pick) => {
+              const rel = pick.key.startsWith(selected.catalogPrefix)
+                ? pick.key.slice(selected.catalogPrefix.length)
+                : pick.key;
+              props.onPatch({ file: rel, entry: rel, source: "catalog" });
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function StepParamsEditor(props: {
   step: FlowStep;
   stepIndex: number;
@@ -259,6 +388,10 @@ function StepParamsEditor(props: {
         packageRef: "",
         uploadId: "",
         entry: "",
+        catalogRoot: "",
+        catalogPrefix: "",
+        catalogKind: undefined,
+        catalogLabel: "",
       });
     }
   }, [step.kind, props.steps, props.stepIndex, p.source, onPatch]);
@@ -281,6 +414,28 @@ function StepParamsEditor(props: {
     });
   }
 
+  function applyCatalogPick(pick: CatalogPick, kind: "object" | "prefix") {
+    const packageRef =
+      kind === "object" && pick.root === "commands" ? packageKeyForCatalogZip(props.pkgOptions, pick.key) : "";
+    const baseName = pick.key.replace(/\/+$/, "").split("/").pop() || pick.key;
+    onPatch({
+      downloadSource: "catalog",
+      catalogRoot: pick.root,
+      catalogPrefix: pick.key,
+      catalogKind: kind,
+      catalogLabel: `${pick.rootLabel} / ${pick.key}`,
+      packageRef,
+      file: kind === "object" ? baseName : "",
+      entry: kind === "object" ? baseName : "",
+      version: "",
+      model: "",
+      uploadId: "",
+      uploadFilename: "",
+      uploadSha256: "",
+      uploadSizeBytes: undefined,
+    });
+  }
+
   async function handleLocalUpload(file: File | null) {
     if (!file) return;
     setUploading(true);
@@ -300,13 +455,16 @@ function StepParamsEditor(props: {
   if (step.kind === "download") {
     const allowedSources = downloadSourcesForContext({ showInjectoPack });
     const rawSrc: DownloadSource =
+      p.downloadSource === "catalog" ||
       p.downloadSource === "package" ||
       p.downloadSource === "custom" ||
       p.downloadSource === "model" ||
       p.downloadSource === "version"
         ? p.downloadSource
-        : "package";
-    const src: DownloadSource = allowedSources.includes(rawSrc) ? rawSrc : allowedSources[0] || "package";
+        : showInjectoPack
+          ? "version"
+          : "package";
+    const src: DownloadSource = allowedSources.includes(rawSrc) ? rawSrc : allowedSources[0] || "catalog";
     const selectedUpload = props.scriptUploads.find((u) => u.upload_id === p.uploadId);
     const entryOptions =
       selectedUpload?.entries?.map((e) => e.entry_relative_path) ||
@@ -326,6 +484,10 @@ function StepParamsEditor(props: {
                 version: "",
                 model: "",
                 packageRef: "",
+                catalogRoot: "",
+                catalogPrefix: "",
+                catalogKind: undefined,
+                catalogLabel: "",
                 uploadId: "",
                 uploadFilename: "",
                 uploadSha256: "",
@@ -335,12 +497,32 @@ function StepParamsEditor(props: {
               });
             }}
           >
+            {allowedSources.includes("catalog") && <option value="catalog">Catalog</option>}
             {allowedSources.includes("version") && <option value="version">Installator version</option>}
             {allowedSources.includes("package") && <option value="package">Catalog package</option>}
             {allowedSources.includes("model") && <option value="model">Model</option>}
             {allowedSources.includes("custom") && <option value="custom">Custom User File</option>}
           </select>
         </div>
+
+        {src === "catalog" ? (
+          <div className="space-y-1">
+            <div className="text-[11px] font-mono break-all">
+              {p.catalogLabel
+                ? `Selected: ${p.catalogLabel}${p.packageRef ? ` → package ${p.packageRef}` : ""}`
+                : "Select a file or a folder."}
+            </div>
+            <CatalogFilePicker
+              allowFolder
+              onPickFile={(pick) => applyCatalogPick(pick, "object")}
+              onPickFolder={(pick) => applyCatalogPick(pick, "prefix")}
+            />
+            <div className="text-[10px] text-muted-foreground leading-relaxed">
+              Copies that file or folder onto the host. A commands zip that is an install package is extracted, so Run
+              can start an entry. Other files land as themselves. The location root and Logs are not selectable.
+            </div>
+          </div>
+        ) : null}
 
         {src === "version" ? (
           <div className="space-y-1">
@@ -561,12 +743,15 @@ function StepParamsEditor(props: {
     const available = availableRunSourcesBefore(props.steps, props.stepIndex);
     const availableIds = new Set(available.map((a) => a.source));
     let source: RunSource | "" =
-      p.source === "package" || p.source === "custom" || p.source === "version" ? p.source : "";
+      p.source === "package" || p.source === "custom" || p.source === "version" || p.source === "catalog"
+        ? p.source
+        : "";
     if (source && !availableIds.has(source)) source = "";
     if (!source && available.length === 1) source = available[0].source;
 
     const pkgsAbove = downloadedPackagesBefore(props.steps, props.stepIndex);
     const customsAbove = downloadedCustomsBefore(props.steps, props.stepIndex);
+    const catalogsAbove = downloadedCatalogsBefore(props.steps, props.stepIndex);
     const allowedPkgKeys = pkgsAbove.map((x) => x.packageRef);
     const packageEntries = props.pkgOptions
       .filter((o) => allowedPkgKeys.includes(o.package_key) || allowedPkgKeys.includes(o.command_ref))
@@ -581,7 +766,7 @@ function StepParamsEditor(props: {
     if (!available.length) {
       return (
         <div className="text-[10px] text-muted-foreground font-mono">
-          Add a Download (version, package, or Custom User File) above before Run. Model downloads are
+          Add a Download (catalog, version, package, or Custom User File) above before Run. Model downloads are
           materialize-only.
         </div>
       );
@@ -600,6 +785,10 @@ function StepParamsEditor(props: {
                 file: "",
                 entry: "",
                 packageRef: "",
+                catalogRoot: "",
+                catalogPrefix: "",
+                catalogKind: undefined,
+                catalogLabel: "",
                 uploadId: "",
                 version: "",
               })
@@ -668,6 +857,16 @@ function StepParamsEditor(props: {
               </select>
             </div>
           </div>
+        ) : null}
+        {source === "catalog" ? (
+          <CatalogRunFields
+            catalogs={catalogsAbove}
+            pkgOptions={props.pkgOptions}
+            catalogRoot={String(p.catalogRoot || "")}
+            catalogPrefix={String(p.catalogPrefix || "")}
+            file={String(p.file || "")}
+            onPatch={onPatch}
+          />
         ) : null}
         {source === "custom" ? (
           <div className="grid gap-2 sm:grid-cols-2">

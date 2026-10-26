@@ -29,6 +29,22 @@ export function packageCommandCount(pkg: PackageListItem): number {
   return Array.isArray(pkg.install_entries) ? pkg.install_entries.length : 0;
 }
 
+/** Commands-catalog zip whose S3 key matches this install package, if any. */
+export function packageKeyForCatalogZip(
+  options: {
+    package_key?: string | null;
+    filename?: string | null;
+    catalog_scope?: string | null;
+    platform?: string | null;
+  }[],
+  objectKey: string,
+): string {
+  const norm = String(objectKey || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!norm.toLowerCase().endsWith(".zip")) return "";
+  const hit = options.find((opt) => packageZipFileName(opt) === norm);
+  return hit?.package_key ? String(hit.package_key) : "";
+}
+
 /** Catalog zip path operators see in S3 Files / commands/: `foo.zip` or `win/foo.zip`. */
 export function packageZipFileName(pkg: {
   package_key?: string | null;

@@ -5,11 +5,16 @@ import {
   fetchHostJobs,
   fetchHostServices,
   fetchJob,
+  fetchSleepBoard,
+  wakeAgents,
   type HostDetail,
   type HostListItem,
   type JobSnapshot,
   type ServiceListItem,
+  type SleepBoard,
+  type SleepSchedule,
 } from "../api/client";
+import { HostInfoModal } from "./HostInfoModal";
 import { LogTextActions } from "./LogTextActions";
 import { InvalidateHostButton } from "./InvalidateHostButton";
 import { CancelJobButton } from "./CancelJobButton";
@@ -26,6 +31,7 @@ import {
   jobTitle,
 } from "../lib/jobFormat";
 import { formatRelativeTime } from "../lib/hostUi";
+import { dayLabel, formatHmUtc, formatSleepUntil } from "../lib/sleepTime";
 import { queueRestartHostJob } from "../lib/packageJob";
 import { cn } from "../lib/statusUi";
 import { buildPortalHostLogsUrl } from "../lib/logsUrl";
@@ -195,13 +201,14 @@ export function ExpandedHostPanel({
   onInvalidated,
 }: ExpandedHostPanelProps) {
   const navigate = useNavigate();
-  const [tab, setTab] = useState<"services" | "jobs" | "injecto">(defaultTab === "jobs" ? "jobs" : "services");
+  const [tab, setTab] = useState<"services" | "jobs" | "injecto" | "sleep">(defaultTab === "jobs" ? "jobs" : "services");
   const [services, setServices] = useState<ServiceListItem[] | null>(null);
   const [jobs, setJobs] = useState<JobSnapshot[] | null>(null);
   const [detail, setDetail] = useState<HostDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [invalidateOpen, setInvalidateOpen] = useState(false);
+  const [hostInfoOpen, setHostInfoOpen] = useState(false);
 
   const agentId = host.agent_id;
   const hostname = host.display_hostname || host.agent_id;
@@ -393,6 +400,17 @@ export function ExpandedHostPanel({
                 ) : null}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setTab("sleep")}
+              className={cn(
+                "px-2.5 py-1 border-l border-border/50 transition-colors",
+                tab === "sleep" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Quiet Hours
+              {host.agent_status === "sleeping" ? <span className="ml-1 text-indigo-300">●</span> : null}
+            </button>
           </div>
         </div>
 
@@ -403,6 +421,13 @@ export function ExpandedHostPanel({
           >
             View Logs
           </Link>
+          <button
+            type="button"
+            onClick={() => setHostInfoOpen(true)}
+            className="px-2.5 py-1 text-[11px] font-mono bg-muted/40 border border-border rounded hover:bg-muted/60 transition-colors text-muted-foreground hover:text-foreground"
+          >
+            View Host Info
+          </button>
           <ActionMenu items={hostMenuItems} />
           <InvalidateHostButton
             agentId={agentId}
@@ -449,6 +474,129 @@ export function ExpandedHostPanel({
         )}
 
         {tab === "injecto" && <InjectoHostPanel summary={injectoSummary} facts={injectoFacts} />}
+
+        {tab === "sleep" && <HostSleepPanel agentId={agentId} host={host} />}
+      </div>
+      {hostInfoOpen ? <HostInfoModal host={host} detail={detail} onClose={() => setHostInfoOpen(false)} /> : null}
+    </div>
+  );
+}
+
+function HostSleepPanel({ agentId, host }: { agentId: string; host: HostListItem }) {
+  const windows = host.os_family === "windows" || host.commands_platform === "win";
+  const [board, setBoard] = useState<SleepBoard | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [waking, setWaking] = useState(false);
+
+  const load = useCallback(() => {
+    fetchSleepBoard()
+      .then((next) => {
+        setBoard(next);
+        setError(null);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  useEffect(() => {
+    if (!windows) return;
+    load();
+    const poll = window.setInterval(load, HOST_JOB_POLL_MS);
+    const clock = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => {
+      window.clearInterval(poll);
+      window.clearInterval(clock);
+    };
+  }, [windows, load]);
+
+  if (!windows) {
+    return <div className="text-xs text-muted-foreground/60 font-mono py-3">Quiet Mode applies only to Windows hosts.</div>;
+  }
+  if (error) return <div className="text-sm text-red-400 py-3">{error}</div>;
+  if (!board) return <div className="text-xs text-muted-foreground/40 font-mono py-3">Loading…</div>;
+
+  const row = board.hosts.find((item) => item.agent_id === agentId) || null;
+  const schedules = board.schedules.filter((item) => item.agent_ids.includes(agentId));
+  const sleep = row?.sleep || host.sleep || null;
+  const sleeping = row?.agent_status === "sleeping" || host.agent_status === "sleeping";
+
+  async function wake() {
+    setWaking(true);
+    try {
+      await wakeAgents([agentId]);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWaking(false);
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-border/40 bg-muted/20 p-3 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-[10px] font-mono uppercase tracking-wide text-muted-foreground/50">Now</div>
+          {sleeping && sleep?.until ? (
+            <div className="text-xs font-mono text-foreground">{formatSleepUntil(sleep.until, nowMs)}</div>
+          ) : sleep?.deferred_reason === "in_flight_job" ? (
+            <div className="text-xs text-amber-300">Waiting for the current job, then Quiet Mode starts.</div>
+          ) : sleep?.status === "scheduled" && sleep.starts_at ? (
+            <div className="text-xs font-mono text-foreground">Quiet {formatHmUtc(sleep.starts_at)}</div>
+          ) : (
+            <div className="text-xs text-muted-foreground">Active</div>
+          )}
+          {row?.next_event ? (
+            <div className="text-[11px] text-muted-foreground mt-0.5">
+              {row.next_event.kind === "wake" ? "Resumes" : "Quiet"} {formatHmUtc(row.next_event.at)}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          {sleeping ? (
+            <button
+              type="button"
+              disabled={waking}
+              onClick={() => void wake()}
+              className="px-2.5 py-1 text-[11px] font-mono border border-border rounded hover:bg-muted/60 text-muted-foreground hover:text-foreground disabled:opacity-50"
+            >
+              {waking ? "Disabling…" : "Disable Quiet Mode"}
+            </button>
+          ) : null}
+          <Link
+            to="/sleep"
+            className="px-2.5 py-1 text-[11px] font-mono border border-border rounded hover:bg-muted/60 text-muted-foreground hover:text-foreground no-underline"
+          >
+            Edit Quiet Hours
+          </Link>
+        </div>
+      </div>
+      {schedules.length ? (
+        <div className="flex flex-wrap gap-2">
+          {schedules.map((schedule) => (
+            <ScheduleTile key={schedule.schedule_id} schedule={schedule} />
+          ))}
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">No Quiet Hours for this host.</div>
+      )}
+    </div>
+  );
+}
+
+function ScheduleTile({ schedule }: { schedule: SleepSchedule }) {
+  const days = [...schedule.days].sort((a, b) => a - b).map(dayLabel).join(" ");
+  const overnight = schedule.wake_at < schedule.sleep_at;
+  return (
+    <div className="rounded-md border border-border/50 bg-card px-3 py-2 min-w-[11rem] max-w-xs">
+      <div className="text-sm font-medium text-foreground">{schedule.name}</div>
+      <div className="mt-1 text-[11px] text-muted-foreground">{days || "No days"}</div>
+      <div className="mt-0.5 text-[11px] font-mono text-foreground">
+        {schedule.sleep_at}–{schedule.wake_at} UTC
+        {overnight ? " · next morning" : ""}
+      </div>
+      <div className="mt-1 text-[10px] font-mono uppercase tracking-wide text-muted-foreground/70">
+        {schedule.enabled ? "enabled" : "paused"}
       </div>
     </div>
   );

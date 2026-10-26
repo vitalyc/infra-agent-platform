@@ -15,11 +15,13 @@ type ActionMenuProps = {
   items: ActionMenuItem[];
   trigger?: ReactNode;
   className?: string;
+  buttonClassName?: string;
+  disabled?: boolean;
 };
 
 const MENU_WIDTH = 192;
 
-export function ActionMenu({ items, trigger, className }: ActionMenuProps) {
+export function ActionMenu({ items, trigger, className, buttonClassName, disabled }: ActionMenuProps) {
   const [open, setOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -106,11 +108,19 @@ export function ActionMenu({ items, trigger, className }: ActionMenuProps) {
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         onClick={(e) => {
           e.stopPropagation();
+          if (disabled) return;
           setOpen((o) => !o);
         }}
-        className="w-6 h-6 flex items-center justify-center rounded hover:bg-muted/60 text-muted-foreground hover:text-foreground transition-all"
+        className={cn(
+          buttonClassName
+            ? "inline-flex items-center justify-center transition-all"
+            : "w-6 h-6 flex items-center justify-center rounded hover:bg-muted/60 text-muted-foreground hover:text-foreground transition-all",
+          buttonClassName,
+          disabled && "cursor-not-allowed",
+        )}
         aria-label="Actions"
         aria-expanded={open}
       >

@@ -78,7 +78,7 @@ DevOps who are not in the Injecto UI use the Operations Portal on this control p
 | Host CPU/memory episode Alerts page | Implemented (no notifiers) |
 | Operator S3 file browser (`s3-files`) | Implemented (list/download; admin upload/delete) |
 | Durable approval state (survives agent restart) | Not implemented (RAM-only) |
-| Host sleep windows (quiet until a clock time; process stays up) | Implemented |
+| Windows Quiet Mode (portal name; cheap keepalive, Quiet Hours, Enable Quiet Mode Now; process stays up) | Implemented |
 | Staging vs execute / job blackout (keep heartbeat, hold jobs only) | Not implemented |
 | Immutable versioned artifact keys | Not implemented (overwrite-in-place exists) |
 
@@ -103,7 +103,7 @@ DevOps who are not in the Injecto UI use the Operations Portal on this control p
 
 ## Current state
 
-Shipped as **control-plane / agent-ui 2.1.3** and **agent-service 2.1.4** (October 2026). Hosts report `agent_version` from the agent package.
+Shipped as **control-plane / agent-ui 2.1.3** and **agent-service 2.1.6** (October 2026). Hosts report `agent_version` from the agent package. 2.1.5 was the Windows sleep keepalive build. 2.1.4 was the earlier full-quiet sleep build.
 
 ### Done
 
@@ -130,7 +130,7 @@ Ordered from the July 2026 improvement plan, minus items already shipped (defer-
 5. SQLite (or equivalent) instead of whole-file JSON at 50–200 hosts.
 6. Stream + Range/resume + digest verify on the `s3_tree` driver path.
 7. Immutable versioned artifact keys.
-8. Split staging from execution; then job blackout windows that keep heartbeat (calendar source still unknown). Host sleep — quiet the agent on a one-shot clock, process stays up — is implemented ([ADR-018](decisions/ADR-018-agent-sleep-windows.md)).
+8. Split staging from execution; then job blackout windows that keep a full heartbeat (calendar source still unknown). Windows Quiet Mode — cheap keepalive, Quiet Hours, Enable Quiet Mode Now — is implemented ([ADR-018](decisions/ADR-018-agent-sleep-windows.md)).
 9. Merge `package_command` / `injecto_recipe` into one `steps[]` runner before more job-type features.
 10. Mechanical cuts (unused alerting plumbing, product-plugin demo, inconsistent tag resolvers) once the install path is trustworthy.
 

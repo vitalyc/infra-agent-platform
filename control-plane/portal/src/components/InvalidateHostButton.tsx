@@ -137,11 +137,26 @@ export type InvalidateHostsTarget = {
 type InvalidateSelectedHostsButtonProps = {
   hosts: InvalidateHostsTarget[];
   onInvalidated?: (agentIds: string[]) => void;
+  hideTrigger?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
 /** Toolbar action: invalidate every currently selected host (same DELETE as single-host Invalidate). */
-export function InvalidateSelectedHostsButton({ hosts, onInvalidated }: InvalidateSelectedHostsButtonProps) {
-  const [open, setOpen] = useState(false);
+export function InvalidateSelectedHostsButton({
+  hosts,
+  onInvalidated,
+  hideTrigger = false,
+  open: controlledOpen,
+  onOpenChange,
+}: InvalidateSelectedHostsButtonProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  function setOpen(next: boolean) {
+    if (!isControlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -185,26 +200,28 @@ export function InvalidateSelectedHostsButton({ hosts, onInvalidated }: Invalida
 
   return (
     <>
-      <button
-        type="button"
-        disabled={disabled}
-        title={
-          disabled
-            ? "Select hosts to invalidate"
-            : `Invalidate ${count} selected host(s) — clears control-plane records`
-        }
-        onClick={(e) => {
-          e.stopPropagation();
-          setError(null);
-          setOpen(true);
-        }}
-        className={cn(
-          "flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-all",
-          disabled ? destructiveButtonDisabledClass : destructiveButtonClass,
-        )}
-      >
-        Invalidate selected
-      </button>
+      {!hideTrigger && (
+        <button
+          type="button"
+          disabled={disabled}
+          title={
+            disabled
+              ? "Select hosts to invalidate"
+              : `Invalidate ${count} selected host(s) — clears control-plane records`
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            setError(null);
+            setOpen(true);
+          }}
+          className={cn(
+            "flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-all",
+            disabled ? destructiveButtonDisabledClass : destructiveButtonClass,
+          )}
+        >
+          Invalidate selected
+        </button>
+      )}
 
       {open && (
         <PortalModal

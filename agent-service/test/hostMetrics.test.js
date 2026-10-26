@@ -4,6 +4,7 @@ const {
   computeCpuPercentFromDelta,
   sampleOsCpuTimes,
   collectLocalNetworkInterfaces,
+  parseAnyDeskId,
 } = require("../src/hostMetrics");
 const { macKey } = require("../src/macAddress");
 
@@ -28,6 +29,12 @@ test("sampleOsCpuTimes returns idle/total counters", () => {
   assert.ok(Number.isFinite(sample.idle));
   assert.ok(Number.isFinite(sample.total));
   assert.ok(sample.total >= sample.idle);
+});
+
+test("parseAnyDeskId reads ad.anynet.id and ignores spaces", () => {
+  assert.equal(parseAnyDeskId("ad.anynet.id=123456789\n"), "123456789");
+  assert.equal(parseAnyDeskId("ad.anynet.id=123 456 789\r\n"), "123456789");
+  assert.equal(parseAnyDeskId("other=1\n"), null);
 });
 
 test("collectLocalNetworkInterfaces includes macs and per-interface mac", () => {

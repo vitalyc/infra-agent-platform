@@ -36,17 +36,27 @@ export type CommandKind =
   | "registry_bf";
 
 /** Download step materialize source. */
-export type DownloadSource = "version" | "package" | "model" | "custom";
+export type DownloadSource = "catalog" | "version" | "package" | "model" | "custom";
+
+/** Catalog pick: one S3 object, or a folder prefix (trailing slash). */
+export type CatalogKind = "object" | "prefix";
 
 /**
  * Run step source — subset of downloads that can be executed.
  * (Model downloads are materialize-only; not runnable here.)
  */
-export type RunSource = "version" | "package" | "custom";
+export type RunSource = "version" | "package" | "custom" | "catalog";
 
 export type FlowStepParams = {
-  /** Download: version | package | model | custom */
+  /** Download: catalog | version | package | model | custom */
   downloadSource?: DownloadSource;
+  /** Catalog location id (infra-agent, commands, installator, models). */
+  catalogRoot?: string;
+  /** Object key or folder prefix relative to that location. */
+  catalogPrefix?: string;
+  catalogKind?: CatalogKind;
+  /** Operator-facing path, kept so the step still reads after reload. */
+  catalogLabel?: string;
   /** Installator version folder name. */
   version?: string;
   /** Model folder name under s3 models prefix. */
@@ -57,7 +67,7 @@ export type FlowStepParams = {
   packageRef?: string;
   /** Registry / enum option label. */
   option?: string;
-  /** Run: version | package | custom (must match a prior Download). */
+  /** Run: version | package | custom | catalog (must match a prior Download). */
   source?: RunSource;
   /** Extra argv for run steps (space-separated in UI). */
   argv?: string;
@@ -95,8 +105,8 @@ export const CORE_COMMAND_PALETTE: CommandDef[] = [
   {
     kind: "download",
     label: "Download",
-    description: "Materialize a catalog package or Custom User File (.bat/.ps1/.sh/.zip) — no run yet",
-    defaultParams: { downloadSource: "package", packageRef: "" },
+    description: "Copy a catalog file or folder, or a Custom User File, onto the host — no run yet",
+    defaultParams: { downloadSource: "catalog", catalogRoot: "", catalogPrefix: "", catalogKind: "object" },
   },
   {
     kind: "run",
@@ -177,8 +187,8 @@ export function paletteForContext(opts: { showInjectoPack: boolean }): {
 
 /** Download source options available for the selected host context. */
 export function downloadSourcesForContext(opts: { showInjectoPack: boolean }): DownloadSource[] {
-  if (opts.showInjectoPack) return ["version", "package", "model", "custom"];
-  return ["package", "custom"];
+  if (opts.showInjectoPack) return ["catalog", "version", "package", "model", "custom"];
+  return ["catalog", "package", "custom"];
 }
 
 function isEnabledDownload(step: FlowStep | undefined): step is FlowStep {
@@ -220,6 +230,46 @@ export function downloadedPackagesBefore(steps: FlowStep[], beforeIndex: number)
     if (!ref || seen.has(ref)) continue;
     seen.add(ref);
     out.push({ packageRef: ref, label: ref });
+  }
+  return out;
+}
+
+export type DownloadedCatalogRef = {
+  catalogRoot: string;
+  catalogPrefix: string;
+  catalogKind: CatalogKind;
+  label: string;
+  /** Set when the pick is a commands zip that exists in the install-package catalog. */
+  packageRef?: string;
+};
+
+export function catalogDownloadKey(root: string, prefix: string): string {
+  return `${String(root || "").trim()}\0${String(prefix || "").trim()}`;
+}
+
+/** Catalog files/folders declared by enabled Download(catalog) steps before index. */
+export function downloadedCatalogsBefore(steps: FlowStep[], beforeIndex: number): DownloadedCatalogRef[] {
+  const seen = new Set<string>();
+  const out: DownloadedCatalogRef[] = [];
+  const end = Math.max(0, Math.min(beforeIndex, steps.length));
+  for (let i = 0; i < end; i++) {
+    const s = steps[i];
+    if (!isEnabledDownload(s)) continue;
+    if (s.params?.downloadSource !== "catalog") continue;
+    const catalogRoot = String(s.params?.catalogRoot || "").trim();
+    const catalogPrefix = String(s.params?.catalogPrefix || "").trim();
+    if (!catalogRoot || !catalogPrefix) continue;
+    const key = catalogDownloadKey(catalogRoot, catalogPrefix);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const kind: CatalogKind = s.params?.catalogKind === "prefix" ? "prefix" : "object";
+    out.push({
+      catalogRoot,
+      catalogPrefix,
+      catalogKind: kind,
+      label: String(s.params?.catalogLabel || `${catalogRoot}/${catalogPrefix}`).trim(),
+      packageRef: String(s.params?.packageRef || "").trim() || undefined,
+    });
   }
   return out;
 }
@@ -271,6 +321,9 @@ export function availableRunSourcesBefore(steps: FlowStep[], beforeIndex: number
   }
   if (downloadedCustomsBefore(steps, beforeIndex).length) {
     out.push({ source: "custom", label: "Custom User File" });
+  }
+  if (downloadedCatalogsBefore(steps, beforeIndex).length) {
+    out.push({ source: "catalog", label: "Catalog" });
   }
   return out;
 }

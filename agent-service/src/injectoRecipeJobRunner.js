@@ -83,6 +83,9 @@ function formatStepLabel(step) {
       const file = rel && rel !== "." ? rel : artName || name;
       return `Download file: ${file}`;
     }
+    if (source === "catalog") {
+      return `Download catalog: ${artName || name}`;
+    }
     const artKind = artifact.kind != null ? String(artifact.kind).trim() : "";
     if (source === "installator_version" || artKind === "s3_tree") {
       return `Download version: ${String(name).replace(/^model:/, "")}`;
@@ -98,6 +101,9 @@ function formatStepLabel(step) {
   if (rel && rel !== ".") {
     if (source === "script_upload" || /^script-upload:/i.test(pkgKey)) {
       return `Run ${rel}`;
+    }
+    if (source === "catalog") {
+      return `Run ${rel} (${artName || pkgKey || "catalog"})`;
     }
     return pkgKey ? `Run ${rel} (${pkgKey})` : `Run ${rel}`;
   }

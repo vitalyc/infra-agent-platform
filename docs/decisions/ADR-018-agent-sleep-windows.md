@@ -1,81 +1,60 @@
-# ADR-018: Host sleep is a quiet window, not a process stop
+# ADR-018: Windows sleep keeps a cheap keepalive
 
 - Status: Accepted
 - Date: 2026-10-14
+- Revised: 2026-10-19
 - Related: [ADR-002](ADR-002-outbound-agent-initiated.md), [ADR-009](ADR-009-single-in-flight-job.md), [ADR-014](ADR-014-one-job-per-host.md)
 
 ## Context
 
-Arena injectors run a live or test video pipeline. DevOps needs those machines to stop spending CPU and egress on the infra agent for a few hours (often 4 or 8) so the pipeline can use the host. Stopping the agent process is the wrong tool: Injecto still talks to the loopback API, and a stopped process looks like an outage with no scheduled return.
+Arena injectors run a live or test video pipeline. DevOps needs those Windows machines to stop spending CPU and egress on disk probes, log upload, and PM2 polls for a scheduled window, without shutting the agent down. Injecto still talks to the loopback API. A stopped process looks like an outage.
 
-The host cannot tell a match from a test ([ADR-006](ADR-006-operator-gate-and-auto-accept.md)). The window is an operator schedule on control-plane, the same place a future job-blackout calendar would live. Sleep is not that blackout: blackout would keep heartbeat and only hold jobs. Sleep stops heartbeat, log upload, job polls, and Windows probes.
+Injecto does not run on Linux. Sleep does not apply there.
 
-Control-plane never dials the host ([ADR-002](ADR-002-outbound-agent-initiated.md)). Anything the agent must learn arrives on a call the agent makes. The control token lives 900 seconds and rotates 120 seconds before expiry.
+The host cannot tell a match from a test ([ADR-006](ADR-006-operator-gate-and-auto-accept.md)). The window is an operator schedule on control-plane. Sleep is not a job-only blackout: blackout would keep full heartbeat and only hold jobs. Sleep holds jobs and stops the expensive Windows work, but the process stays reachable.
+
+Control-plane never dials the host ([ADR-002](ADR-002-outbound-agent-initiated.md)). The control token lives 900 seconds and rotates 120 seconds before expiry.
 
 ## Options considered
 
 ### Option 1 — Full silence until the local clock
 
-Pros:
+No egress until `until`. Wake and extend cannot arrive early. A restart that drops the local file has no correction.
 
-- Zero egress for the whole window.
+### Option 2 — Stop heartbeat; sleep-check every 10 minutes
 
-Cons:
+Wake lands within 10 minutes. The host disappears from the live list. Crash detection becomes 20 minutes. This was the first implementation (agent-service 2.1.4).
 
-- Wake and extend from the portal cannot reach the host until `until`.
-- A restart that drops the local file, or a wrong clock, has no correction until the window ends.
+### Option 3 — Keep a cheap keepalive
 
-### Option 2 — Sleep-check about every 10 minutes
-
-Pros:
-
-- Wake and extend land on the next check.
-- The existing control token keeps rotating; no longer-lived credential.
-- The body is a few hundred bytes and does not run host probes.
-
-Cons:
-
-- A little traffic remains. Early wake is late by up to one interval.
-- A dead agent is not visible for two intervals (20 minutes), not the usual 90 seconds.
-
-### Option 3 — Keep the 5-second heartbeat and only skip probes
-
-Pros:
-
-- Portal status stays `live`. Early wake is immediate.
-
-Cons:
-
-- Inventory and stats still leave the host. That is the traffic DevOps asked to stop.
+The 5-second heartbeat stays, but it sends only what Node already has (`os` CPU and memory, uptime). No log upload, no `tasklist`, disk, `nvidia-smi`, `reg.exe`, or PM2 `jlist` (on Windows that `jlist` starts a hidden `cmd.exe`). Disk, network, and host facts stay frozen on control-plane. The host stays `sleeping` while that keepalive is inside the normal 90-second timeout.
 
 ## Decision
 
-Option 2.
+Option 3, Windows only.
 
-- One window record per host (`scheduled`, `sleeping`, `ended`, `woken`). A multi-host pick shares `batch_id`. Times are UTC. The portal edits them in a chosen timezone. "For N hours" is `now` through `now + N`.
-- The agent persists the window and wakes on a local timer corrected by `server_time`. If control-plane is unreachable, it keeps that local end and does not resume early.
-- Sleep-check is `POST /api/v1/agents/{id}/sleep-check` every 10 minutes. It does not update service inventory or metric episodes.
-- Portal `agent_status` is `sleeping` while the check is fresh, and `dead` if checks stop. The service list stays as it was at entry.
+- The portal names this Quiet Mode. Enable Quiet Mode Now is the one-time window, Disable Quiet Mode ends it, and Quiet Hours is the weekly rule. The hosts column is Quiet. The agent field stays `sleep`.
+- Control-plane rejects Quiet Hours or Enable Quiet Mode Now for a host that is not Windows. A Linux agent ignores `sleep` and keeps a normal heartbeat.
+- Weekly rules: name, UTC days (Monday–Sunday), `sleep_at` / `wake_at` as `HH:mm` UTC, enabled, agent list. One machine belongs to one weekly rule. A window that crosses midnight starts on the selected day and ends the next morning.
+- Enable Quiet Mode Now (30 minutes, 1 hour, 4 hours, or until the next 00:00 UTC) does not delete the rule. The agent stays quiet until the later of the one-time end and an already-active weekly end. When the one-time end passes and the weekly window has not started, Quiet Mode ends.
+- Pause disables the rule and ends Quiet Mode on hosts that are quiet only because of it. Disable Quiet Mode on one machine clears the current window, keeps the rule, and does not put that machine back into the same occurrence.
+- The agent stores one UTC `until` in `shared/sleep-window.json`. Control-plane resolves the rule and the one-time window into that directive on the heartbeat response. A local timer still ends the window if control-plane is down.
+- A heartbeat with `sleeping: true` updates `last_seen_at`, CPU, memory, and uptime. It does not replace disk, network, host facts, or the service list, and it does not open metric episodes.
+- Portal `agent_status` is `sleeping` while that keepalive is fresh, with absolute `until` and the remaining time. If heartbeats stop for the normal 90 seconds, the host is `dead`. Services do not age to `dead` merely because scans stopped.
 - Do not enter sleep while a job is `downloading`, `running`, or `awaiting_user`. Do not kill that job.
-- While the window has started, assignments omit `pending_jobs`. When the window ends or an operator wakes the host, those jobs are delivered as they are for any host that returns.
-- The first heartbeat and log upload after wake wait a random 0–60 seconds so a batch of injectors does not hit control-plane together.
-- Recurring match calendars and a separate "hold jobs but keep heartbeat" blackout are not part of this decision.
+- While the window has started, assignments omit `pending_jobs`. After wake, those jobs are delivered as they are for any host that returns.
+- The first full heartbeat and log upload after wake wait a random 0–60 seconds.
 
 ## Why
 
-DevOps asked to pause the agent without shutting it down, and to be able to wake or extend that pause from the portal. A check inside the token lifetime is the smallest outbound call that still allows that. Resuming the existing job queue at the end matches how an offline host already behaves, which is what operators asked for.
+Operators need the machine listed as sleeping, with a visible end time, and they need wake to arrive on the next keepalive rather than after 10 minutes. The CPU they care about is the Windows console and disk probes, not the Node process itself.
 
 ## Trade-offs
 
-The host is quiet, not silent. Inventory, alerts, and logs go stale on purpose and catch up after wake; a log file rotated and deleted during the window is not recovered. Early wake waits for the next sleep-check. Crash detection during sleep is 20 minutes, not 90 seconds.
+Node stays resident (tens of MB) and a small heartbeat still leaves the host. Disk, network, inventory, and logs go stale on purpose and catch up after wake. A log file rotated and deleted during the window is not recovered. Agent-service 2.1.4 still uses the old full quiet; 2.1.5 is the keepalive build.
 
 ## Consequences
 
-- Agents must ship with the quiet-mode loops. An old agent ignores `sleep` on the heartbeat and keeps working.
-- `shared/sleep-window.json` must survive a process restart or the host will heartbeat again in the middle of the window.
-- Job blackout with heartbeat left on is still a separate feature.
-
-## Follow-up
-
-- Daily recurrence or a match calendar, if one exists.
-- Catch-up for logs that rotated away during the window, if operators need those files.
+- Hosts that should sleep need agent-service 2.1.5. Older agents ignore `sleep` or, at 2.1.4, go fully quiet.
+- `shared/sleep-window.json` must survive a process restart so the first push after restart stays cheap.
+- Job blackout with a full heartbeat left on is still a separate feature.

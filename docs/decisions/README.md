@@ -23,7 +23,7 @@ This directory contains significant technical, architectural, infrastructure, an
 | [ADR-015](ADR-015-injecto-stat-separate-idp.md) | Injecto stat and infra may use different Cognito pools; stat forwards with an infra Bearer token | Accepted | 2026-09-15 |
 | [ADR-016](ADR-016-prod-alb-https.md) | Production control-plane at `https://infra.virtualott.com` (ALB + ACM, Node :3000) | Accepted | 2026-09-16 |
 | [ADR-017](ADR-017-catalog-tags-virtual-folders.md) | Package tags are virtual folders in the catalog UI; S3 zip layout stays flat | Accepted | 2026-09-16 |
-| [ADR-018](ADR-018-agent-sleep-windows.md) | Host sleep is a quiet window, not process shutdown; 10-minute sleep-check; jobs resume after | Accepted | 2026-10-14 |
+| [ADR-018](ADR-018-agent-sleep-windows.md) | Windows Quiet Mode keeps a cheap keepalive; Quiet Hours and Enable Quiet Mode Now; jobs resume after | Accepted | 2026-10-14 |
 
 ## Status values
 

@@ -19,6 +19,8 @@ export type PackageCommandOption = {
   sha256: string;
   size_bytes: number | null;
   disruptive: boolean;
+  /** Zip path under commands/, when the list item has one. */
+  filename?: string | null;
   display_name?: string;
   approval_title?: string | null;
   approval_description?: string | null;
@@ -119,6 +121,7 @@ function commandOptionsFromPackage(
       sha256: String(mdata.sha256 || ""),
       size_bytes: mdata.size_bytes != null ? Number(mdata.size_bytes) : null,
       disruptive: Boolean(cmd.disruptive),
+      filename: pkg.filename ? String(pkg.filename) : null,
       display_name: cmd.display_name ? String(cmd.display_name) : undefined,
       approval_title: cmd.approval_title ? String(cmd.approval_title) : null,
       approval_description: cmd.approval_description ? String(cmd.approval_description) : null,

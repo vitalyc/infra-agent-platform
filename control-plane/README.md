@@ -58,6 +58,7 @@ that is expected. `npm run build:portal` before committing or deploying.
 Key env vars:
 
 - `CONTROL_PLANE_AGENT_BOOTSTRAP_TOKEN` (required; enroll auth shared with agent-service)
+- `CONTROL_PLANE_AGENT_API_BASE_URL` (optional; base the agent uses to call this plane, including a proxy path such as `https://www.virtualott.com/infra`. Assignment download URLs are rewritten onto this base. Unset keeps the portal origin.)
 - `CONTROL_PLANE_CONTROL_TOKEN_TTL_SECONDS` (default `900`)
 - `CONTROL_PLANE_CONTROL_TOKEN_ROTATE_BEFORE_SECONDS` (default `120`)
 - `AWS_REGION` (for Cognito + S3 integrations)

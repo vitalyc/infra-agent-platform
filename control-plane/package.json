@@ -1,6 +1,6 @@
 {
   "name": "control-plane",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "private": true,
   "description": "Minimal control-plane MVP for agent enroll + heartbeat inventory.",
   "main": "src/server.js",

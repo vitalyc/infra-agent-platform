@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "package_key": "disk-cleanup",
-  "package_version": "1.2.0",
+  "package_version": "1.3.2",
   "display_name": "Disk cleanup",
-  "description": "Free disk space from releases, logs, caches, leftover mounts, and PM2 ghost files.",
+  "description": "Free disk space from releases, app and system logs, caches, old kernels, coredumps, and PM2 ghost files.",
   "tags": ["common"],
   "commands": [
     {
       "command_ref": "disk-cleanup/clean",
-      "display_name": "Clean disk (releases, logs, jobs, caches, PM2 ghost reclaim)",
+      "display_name": "Clean disk (releases, logs, caches, kernels, PM2 ghost reclaim)",
       "entry_relative": "cleanup-disk.sh",
       "disruptive": true
     }

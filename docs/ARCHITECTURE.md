@@ -50,7 +50,7 @@ See also [job approval flow](diagrams/job-approval.md) and [deploy topology](dia
 | [`packages/`](../packages/agent-service/README.md) → `commands/` | Zip catalog | Installable command packages (`agent-service`, `pm2-windows`, `disk-cleanup`, `restart-host`, `injecto-helpers`, `augmentor-jobber`, `log-upload`, `control-plane-url`). |
 | `@tgitech/app-agent-client` | External (`tgitech-backend-kit`) | Embedded in apps; register/heartbeat to local agent. |
 
-There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.4** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
+There is no root npm workspace. Each service owns its `package.json`. Shipped versions in tree: control-plane and agent-ui **2.1.3**, agent-service **2.1.6** (`s3-files` is **0.1.0**). Heartbeat `agent_version` is the agent-service package version.
 
 ### Control-plane
 
@@ -102,8 +102,8 @@ There is no root npm workspace. Each service owns its `package.json`. Shipped ve
 Push:
 
 - `POST /api/v1/agents/enroll`
-- `POST /api/v1/agents/{agent_id}/heartbeat` every `CONTROL_PLANE_PUSH_MS` (default 5s) — inventory, host_facts, host_status. The response may include `sleep` (a quiet window).
-- `POST /api/v1/agents/{agent_id}/sleep-check` about every 10 minutes while that window is active — no inventory
+- `POST /api/v1/agents/{agent_id}/heartbeat` every `CONTROL_PLANE_PUSH_MS` (default 5s) — inventory, host_facts, host_status. The response may include `sleep`. During a Windows sleep the same call continues with `sleeping: true` and only CPU, memory, and uptime.
+- `POST /api/v1/agents/{agent_id}/sleep-check` — confirm or extend a window without inventory. Wake also arrives on the next heartbeat.
 - Job `state` / `logs` / `progress` / `result`
 - Optional `POST .../logs/upload` when `LOG_UPLOAD_MODE=control_plane`
 
@@ -117,9 +117,9 @@ Heartbeat responses may include a rotated `control_token` and `sleep`. Assignmen
 
 Contract details: [`control-plane/docs/agent-api.md`](../control-plane/docs/agent-api.md). Operator install integration (packages, `POST /jobs`, job status/log): [`control-plane/docs/stat-integration-api.md`](../control-plane/docs/stat-integration-api.md). Heartbeat field list: [`agent-service/docs/heartbeat-payload.md`](../agent-service/docs/heartbeat-payload.md).
 
-### Host sleep
+### Quiet Mode
 
-An operator schedules a one-shot UTC window per host (shared `batch_id` for a selection) from the portal Sleep page. The agent process stays up and the loopback app API stays up. From `starts_at` until `until` it stops heartbeats, job polls, log upload, PM2/process discovery, and Windows probes. It persists the window at `shared/sleep-window.json` and wakes on a local timer aligned to control-plane `server_time`. A sleep-check every 10 minutes (inside the 900s control-token TTL) can wake or extend the window; that change is visible on the next check. Entry waits if a job is `downloading`, `running`, or `awaiting_user`. After the window, queued jobs are delivered as for any host that came back. See [ADR-018](decisions/ADR-018-agent-sleep-windows.md).
+Quiet Mode is for Windows injectors. The portal page is Quiet Mode: weekly UTC Quiet Hours, Enable Quiet Mode Now, and Disable Quiet Mode. The agent contract field remains `sleep`. The agent process and the loopback app API stay up. During the window it keeps a cheap heartbeat (Node CPU, memory, uptime) and stops log upload, job polls, PM2 `jlist`, process discovery, and Windows disk probes. Control-plane does not replace frozen disk, network, or host facts on that heartbeat. The agent persists `shared/sleep-window.json` and wakes on a local timer aligned to control-plane `server_time` if the control-plane is down. Entry waits if a job is `downloading`, `running`, or `awaiting_user`. After the window, queued jobs are delivered as for any host that came back. Linux agents ignore `sleep`. See [ADR-018](decisions/ADR-018-agent-sleep-windows.md).
 
 ## Identity
 
@@ -153,7 +153,7 @@ Service lifecycle:
 | `missing` | Absent; within `CONTROL_PLANE_SERVICE_DEAD_TIMEOUT_MS` (default 90s) |
 | `dead` | Missing longer than dead timeout; later cleaned up (`CONTROL_PLANE_SERVICE_CLEANUP_TIMEOUT_MS`, default 10 min) |
 
-Host `agent_status` is `live` vs `dead` by heartbeat freshness (same 90s default). During an acknowledged sleep window with a fresh sleep-check (two intervals, 20 minutes) it is `sleeping`, and the service snapshot is frozen. A sleep-check that stops arriving makes the host `dead`.
+Host `agent_status` is `live` vs `dead` by heartbeat freshness (same 90s default). During an acknowledged Windows sleep with a fresh keepalive it is `sleeping`, and the service snapshot is frozen. If those heartbeats stop, the host is `dead`.
 
 Tags are flat key/value objects (not a tag table). Environment/product can arrive from app tags, `AGENT_TAG_*`, EC2 tags, operator PUTs — precedence is implemented in more than one place and is **not fully consistent**. See [ADR-004](decisions/ADR-004-json-state-store.md) for store shape; tag-resolver cleanup is a roadmap item.
 
@@ -198,6 +198,8 @@ Package catalog: disk `commands/` (`CONTROL_PLANE_COMMANDS_DIR`) or S3 (`CONTROL
 
 Injecto versions/models: live S3 listed and proxied by control-plane (`installator-data/versions/`, `tgi-prod-models/models/`). Agent uses `s3_tree` (manifest + per-file GET). Zip packages are sha256-checked; the `s3_tree` path checks size (etag on the manifest is not used as an integrity check today).
 
+Script Maker Download can also pick one file or one folder from the operator catalog locations (Agent installer, Install packages, installator, Models — not Logs). The portal lists them through the s3-files proxy. The host still fetches bytes from control-plane: `GET /api/v1/agents/{id}/catalog/manifest` and `.../catalog/objects` with the agent control token (`s3_tree`, nested relative paths allowed). A commands zip that is already an install package is delivered as that package zip instead, so Run can start a catalog entry. The location root itself is not a valid pick. Nested folders need agent-service **2.1.6**; a flat file still lands on 2.1.5.
+
 ## Deployment topology
 
 | Piece | Where | How |
@@ -208,7 +210,7 @@ Injecto versions/models: live S3 listed and proxied by control-plane (`installat
 | Artifacts | `s3://deployment-storage-988025273188-us-east-1-an` | Prefixes `infra-agent-platform/<env>/<version>/`, `control-plane/<env>/<version>/`, `control-plane/<env>/s3-files/<version>/` |
 | Region / account | `us-east-1`, account `988025273188` | OIDC role `AWS_ROLE_TO_ASSUME` |
 
-Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`. Augmentor Jobber on injecto hosts is `commands/win/augmentor-jobber.zip` (`augmentor-jobber/install`, `augmentor-jobber/sqs-stage`, `augmentor-jobber/sqs-prod`) → `C:\jobber` (`current` / `releases` / `shared`; `current\.env` symlink to `shared\.env`; last 5 releases). Install also stops/deletes leftover PM2 apps from the previous `C:\ProgramData\jobber` layout (typically `jobber-clips`). SQS switch commands comment/uncomment `JOBS_SQS_URL` in `shared\.env` (stage vs prod queue) and restart PM2 `augmentor-jobber`. Package `control-plane-url` flips agent `CONTROL_PLANE_BASE_URL` between lab `http://vtest.tgirb.com` and prod `https://infra.virtualott.com` (detached PM2 restart).
+Agent CI tarball is **agent-service only** (not agent-ui, not control-plane). s3-files has its own tarball (`s3-files/` only). Windows agent-ui is installed via `commands/agent-service.zip` (`install-windows`) or manually from `agent-ui/launcher/`. That Windows zip vendors production `node_modules` (built by `packages/agent-service/build.ps1`); `install-windows` does not run `npm ci`. Linux `install-linux` still runs `npm ci` on the host. Augmentor Jobber on injecto hosts is `commands/win/augmentor-jobber.zip` (`augmentor-jobber/install`, `augmentor-jobber/sqs-stage`, `augmentor-jobber/sqs-prod`) → `C:\jobber` (`current` / `releases` / `shared`; `current\.env` symlink to `shared\.env`; last 5 releases). Install also stops/deletes leftover PM2 apps from the previous `C:\ProgramData\jobber` layout (typically `jobber-clips`). SQS switch commands comment/uncomment `JOBS_SQS_URL` in `shared\.env` (stage vs prod queue) and restart PM2 `augmentor-jobber`. Package `control-plane-url` flips agent `CONTROL_PLANE_BASE_URL` between lab `http://vtest.tgirb.com` and prod `https://infra.virtualott.com` (detached PM2 restart). When agents can reach the plane only through a proxy, set `CONTROL_PLANE_AGENT_API_BASE_URL` on the plane (for example `https://www.virtualott.com/infra`). Assignment artifact URLs are rewritten onto that base before the agent polls them; the portal may still be opened at `https://infra.virtualott.com`. Unset leaves the portal origin in the job.
 
 Operational runbook: [`deploy/README.md`](../deploy/README.md).
 
@@ -232,7 +234,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 - `GET /health` on agent, control-plane, and s3-files.
 - Agent loopback debug: `/v1/debug/inventory`, `/control-plane`, `/log-upload` (GET/POST: force tick + status), `/heartbeat-payload`.
 - Control-plane debug (token): `/api/v1/debug/jobs`, `/hosts`, `/memory`.
-- Portal: Hosts / Services / Jobs / Logs / Alerts / Sleep.
+- Portal: Hosts / Services / Jobs / Logs / Alerts / Quiet Mode.
 - Metric episodes from host CPU/memory (defaults 90% / 95%, two consecutive samples). **No external notify.**
 - PM2 logs under install-root `shared/logs/`. Optional upload of agent console as a synthetic service.
 - Request log: `CONTROL_PLANE_API_LOG` (heartbeats off by default).
@@ -242,7 +244,7 @@ Alternate non-CI installers (systemd / NSSM) are not the production path.
 | Failure | Behavior |
 |---------|----------|
 | Agent offline | Host goes `dead` after heartbeat timeout; jobs stay `queued` until the agent returns (or operator cancels). |
-| Host sleep window | Agent stays up and quiet. Portal shows `sleeping` while sleep-checks arrive. Queued jobs wait until the window ends or an operator wakes the host, then run. Control-plane down during the window: the agent keeps the local `until`. |
+| Host sleep window | Windows agent stays up and sends a cheap keepalive. Portal shows `sleeping` while that heartbeat is fresh, otherwise `dead`. Queued jobs wait until the window ends or an operator wakes the host, then run. Control-plane down during the window: the agent keeps the local `until`. |
 | Control-plane offline | Agent retries enroll/heartbeat/job posts; local apps keep talking to the agent (must not block the host app if CP is down). |
 | Network blip mid-download | `PACKAGE_DOWNLOAD_MAX_ATTEMPTS` (default 5) with backoff. No Range/resume on zip catalog path today. |
 | Operator defer | Requeue with `retry_after`; not terminal. |

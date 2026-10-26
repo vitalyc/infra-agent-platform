@@ -71,10 +71,16 @@ if [[ ! -f "$SHARED_DIR/.npmrc" ]]; then
 fi
 ln -sfn "$SHARED_DIR/.npmrc" "$NEW_DIR/$SERVICE_DIR/.npmrc"
 
-echo "Running npm ci --omit=dev in $NEW_DIR/$SERVICE_DIR ..."
+echo "Running npm ci --omit=dev --loglevel verbose in $NEW_DIR/$SERVICE_DIR ..."
+echo "node: $(command -v node || true) $(node -v 2>/dev/null || true)"
+echo "npm: $(command -v npm || true) $(npm -v 2>/dev/null || true)"
+if [[ -f "$SHARED_DIR/.npmrc" ]]; then
+  echo "npmrc $SHARED_DIR/.npmrc (tokens redacted):"
+  sed -E 's/(_authToken|_password|_auth)=.*/\1=***/I' "$SHARED_DIR/.npmrc"
+fi
 (
   cd "$NEW_DIR/$SERVICE_DIR"
-  npm ci --omit=dev --no-audit --no-fund
+  npm ci --omit=dev --no-audit --no-fund --loglevel verbose --progress=false
 )
 
 if [[ ! -f "$NEW_DIR/$SERVICE_DIR/node_modules/@tgitech/config/package.json" ]]; then

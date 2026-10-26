@@ -139,7 +139,7 @@ The instance profile needs:
 
 1. **`AmazonSSMManagedInstanceCore`** — so SSM Run Command works
 2. **S3 read on the deploy bucket** — the on-host script runs `aws s3 cp` as the instance role (GitHub only uploads; the instance downloads)
-3. **Runtime S3 for the catalog and s3-files** (same buckets as lab `DTC-Dev-NodeAppServerRole`): `infra-agent-platform-packages` (commands + installer zips), `installator-data`, script-upload prefix `tmp/script-uploads/`
+3. **Runtime S3 for the catalog and s3-files** (same buckets as lab `DTC-Dev-NodeAppServerRole`): `infra-agent-platform-packages` (commands + installer zips), `installator-data`, script-upload prefix `tmp/script-uploads/`, and read-only `tgi-prod-models` under `models/` (`s3:ListBucket` + `s3:GetObject`). Lab inline policy: `TGI-OpsPlane-ModelsAccess`. Missing `ListBucket` on that prefix shows up in S3 Files as `internal_error`.
 
 Lab: `DTC-Dev-NodeAppServerRole`. Prod: `virtualott-infra-plane-role` / policy `virtualott-infra-plane-rolePolicy` (v2 adds packages + installator; v1 was deploy-bucket only, so Queue package job returned `s3:ListBucket` AccessDenied).
 
@@ -197,6 +197,8 @@ sudo -u ec2-user cp /path/to/control-plane/.env.example /opt/control-plane/share
 # edit: tokens, Cognito/auth-service, S3 logs, S3_FILES_ORIGIN=http://127.0.0.1:8091, etc.
 # CONTROL_PLANE_BIND is loaded/logged but not passed to listen (Node binds all interfaces when only port is set).
 # CONTROL_PLANE_STATE_FILE=/opt/control-plane/shared/data/control-plane-state.json
+# Hosts that reach the plane only through a reverse proxy (path prefix included):
+# CONTROL_PLANE_AGENT_API_BASE_URL=https://www.virtualott.com/infra
 # CONTROL_PLANE_COMMANDS_DIR=/opt/control-plane/current/commands
 # Or load packages from S3 (recommended for production):
 # CONTROL_PLANE_COMMANDS_S3_BUCKET=deployment-storage-988025273188-us-east-1-an
